@@ -719,7 +719,7 @@
     // ---------- 로그인 / 인증키 ----------
     // API 인증키는 "아이디:비밀번호"로 암호화(AES-GCM, PBKDF2 20만회)되어 들어 있습니다.
     // 올바른 아이디·비밀번호를 넣어야만 키가 풀리며, 페이지 소스에는 원래 키가 없습니다.
-    const ENCRYPTED_KEY = {"salt": "IVsOx+ffOpoqZwxYybjHyA==", "iv": "/cqrtpAveCnJ+yik", "ct": "WeEhkvqxY7Zj/AjL73pyU6ggXIZSH0Q1aDFkY2CnKfaNPfwOq8fcGmPHX8QCWP/O+qaDfAVkN0lhdAy8Of6z1s+d657PsvddWZZ1cUYpYqscJ03bebF92VaAPigOoVmwWI7R/FoFDwry5MnL2dTxQw==", "iter": 200000};
+    const ENCRYPTED_KEY = {"salt":"5CsTvOTHo28cquyp8mnkLQ==","iv":"e2Ptim6tG7nURPlX","ct":"46StH2XB2fzaqAO0aQlVDQqQ4mZHdnPPjHZbM2AZKLiD/h+Qh2T0E/s5GtJiNHYmPtUIYnEUKP5ndq+fTrcI+XDd4qxfmUS7WnibrgkhCIsT4PGomqmnMLJnHISsD84fu5XQwENUzxF09zSaWagl0Q==","iter":200000};
     const SERVICE_KEY_STORAGE = "gjbis_service_key";
 
     const b64ToBytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
