@@ -81,17 +81,31 @@
 
   <main class="container">
     <div class="card" style="padding:12px 16px; margin-bottom:14px;">
-      <div class="row">
-        <strong style="font-size:13px;">인증키 (Encoding 또는 Decoding 아무거나):</strong>
-        <input type="password" id="serviceKeyInput" class="grow" autocomplete="off"
-          placeholder="공공데이터포털 인증키를 붙여넣으세요" onkeydown="if(event.key==='Enter') applyServiceKey()" />
-        <button class="btn secondary small" type="button" onclick="toggleKeyVisible()">보기</button>
-        <button class="btn" onclick="applyServiceKey()">적용 및 조회</button>
-        <button class="btn secondary" onclick="clearServiceKey()">키 지우기</button>
+      <!-- 로그인 화면 -->
+      <form id="loginBox" class="hidden" onsubmit="event.preventDefault(); doLogin();">
+        <div class="row">
+          <strong style="font-size:14px;">🔒 로그인</strong>
+          <input type="text" id="loginId" placeholder="아이디" autocomplete="username" autocapitalize="off" style="width:140px;" />
+          <input type="password" id="loginPw" placeholder="비밀번호" autocomplete="current-password" style="width:180px;" />
+          <label style="font-size:12px;"><input type="checkbox" id="loginRemember" checked /> 이 기기에서 로그인 유지</label>
+          <button class="btn" type="submit" id="loginBtn">로그인</button>
+        </div>
+      </form>
+      <!-- 로그인 후 -->
+      <div id="loggedInBox" class="row hidden" style="justify-content:space-between;">
+        <span class="muted">🔓 로그인됨 · 실시간 조회 사용 중</span>
+        <button class="btn secondary small" onclick="logout()">로그아웃</button>
       </div>
-      <div class="muted" style="font-size:12px; margin-top:6px;">
-        인증키는 이 브라우저에만 저장되며 파일이나 GitHub에는 올라가지 않습니다. 공용 PC에서는 사용 후 「키 지우기」를 누르세요.
-      </div>
+      <details id="advancedKey" style="margin-top:8px; font-size:12px;">
+        <summary class="muted" style="cursor:pointer;">고급: 공공데이터포털 인증키 직접 입력</summary>
+        <div class="row" style="margin-top:8px;">
+          <input type="password" id="serviceKeyInput" class="grow" autocomplete="off"
+            placeholder="인증키 붙여넣기 (공백·줄바꿈 자동 정리)"
+            onkeydown="if(event.key==='Enter') applyServiceKey()" oninput="showKeyCheck()" />
+          <button class="btn secondary small" type="button" onclick="applyServiceKey()">적용</button>
+        </div>
+        <div id="keyCheck" class="muted" style="margin-top:4px;"></div>
+      </details>
       <div class="status-note" id="statusBox">초기화 중...</div>
     </div>
 
@@ -486,32 +500,111 @@
       });
     });
 
-    // ---------- 인증키 (브라우저 localStorage에만 저장) ----------
+    // ---------- 로그인 / 인증키 ----------
+    // API 인증키는 "아이디:비밀번호"로 암호화(AES-GCM, PBKDF2 20만회)되어 들어 있습니다.
+    // 올바른 아이디·비밀번호를 넣어야만 키가 풀리며, 페이지 소스에는 원래 키가 없습니다.
+    const ENCRYPTED_KEY = {"salt": "IVsOx+ffOpoqZwxYybjHyA==", "iv": "/cqrtpAveCnJ+yik", "ct": "WeEhkvqxY7Zj/AjL73pyU6ggXIZSH0Q1aDFkY2CnKfaNPfwOq8fcGmPHX8QCWP/O+qaDfAVkN0lhdAy8Of6z1s+d657PsvddWZZ1cUYpYqscJ03bebF92VaAPigOoVmwWI7R/FoFDwry5MnL2dTxQw==", "iter": 200000};
     const SERVICE_KEY_STORAGE = "gjbis_service_key";
 
-    function loadSavedKey() {
-      try { $("serviceKeyInput").value = localStorage.getItem(SERVICE_KEY_STORAGE) || ""; } catch {}
+    const b64ToBytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+    async function decryptServiceKey(id, pw) {
+      const enc = new TextEncoder();
+      const base = await crypto.subtle.importKey("raw", enc.encode(`${id}:${pw}`), "PBKDF2", false, ["deriveKey"]);
+      const aesKey = await crypto.subtle.deriveKey(
+        { name: "PBKDF2", salt: b64ToBytes(ENCRYPTED_KEY.salt), iterations: ENCRYPTED_KEY.iter, hash: "SHA-256" },
+        base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64ToBytes(ENCRYPTED_KEY.iv) }, aesKey, b64ToBytes(ENCRYPTED_KEY.ct));
+      return new TextDecoder().decode(plain);
     }
 
-    function applyServiceKey() {
-      const v = $("serviceKeyInput").value.trim();
-      $("serviceKeyInput").value = v;
+    function showLoginUi(loggedIn) {
+      $("loginBox").classList.toggle("hidden", loggedIn);
+      $("loggedInBox").classList.toggle("hidden", !loggedIn);
+    }
+
+    async function doLogin() {
+      const id = $("loginId").value.trim();
+      const pw = $("loginPw").value;
+      if (!id || !pw) { setStatus("아이디와 비밀번호를 입력하세요.", "err"); return; }
+      $("loginBtn").disabled = true;
+      setStatus("로그인 확인 중...");
+      try {
+        const key = await decryptServiceKey(id, pw);
+        $("loginPw").value = "";
+        $("serviceKeyInput").value = key;
+        if ($("loginRemember").checked) saveKey(key); else saveKey("", true);
+        showLoginUi(true);
+        initData(true);
+      } catch {
+        setStatus("아이디 또는 비밀번호가 틀렸습니다.", "err");
+        $("loginPw").select();
+      } finally {
+        $("loginBtn").disabled = false;
+      }
+    }
+
+    function logout() {
+      saveKey("");
+      $("serviceKeyInput").value = "";
+      showKeyCheck();
+      showLoginUi(false);
+      initData(false);
+    }
+
+    // 붙여넣은 값에서 키만 추출: 공백/줄바꿈/따옴표 제거, URL의 serviceKey= 에서도 추출
+    function cleanKey(raw) {
+      let s = String(raw || "");
+      const m = s.match(/serviceKey=([^&#\s"'<>]+)/i);
+      if (m) s = m[1];
+      return s.replace(/[\s"'`<>]/g, "");
+    }
+
+    // 공공데이터포털 키는 디코딩 시 88자(…==)
+    function checkKey(key) {
+      if (!key) return { ok: false, msg: "" };
+      let decoded = key;
+      if (/%[0-9A-Fa-f]{2}/.test(key)) {
+        try { decoded = decodeURIComponent(key); } catch { return { ok: false, msg: "⚠ 키에 잘못된 % 문자가 있습니다. 다시 복사해 주세요." }; }
+      }
+      if (!/^[A-Za-z0-9+/=]+$/.test(decoded)) return { ok: false, msg: "⚠ 키에 쓸 수 없는 문자가 섞여 있습니다. 다시 복사해 주세요." };
+      if (decoded.length !== 88 || !decoded.endsWith("==")) {
+        const diff = 88 - decoded.length;
+        return { ok: false, msg: diff > 0 ? `⚠ 키가 ${diff}글자 모자랍니다. 복사하다 일부가 잘린 것 같습니다.` : `⚠ 키가 ${-diff}글자 깁니다. 다른 글자가 같이 붙은 것 같습니다.` };
+      }
+      return { ok: true, msg: "✔ 키 형식이 올바릅니다." };
+    }
+
+    function showKeyCheck() {
+      const r = checkKey(cleanKey($("serviceKeyInput").value));
+      $("keyCheck").textContent = r.msg;
+      $("keyCheck").style.color = r.ok ? "var(--ok)" : "var(--err)";
+      return r;
+    }
+
+    function saveKey(v, sessionOnly = false) {
       try {
         if (v) localStorage.setItem(SERVICE_KEY_STORAGE, v);
         else localStorage.removeItem(SERVICE_KEY_STORAGE);
       } catch {}
+    }
+
+    function loadSavedKey() {
+      let saved = "";
+      try { saved = localStorage.getItem(SERVICE_KEY_STORAGE) || ""; } catch {}
+      $("serviceKeyInput").value = saved;
+      showLoginUi(!!saved);
+      if (!saved) setTimeout(() => $("loginId").focus(), 0);
+    }
+
+    function applyServiceKey() {
+      const v = cleanKey($("serviceKeyInput").value);
+      $("serviceKeyInput").value = v;
+      const r = showKeyCheck();
+      if (v && !r.ok) { setStatus(`인증키가 올바르지 않습니다. ${r.msg.replace("⚠ ", "")}`, "err"); return; }
+      saveKey(v);
+      showLoginUi(!!v);
       initData(true);
-    }
-
-    function clearServiceKey() {
-      try { localStorage.removeItem(SERVICE_KEY_STORAGE); } catch {}
-      $("serviceKeyInput").value = "";
-      initData(false);
-    }
-
-    function toggleKeyVisible() {
-      const el = $("serviceKeyInput");
-      el.type = el.type === "password" ? "text" : "password";
     }
 
     // ---------- 초기 로드 ----------
@@ -530,8 +623,7 @@
         renderQuickChips();
         renderLines();
         populateStationSelectors();
-        setStatus("인증키를 입력하고 「적용 및 조회」를 누르세요. (지금은 샘플 데이터를 보여주고 있습니다)", "err");
-        $("serviceKeyInput").focus();
+        setStatus("로그인하면 실시간 정보를 조회합니다. (지금은 샘플 데이터를 보여주고 있습니다)", "err");
         return;
       }
       setStatus("노선·정류소 마스터를 불러오는 중...");
