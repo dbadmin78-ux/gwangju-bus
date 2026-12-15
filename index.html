@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>광주 시내버스 &amp; 열차 통합 조회</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <style>
     :root {
       --bg: #f4f7fb; --card: #ffffff; --primary: #1d4ed8; --primary-soft: #eff6ff;
@@ -71,6 +73,7 @@
       </div>
       <div class="tabs">
         <button class="tab-btn active" data-tab="tab-route">① 노선 검색 &amp; 위치</button>
+        <button class="tab-btn" data-tab="tab-map">🗺 지도 · 내 위치</button>
         <button class="tab-btn" data-tab="tab-station">② 정류소 실시간 도착</button>
         <button class="tab-btn" data-tab="tab-shortest">③ 최단 경유지 검색</button>
         <button class="tab-btn" data-tab="tab-tago">④ TAGO 버스위치</button>
@@ -134,7 +137,10 @@
       <div class="card hidden" id="lineDetailCard">
         <div class="row" style="justify-content:space-between;">
           <h3 style="margin:0;" id="lineDetailTitle">노선 상세</h3>
-          <button class="btn secondary small" onclick="refreshBusLocations()">버스 위치 새로고침</button>
+          <div class="row">
+            <button class="btn small" onclick="openCurrentLineOnMap()">🗺 지도에서 보기</button>
+            <button class="btn secondary small" onclick="refreshBusLocations()">버스 위치 새로고침</button>
+          </div>
         </div>
         <div id="lineDetailMeta" class="muted" style="margin:6px 0 12px;"></div>
         <div class="grid-2">
@@ -147,6 +153,23 @@
             <div id="lineStopsResult" style="max-height:420px; overflow:auto; margin-top:8px;"></div>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- 🗺 지도 -->
+    <section id="tab-map" class="tab-panel hidden">
+      <div class="card">
+        <div class="row">
+          <button class="btn" onclick="locateMe()">📍 내 위치 · 주변 정류소</button>
+          <select id="mapLineSelect" class="grow" style="max-width:320px;" onchange="showLineOnMap(this.value)">
+            <option value="">노선 선택 → 경로·버스 위치 표시</option>
+          </select>
+          <button class="btn secondary" onclick="refreshMapBuses()">🚌 버스 위치 새로고침</button>
+          <label style="font-size:12px;"><input type="checkbox" id="mapAutoRefresh" checked /> 20초 자동 갱신</label>
+        </div>
+        <div id="map" style="height:520px; margin-top:12px; border-radius:10px; border:1px solid var(--border); z-index:0;"></div>
+        <div id="mapInfo" class="muted" style="margin-top:8px;"></div>
+        <div id="nearbyStops"></div>
       </div>
     </section>
 
@@ -497,8 +520,196 @@
         document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
         btn.classList.add("active");
         $(btn.dataset.tab).classList.remove("hidden");
+        if (btn.dataset.tab === "tab-map") onMapTabShown();
       });
     });
+
+    // ---------- 🗺 지도 (Leaflet + OpenStreetMap) ----------
+    const mapState = { map: null, me: null, meAcc: null, route: null, buses: null, nearby: null, lineId: "", timer: null, autoLocated: false };
+
+    function ensureMap() {
+      if (mapState.map) { setTimeout(() => mapState.map.invalidateSize(), 60); return true; }
+      if (!window.L) {
+        $("mapInfo").innerHTML = `<span class="error">지도 라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침하세요.</span>`;
+        return false;
+      }
+      const m = L.map("map").setView([35.1595, 126.8526], 12); // 광주광역시청 부근
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+      }).addTo(m);
+      mapState.route = L.layerGroup().addTo(m);
+      mapState.nearby = L.layerGroup().addTo(m);
+      mapState.buses = L.layerGroup().addTo(m);
+      mapState.map = m;
+      setTimeout(() => m.invalidateSize(), 60);
+      return true;
+    }
+
+    function onMapTabShown() {
+      if (!ensureMap()) return;
+      fillMapLineSelect();
+      if (!mapState.autoLocated) { mapState.autoLocated = true; locateMe(); }
+      startMapTimer();
+    }
+
+    function fillMapLineSelect() {
+      const sel = $("mapLineSelect");
+      const cur = sel.value || mapState.lineId;
+      const lines = [...state.lines].sort((a, b) => String(a.LINE_NAME).localeCompare(String(b.LINE_NAME), "ko", { numeric: true }));
+      sel.innerHTML = `<option value="">노선 선택 → 경로·버스 위치 표시</option>` +
+        lines.map(l => `<option value="${esc(l.LINE_ID)}">${esc(l.LINE_NAME)}번 (${esc(l.DIR_UP_NAME)} ↔ ${esc(l.DIR_DOWN_NAME)})</option>`).join("");
+      sel.value = cur || "";
+    }
+
+    function stopLatLng(s) {
+      const lat = Number(s?.LATITUDE), lng = Number(s?.LONGITUDE);
+      if (lat && lng) return [lat, lng];
+      const st = state.stationById.get(String(s?.BUSSTOP_ID));
+      return st && Number(st.LATITUDE) && Number(st.LONGITUDE) ? [Number(st.LATITUDE), Number(st.LONGITUDE)] : null;
+    }
+
+    function stopPopupHtml(s) {
+      return `<div style="min-width:200px;"><strong>${esc(s.BUSSTOP_NAME)}</strong>
+        <div class="muted" style="font-size:12px;">ARS ${esc(s.ARS_ID || "-")}${s.NEXT_BUSSTOP ? ` · ${esc(s.NEXT_BUSSTOP)} 방면` : ""}</div>
+        <div data-popup-arrive="${esc(s.BUSSTOP_ID)}" style="margin-top:6px; font-size:12px;">도착 정보 불러오는 중...</div></div>`;
+    }
+
+    async function fillPopupArrivals(stopId) {
+      const box = document.querySelector(`[data-popup-arrive="${CSS.escape(String(stopId))}"]`);
+      if (!box) return;
+      try {
+        const list = state.usingMock ? MOCK.arrivals : bisList(await callBis("arriveInfo", { BUSSTOP_ID: stopId }), "ARRIVE_LIST");
+        list.sort((a, b) => Number(a.REMAIN_MIN) - Number(b.REMAIN_MIN));
+        box.innerHTML = list.length
+          ? list.slice(0, 6).map(i => {
+              const soon = String(i.ARRIVE_FLAG) === "1" || Number(i.REMAIN_MIN) <= 1;
+              return `<div><strong>${esc(i.LINE_NAME)}</strong> <span style="color:${soon ? "var(--err)" : "var(--ok)"}; font-weight:700;">${soon ? "곧 도착" : `${esc(i.REMAIN_MIN)}분`}</span> <span class="muted">(${esc(i.REMAIN_STOP)}정류장 전)</span></div>`;
+            }).join("") + `<a href="#" data-jump-stop="${esc(stopId)}" style="font-size:12px;">전체 도착정보 보기 →</a>`
+          : `<span class="muted">도착 예정 버스가 없습니다.</span>`;
+      } catch (err) {
+        box.innerHTML = `<span class="error">${esc(err.message)}</span>`;
+      }
+    }
+
+    document.addEventListener("click", e => {
+      const a = e.target.closest("#map [data-jump-stop], #nearbyStops [data-jump-stop]");
+      if (a) { e.preventDefault(); jumpToStation(a.dataset.jumpStop); }
+    });
+
+    function addStopMarker(layer, s, style) {
+      const ll = stopLatLng(s);
+      if (!ll) return null;
+      const mk = L.circleMarker(ll, style).addTo(layer);
+      mk.bindPopup(() => stopPopupHtml(s));
+      mk.on("popupopen", () => fillPopupArrivals(s.BUSSTOP_ID));
+      return mk;
+    }
+
+    function locateMe() {
+      if (!ensureMap()) return;
+      if (!navigator.geolocation) { $("mapInfo").innerHTML = `<span class="error">이 브라우저는 위치 기능을 지원하지 않습니다.</span>`; return; }
+      $("mapInfo").textContent = "내 위치를 찾는 중... (브라우저가 위치 권한을 물으면 '허용'을 눌러 주세요)";
+      navigator.geolocation.getCurrentPosition(pos => {
+        const { latitude: lat, longitude: lng, accuracy } = pos.coords;
+        const m = mapState.map;
+        if (mapState.me) { m.removeLayer(mapState.me); m.removeLayer(mapState.meAcc); }
+        mapState.meAcc = L.circle([lat, lng], { radius: accuracy, color: "#2563eb", weight: 1, fillOpacity: 0.08 }).addTo(m);
+        mapState.me = L.circleMarker([lat, lng], { radius: 9, color: "#fff", weight: 3, fillColor: "#2563eb", fillOpacity: 1 })
+          .addTo(m).bindTooltip("내 위치", { permanent: false });
+        showNearbyStops(lat, lng);
+        if (!mapState.lineId) m.setView([lat, lng], 16);
+        $("mapInfo").textContent = `내 위치를 표시했습니다 (오차 약 ${Math.round(accuracy)}m). 주황색 점이 가까운 정류소이며, 누르면 실시간 도착 정보가 나옵니다.`;
+      }, err => {
+        const msg = err.code === 1
+          ? "위치 권한이 거부되었습니다. 주소창 왼쪽 자물쇠(🔒) → 위치 → 허용으로 바꾼 뒤 다시 눌러 주세요."
+          : err.code === 3 ? "위치를 찾는 데 시간이 너무 오래 걸렸습니다. 다시 시도해 주세요." : "현재 위치를 가져올 수 없습니다.";
+        $("mapInfo").innerHTML = `<span class="error">${msg}</span>`;
+      }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+    }
+
+    function showNearbyStops(lat, lng) {
+      const me = { LATITUDE: lat, LONGITUDE: lng };
+      const near = state.stations
+        .filter(s => Number(s.LATITUDE) && Number(s.LONGITUDE))
+        .map(s => ({ s, d: distM(me, s) }))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 8);
+      mapState.nearby.clearLayers();
+      near.forEach(({ s }) => addStopMarker(mapState.nearby, s, { radius: 8, color: "#fff", weight: 2, fillColor: "#f97316", fillOpacity: 1 }));
+      $("nearbyStops").innerHTML = near.length
+        ? `<h3 style="font-size:15px; margin:14px 0 4px;">가까운 정류소</h3>` + near.map(({ s, d }) => `
+            <div class="list-item" style="padding:8px 12px; margin-top:6px;">
+              <div><strong>${esc(s.BUSSTOP_NAME)}</strong> <span class="muted">${d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`}</span>
+                <div class="muted" style="font-size:12px;">ARS ${esc(s.ARS_ID || "-")}${s.NEXT_BUSSTOP ? ` · ${esc(s.NEXT_BUSSTOP)} 방면` : ""}</div></div>
+              <button class="btn secondary small" data-jump-stop="${esc(s.BUSSTOP_ID)}">도착조회</button>
+            </div>`).join("")
+        : "";
+    }
+
+    async function showLineOnMap(lid) {
+      if (!ensureMap()) return;
+      mapState.lineId = String(lid || "");
+      mapState.route.clearLayers();
+      mapState.buses.clearLayers();
+      if (!lid) { $("mapInfo").textContent = ""; return; }
+      const line = state.lines.find(l => String(l.LINE_ID) === String(lid));
+      $("mapInfo").textContent = `${line ? line.LINE_NAME + "번" : ""} 노선을 불러오는 중...`;
+      let stops;
+      try { stops = await getLineStops(String(lid)); }
+      catch (err) { $("mapInfo").innerHTML = `<span class="error">노선 정류소 조회 실패: ${esc(err.message)}</span>`; return; }
+      const pts = stops.map(stopLatLng).filter(Boolean);
+      if (pts.length > 1) L.polyline(pts, { color: "#1d4ed8", weight: 5, opacity: 0.7 }).addTo(mapState.route);
+      stops.forEach(s => addStopMarker(mapState.route, s, { radius: 4, color: "#1d4ed8", weight: 2, fillColor: "#fff", fillOpacity: 1 }));
+      if (pts.length) mapState.map.fitBounds(L.latLngBounds(pts), { padding: [30, 30] });
+      await refreshMapBuses();
+    }
+
+    async function refreshMapBuses() {
+      const lid = mapState.lineId;
+      if (!lid || !mapState.map) return;
+      const stops = state.lineStationsCache[lid] || [];
+      const line = state.lines.find(l => String(l.LINE_ID) === lid);
+      let buses = [];
+      try {
+        buses = state.usingMock
+          ? (stops.length ? [{ CARNO: "광주77바0000(샘플)", CURR_STOP_ID: stops[0].BUSSTOP_ID, SEQ: stops[0].SEQ, LOW_BUS: "1" }] : [])
+          : bisList(await callBis("busLocationInfo", { LINE_ID: lid }), "BUSLOCATION_LIST");
+      } catch (err) {
+        $("mapInfo").innerHTML = `<span class="error">버스 위치 조회 실패: ${esc(err.message)}</span>`;
+        return;
+      }
+      if (mapState.lineId !== lid) return; // 그 사이 다른 노선 선택됨
+      mapState.buses.clearLayers();
+      const bySeq = new Map(stops.map(s => [String(s.SEQ), s]));
+      let shown = 0;
+      buses.forEach(b => {
+        const s = bySeq.get(String(b.SEQ)) || state.stationById.get(String(b.CURR_STOP_ID));
+        const ll = stopLatLng(s || { BUSSTOP_ID: b.CURR_STOP_ID });
+        if (!ll) return;
+        shown++;
+        L.marker(ll, {
+          icon: L.divIcon({ className: "", html: `<div style="font-size:22px; line-height:22px; filter:drop-shadow(0 1px 2px rgba(0,0,0,.4));">🚌</div>`, iconSize: [24, 24], iconAnchor: [12, 12] }),
+          zIndexOffset: 1000
+        }).addTo(mapState.buses)
+          .bindPopup(`<strong>${esc(b.CARNO || "운행차량")}</strong><br>현재: ${esc(s?.BUSSTOP_NAME || b.CURR_STOP_ID)}<br>${String(b.LOW_BUS) === "1" ? "저상버스" : "일반버스"}`);
+      });
+      $("mapInfo").textContent = `${line ? line.LINE_NAME + "번" : ""} · 운행 중 ${shown}대 (🚌는 버스가 마지막으로 지난 정류소 위치) · ${new Date().toLocaleTimeString("ko-KR")} 기준`;
+    }
+
+    function startMapTimer() {
+      clearInterval(mapState.timer);
+      mapState.timer = setInterval(() => {
+        if ($("mapAutoRefresh").checked && mapState.lineId && !$("tab-map").classList.contains("hidden")) refreshMapBuses();
+      }, 20000);
+    }
+
+    function openCurrentLineOnMap() {
+      if (!state.currentLine) return;
+      mapState.lineId = String(state.currentLine.LINE_ID);
+      document.querySelector('[data-tab="tab-map"]').click();
+      $("mapLineSelect").value = mapState.lineId;
+      showLineOnMap(mapState.lineId);
+    }
 
     // ---------- 로그인 / 인증키 ----------
     // API 인증키는 "아이디:비밀번호"로 암호화(AES-GCM, PBKDF2 20만회)되어 들어 있습니다.
@@ -650,6 +861,7 @@
       renderQuickChips();
       renderLines();
       populateStationSelectors();
+      if (mapState.map) fillMapLineSelect();
     }
 
     function kindLabel(k) {
