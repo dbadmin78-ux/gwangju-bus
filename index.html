@@ -49,9 +49,16 @@
     .progress { height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 8px; }
     .progress > div { height: 100%; background: var(--primary); width: 0; transition: width .2s; }
     .hidden { display: none !important; }
+    /* 로그인 전: 로그인 화면만 표시 */
+    body.locked .tabs, body.locked .tab-panel, body.locked .top-bar > .row, body.locked #modeBadge { display: none !important; }
+    body.locked main > .card:first-child { max-width: 420px; margin: 48px auto; padding: 28px 24px !important; }
+    body.locked #loginBox .row { flex-direction: column; align-items: stretch; gap: 12px; }
+    body.locked #loginBox input[type=text], body.locked #loginBox input[type=password] { width: 100% !important; }
+    body.locked #loginBox .login-title { font-size: 20px !important; text-align: center; }
+    body.locked header { padding-bottom: 8px; }
   </style>
 </head>
-<body>
+<body class="locked">
   <header>
     <div class="container">
       <div class="top-bar">
@@ -61,7 +68,7 @@
             <span class="badge" id="modeBadge">연결 중…</span>
           </h1>
           <div style="font-size:13px; opacity:0.9; margin-top:4px;">
-            광주 BIS (gj_bis) · TAGO 버스위치 (BusLcInfoInqireService) · TAGO 열차정보 (TrainInfo)
+            광주 BIS (gj_bis) · TAGO 버스위치·열차정보 · 지도 © OpenStreetMap
           </div>
         </div>
         <div class="row">
@@ -87,7 +94,7 @@
       <!-- 로그인 화면 -->
       <form id="loginBox" class="hidden" onsubmit="event.preventDefault(); doLogin();">
         <div class="row">
-          <strong style="font-size:14px;">🔒 로그인</strong>
+          <strong class="login-title" style="font-size:14px;">🔒 로그인</strong>
           <input type="text" id="loginId" placeholder="아이디" autocomplete="username" autocapitalize="off" style="width:140px;" />
           <input type="password" id="loginPw" placeholder="비밀번호" autocomplete="current-password" style="width:180px;" />
           <label style="font-size:12px;"><input type="checkbox" id="loginRemember" checked /> 이 기기에서 로그인 유지</label>
@@ -218,34 +225,33 @@
       </div>
     </section>
 
-    <!-- ④ TAGO 버스위치정보조회 -->
+    <!-- ④ TAGO 버스위치 (routeId / nodeId 자동 입력) -->
     <section id="tab-tago" class="tab-panel hidden">
       <div class="card">
-        <h2 style="margin-top:0; font-size:18px;">TAGO 버스위치정보조회 (BusLcInfoInqireService)</h2>
-        <div class="row" style="margin-bottom:10px;">
-          <button class="btn secondary" onclick="loadTagoCityCodes()">1. 도시코드 조회 (getCtyCodeList)</button>
-          <select id="tagoCityCode" class="grow" style="max-width:260px;">
-            <option value="24">광주광역시 (24)</option>
-          </select>
-        </div>
-        <div class="grid-2">
-          <div>
-            <label class="lbl">TAGO 노선ID (routeId)</label>
-            <input type="text" id="tagoRouteId" class="full" placeholder="TAGO 노선ID (광주 BIS의 LINE_ID와 다름)" />
-          </div>
-          <div>
-            <label class="lbl">특정 정류소ID (nodeId - 접근 조회용)</label>
-            <input type="text" id="tagoNodeId" class="full" placeholder="TAGO 정류소ID" />
-          </div>
-        </div>
+        <h2 style="margin-top:0; font-size:18px;">TAGO 버스위치 (국토교통부)</h2>
         <div class="status-note">
-          TAGO의 routeId / nodeId는 광주 BIS의 LINE_ID / BUSSTOP_ID와 체계가 다릅니다. TAGO ID는 별도 서비스인
-          「국토교통부_(TAGO)_버스노선정보」(getRouteNoList)로 조회해야 하며, 현재 인증키는 그 서비스가 활용신청되어 있지 않습니다.
-          광주 버스 위치는 ① 탭(광주 BIS)에서 노선번호만으로 바로 조회할 수 있습니다.
+          버스 번호만 입력하면 TAGO 노선ID(routeId)와 정류소ID(nodeId)를 자동으로 찾아 넣습니다.
         </div>
         <div class="row" style="margin-top:12px;">
-          <button class="btn" onclick="loadTagoBusList()">노선별 버스위치 목록 (getRouteAcctoBusLcList)</button>
-          <button class="btn secondary" onclick="loadTagoNearStation()">특정정류소 접근 위치 (getRouteAcctoSpcifySttnAccesBusLcInfo)</button>
+          <input type="text" id="tagoBusNo" list="tagoBusList" class="grow" placeholder="버스 번호 (예: 01, 09, 급행03)"
+            onkeydown="if(event.key==='Enter') tagoFindRoute()" />
+          <datalist id="tagoBusList"></datalist>
+          <button class="btn" onclick="tagoFindRoute()">노선 찾기</button>
+        </div>
+        <div class="grid-2" style="margin-top:12px;">
+          <div>
+            <label class="lbl">노선 (routeId 자동)</label>
+            <select id="tagoRouteSelect" class="full" onchange="tagoLoadNodes()"><option value="">버스 번호를 먼저 찾으세요</option></select>
+          </div>
+          <div>
+            <label class="lbl">정류소 (nodeId 자동)</label>
+            <select id="tagoNodeSelect" class="full" onchange="loadTagoNearStation()"><option value="">노선을 먼저 고르세요</option></select>
+          </div>
+        </div>
+        <div id="tagoIds" class="muted" style="font-size:12px; margin-top:6px;"></div>
+        <div class="row" style="margin-top:12px;">
+          <button class="btn" onclick="loadTagoBusList()">이 노선 버스위치 전체</button>
+          <button class="btn secondary" onclick="loadTagoNearStation()">선택 정류소로 오는 버스</button>
         </div>
         <div id="tagoResult" style="margin-top:14px;"></div>
       </div>
@@ -329,7 +335,6 @@
   <script>
     const API_BASE = "https://apis.data.go.kr";
     const BIS_PATH = "/6290000/gj_bis";
-    const TAGO_BUS_PATH = "/1613000/BusLcInfoInqireService";
     const TRAIN_PATH = "/1613000/TrainInfo";
     const LINE_STOPS_CACHE_KEY = "gjbis_linestops_v2";
     const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -730,6 +735,7 @@
     }
 
     function showLoginUi(loggedIn) {
+      document.body.classList.toggle("locked", !loggedIn);
       $("loginBox").classList.toggle("hidden", loggedIn);
       $("loggedInBox").classList.toggle("hidden", !loggedIn);
     }
@@ -827,14 +833,8 @@
       state.usingMock = $("forceMock").checked;
 
       if (!state.usingMock && !$("serviceKeyInput").value.trim()) {
-        state.usingMock = true;
-        state.lines = MOCK.lines;
-        state.stations = MOCK.stations;
-        state.stationById = new Map(state.stations.map(s => [String(s.BUSSTOP_ID), s]));
-        renderQuickChips();
-        renderLines();
-        populateStationSelectors();
-        setStatus("로그인하면 실시간 정보를 조회합니다. (지금은 샘플 데이터를 보여주고 있습니다)", "err");
+        showLoginUi(false);
+        setStatus("아이디와 비밀번호를 입력해 로그인하세요.");
         return;
       }
       setStatus("노선·정류소 마스터를 불러오는 중...");
@@ -862,6 +862,7 @@
       renderLines();
       populateStationSelectors();
       if (mapState.map) fillMapLineSelect();
+      fillTagoBusList();
     }
 
     function kindLabel(k) {
@@ -1345,69 +1346,113 @@
       ).join("") + `<p class="muted" style="font-size:12px;">* 소요시간은 정류장당 2분, 환승 5분으로 단순 추정한 값입니다.</p>`;
     }
 
-    // ---------- ④ TAGO 버스위치 ----------
-    async function loadTagoCityCodes() {
+    // ---------- ④ TAGO 버스위치 (routeId / nodeId 자동) ----------
+    const TAGO_BUS_PATH = "/1613000/BusLcInfoInqireService";
+    const TAGO_ROUTE_PATH = "/1613000/BusRouteInfoInqireService";
+    const TAGO_CITY = "24"; // 광주광역시
+
+    function tagoErr(prefix, err) {
+      const m = String(err.message || err);
+      if (m.includes("[포털 오류 30]")) {
+        return `<div class="status-note err">${esc(prefix)}: 현재 인증키에 「국토교통부_(TAGO)_버스노선정보」 서비스가 활용신청되어 있지 않습니다.<br>
+          공공데이터포털(data.go.kr)에서 이 서비스를 검색해 「활용신청」을 누르면 자동승인되며, 같은 인증키로 바로 이 기능이 동작합니다.
+          (승인 반영까지 최대 1시간 정도 걸릴 수 있습니다)</div>`;
+      }
+      return errorHtml(prefix, err);
+    }
+
+    function fillTagoBusList() {
+      $("tagoBusList").innerHTML = state.lines.map(l => `<option value="${esc(l.LINE_NAME)}">`).join("");
+    }
+
+    function showTagoIds() {
+      const r = $("tagoRouteSelect").value, n = $("tagoNodeSelect").value;
+      $("tagoIds").textContent = r ? `routeId: ${r}${n ? ` · nodeId: ${n}` : ""}` : "";
+    }
+
+    async function tagoFindRoute() {
+      const routeNo = $("tagoBusNo").value.trim();
       const box = $("tagoResult");
-      box.innerHTML = `<p class="muted">TAGO 도시코드 목록을 조회 중입니다...</p>`;
+      if (!routeNo) { box.innerHTML = `<p style="color:var(--warn);">버스 번호를 입력하세요.</p>`; return; }
+      box.innerHTML = `<p class="muted">${esc(routeNo)}번 노선을 찾는 중...</p>`;
       try {
-        const items = await callTago(TAGO_BUS_PATH, "getCtyCodeList");
-        const sel = $("tagoCityCode");
-        sel.innerHTML = items.map(c => `<option value="${esc(c.citycode)}">${esc(c.cityname)} (${esc(c.citycode)})</option>`).join("");
-        const gj = items.find(c => String(c.cityname || "").includes("광주"));
-        if (gj) sel.value = String(gj.citycode);
-        box.innerHTML = `<p style="color:var(--ok);">도시코드 ${items.length}건 로드 완료${gj ? ` · 광주광역시 코드: <strong>${esc(gj.citycode)}</strong>` : ""}</p>`;
+        const items = await callTago(TAGO_ROUTE_PATH, "getRouteNoList", { cityCode: TAGO_CITY, routeNo, numOfRows: 50, pageNo: 1 });
+        const norm = v => String(v ?? "").replace(/\s+/g, "").toLowerCase();
+        items.sort((a, b) => (norm(a.routeno) === norm(routeNo) ? 0 : 1) - (norm(b.routeno) === norm(routeNo) ? 0 : 1));
+        if (!items.length) {
+          $("tagoRouteSelect").innerHTML = `<option value="">찾은 노선 없음</option>`;
+          box.innerHTML = `<p class="muted">TAGO에서 ${esc(routeNo)}번 노선을 찾지 못했습니다.</p>`;
+          showTagoIds();
+          return;
+        }
+        $("tagoRouteSelect").innerHTML = items.map(r =>
+          `<option value="${esc(r.routeid)}">${esc(r.routeno)}번 (${esc(r.startnodenm || "-")} → ${esc(r.endnodenm || "-")})</option>`).join("");
+        await tagoLoadNodes();
       } catch (err) {
-        box.innerHTML = errorHtml("TAGO 도시코드 조회 실패", err);
+        box.innerHTML = tagoErr("노선 찾기 실패", err);
       }
     }
 
-    async function loadTagoBusList() {
-      const cityCode = $("tagoCityCode").value.trim();
-      const routeId = $("tagoRouteId").value.trim();
+    async function tagoLoadNodes() {
+      const routeId = $("tagoRouteSelect").value;
       const box = $("tagoResult");
-      if (!routeId) { box.innerHTML = `<p style="color:var(--warn);">TAGO 노선ID(routeId)를 입력해 주세요.</p>`; return; }
-      box.innerHTML = `<p class="muted">노선별 버스위치를 조회 중입니다...</p>`;
+      showTagoIds();
+      if (!routeId) return;
+      $("tagoNodeSelect").innerHTML = `<option value="">정류소 불러오는 중...</option>`;
       try {
-        const items = await callTago(TAGO_BUS_PATH, "getRouteAcctoBusLcList", { cityCode, routeId, numOfRows: 100, pageNo: 1 });
+        const items = await callTago(TAGO_ROUTE_PATH, "getRouteAcctoThrghSttnList", { cityCode: TAGO_CITY, routeId, numOfRows: 500, pageNo: 1 });
+        items.sort((a, b) => Number(a.nodeord) - Number(b.nodeord));
+        $("tagoNodeSelect").innerHTML = `<option value="">정류소 선택 (선택하면 접근 버스 조회)</option>` +
+          items.map(n => `<option value="${esc(n.nodeid)}">${esc(n.nodeord)}. ${esc(n.nodenm)}${n.nodeno ? ` (${esc(n.nodeno)})` : ""}</option>`).join("");
+        showTagoIds();
+        await loadTagoBusList();
+      } catch (err) {
+        $("tagoNodeSelect").innerHTML = `<option value="">정류소를 불러오지 못했습니다</option>`;
+        box.innerHTML = tagoErr("정류소 목록 조회 실패", err);
+      }
+    }
+
+    function tagoBusHtml(b) {
+      return `
+        <div class="list-item">
+          <div>
+            <span class="line-tag">${esc(b.routetp || "버스")}</span>
+            <strong>${esc(b.routenm || "")}번</strong> · 차량 <strong>${esc(b.vehicleno || "-")}</strong>
+            <div class="muted" style="font-size:12px; margin-top:4px;">
+              현재 정류소: ${esc(b.nodenm || "-")}${b.nodeord ? ` (${esc(b.nodeord)}번째)` : ""}
+            </div>
+          </div>
+        </div>`;
+    }
+
+    async function loadTagoBusList() {
+      const routeId = $("tagoRouteSelect").value;
+      const box = $("tagoResult");
+      if (!routeId) { box.innerHTML = `<p style="color:var(--warn);">버스 번호로 노선을 먼저 찾으세요.</p>`; return; }
+      box.innerHTML = `<p class="muted">버스 위치를 조회 중입니다...</p>`;
+      try {
+        const items = await callTago(TAGO_BUS_PATH, "getRouteAcctoBusLcList", { cityCode: TAGO_CITY, routeId, numOfRows: 100, pageNo: 1 });
         items.sort((a, b) => Number(a.nodeord) - Number(b.nodeord));
         box.innerHTML = items.length
-          ? items.map(b => `
-              <div class="list-item">
-                <div>
-                  <span class="line-tag">${esc(b.routetp || "버스")}</span>
-                  <strong>${esc(b.routenm || routeId)}</strong> · 차량번호: <strong>${esc(b.vehicleno || "-")}</strong>
-                  <div class="muted" style="font-size:12px; margin-top:4px;">
-                    현재 정류소: ${esc(b.nodenm || "-")} (${esc(b.nodeid || "-")}, ${esc(b.nodeord || "-")}번째) · 좌표: ${esc(b.gpslati || "-")}, ${esc(b.gpslong || "-")}
-                  </div>
-                </div>
-              </div>`).join("")
-          : `<p class="muted">결과가 없습니다. routeId가 TAGO 형식이 맞는지, 현재 운행 시간인지 확인하세요.</p>`;
+          ? `<div class="muted" style="font-size:12px;">${items.length}대 운행 중 · ${new Date().toLocaleTimeString("ko-KR")} 기준</div>` + items.map(tagoBusHtml).join("")
+          : `<p class="muted">현재 운행 중인 차량 위치 데이터가 없습니다.</p>`;
       } catch (err) {
-        box.innerHTML = errorHtml("TAGO 위치 조회 실패", err);
+        box.innerHTML = tagoErr("버스 위치 조회 실패", err);
       }
     }
 
     async function loadTagoNearStation() {
-      const cityCode = $("tagoCityCode").value.trim();
-      const routeId = $("tagoRouteId").value.trim();
-      const nodeId = $("tagoNodeId").value.trim();
+      const routeId = $("tagoRouteSelect").value;
+      const nodeId = $("tagoNodeSelect").value;
       const box = $("tagoResult");
-      if (!routeId || !nodeId) { box.innerHTML = `<p style="color:var(--warn);">routeId와 nodeId를 모두 입력해 주세요.</p>`; return; }
-      box.innerHTML = `<p class="muted">특정 정류소 접근 버스위치를 조회 중입니다...</p>`;
+      showTagoIds();
+      if (!routeId || !nodeId) { box.innerHTML = `<p style="color:var(--warn);">노선과 정류소를 고르세요.</p>`; return; }
+      box.innerHTML = `<p class="muted">선택 정류소로 오는 버스를 조회 중입니다...</p>`;
       try {
-        const items = await callTago(TAGO_BUS_PATH, "getRouteAcctoSpcifySttnAccesBusLcInfo", { cityCode, routeId, nodeId, numOfRows: 20, pageNo: 1 });
-        box.innerHTML = items.length
-          ? items.map(b => `
-              <div class="list-item">
-                <div>
-                  <span class="line-tag">${esc(b.routetp || "버스")}</span>
-                  <strong>${esc(b.routenm || routeId)}</strong> · 차량 ${esc(b.vehicleno || "-")} → 현재 ${esc(b.nodenm || "-")}
-                  <div class="muted" style="font-size:12px; margin-top:4px;">좌표: ${esc(b.gpslati || "-")}, ${esc(b.gpslong || "-")}</div>
-                </div>
-              </div>`).join("")
-          : `<p class="muted">접근 중인 버스 정보가 없습니다.</p>`;
+        const items = await callTago(TAGO_BUS_PATH, "getRouteAcctoSpcifySttnAccesBusLcInfo", { cityCode: TAGO_CITY, routeId, nodeId, numOfRows: 20, pageNo: 1 });
+        box.innerHTML = items.length ? items.map(tagoBusHtml).join("") : `<p class="muted">이 정류소로 접근 중인 버스가 없습니다.</p>`;
       } catch (err) {
-        box.innerHTML = errorHtml("TAGO 접근 조회 실패", err);
+        box.innerHTML = tagoErr("접근 버스 조회 실패", err);
       }
     }
 
