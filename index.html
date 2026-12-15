@@ -49,6 +49,28 @@
     .progress { height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 8px; }
     .progress > div { height: 100%; background: var(--primary); width: 0; transition: width .2s; }
     .hidden { display: none !important; }
+    /* 쉬운 모드: 고급 탭/도구 숨김 */
+    body:not(.advanced) .tab-btn.adv, body:not(.advanced) .top-bar > .row { display: none !important; }
+    body:not(.advanced):not(.locked) #advancedKey { display: none !important; }
+    .tab-btn.more-btn { background: transparent; border: 1px dashed rgba(255,255,255,.5); font-weight: 500; }
+    .easy-input { font-size: 18px !important; padding: 14px 16px !important; border-radius: 12px !important; border: 2px solid #93c5fd !important; }
+    .easy-btn { font-size: 16px !important; padding: 14px 20px !important; border-radius: 12px !important; }
+    .easy-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left;
+      border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-top: 8px; background: #fff; cursor: pointer; font-size: 15px; color: var(--text); }
+    .easy-card:hover { border-color: #93c5fd; background: var(--primary-soft); }
+    .easy-card .big { font-size: 20px; font-weight: 800; color: var(--primary); }
+    .easy-card .go { color: var(--muted); font-size: 22px; }
+    .easy-section { font-size: 14px; font-weight: 700; color: var(--muted); margin: 18px 0 4px; }
+    .arr-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+    .arr-row:last-child { border-bottom: none; }
+    .arr-bus { font-size: 22px; font-weight: 800; }
+    .arr-time { font-size: 22px; font-weight: 800; color: var(--ok); text-align: right; white-space: nowrap; }
+    .arr-time.soon { color: var(--err); }
+    .stop-line { position: relative; padding: 10px 12px 10px 34px; border-left: 3px solid #bfdbfe; margin-left: 12px; cursor: pointer; }
+    .stop-line::before { content: ""; position: absolute; left: -8px; top: 15px; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 3px solid #60a5fa; }
+    .stop-line.has-bus { background: #eff6ff; border-radius: 0 10px 10px 0; }
+    .stop-line .bus-here { color: var(--primary); font-weight: 700; }
+    .chip { display: inline-block; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border); background: #fff; cursor: pointer; font-size: 14px; margin: 4px 4px 0 0; }
     /* 로그인 전: 로그인 화면만 표시 */
     body.locked .tabs, body.locked .tab-panel, body.locked .top-bar > .row, body.locked #modeBadge { display: none !important; }
     body.locked main > .card:first-child { max-width: 420px; margin: 48px auto; padding: 28px 24px !important; }
@@ -68,7 +90,7 @@
             <span class="badge" id="modeBadge">연결 중…</span>
           </h1>
           <div style="font-size:13px; opacity:0.9; margin-top:4px;">
-            광주 BIS (gj_bis) · TAGO 버스위치·열차정보 · 지도 © OpenStreetMap
+            버스 번호나 정류장 이름만 입력하면 실시간 위치와 도착 시간을 알려드려요
           </div>
         </div>
         <div class="row">
@@ -79,12 +101,14 @@
         </div>
       </div>
       <div class="tabs">
-        <button class="tab-btn active" data-tab="tab-route">① 노선 검색 &amp; 위치</button>
+        <button class="tab-btn active" data-tab="tab-easy">🔍 쉬운 검색</button>
         <button class="tab-btn" data-tab="tab-map">🗺 지도 · 내 위치</button>
-        <button class="tab-btn" data-tab="tab-station">② 정류소 실시간 도착</button>
-        <button class="tab-btn" data-tab="tab-shortest">③ 최단 경유지 검색</button>
-        <button class="tab-btn" data-tab="tab-tago">④ TAGO 버스위치</button>
-        <button class="tab-btn" data-tab="tab-train">⑤ 열차정보 조회</button>
+        <button class="tab-btn" data-tab="tab-train">🚆 기차 시간표</button>
+        <button class="tab-btn adv" data-tab="tab-route">노선 상세</button>
+        <button class="tab-btn adv" data-tab="tab-station">정류소 도착</button>
+        <button class="tab-btn adv" data-tab="tab-shortest">환승 길찾기</button>
+        <button class="tab-btn adv" data-tab="tab-tago">TAGO 버스위치</button>
+        <button class="tab-btn more-btn" type="button" id="advToggle" onclick="toggleAdvanced()">⚙ 고급 기능 보기</button>
       </div>
     </div>
   </header>
@@ -119,8 +143,35 @@
       <div class="status-note" id="statusBox">초기화 중...</div>
     </div>
 
+    <!-- 🔍 쉬운 검색 -->
+    <section id="tab-easy" class="tab-panel">
+      <div class="card">
+        <h2 style="margin-top:0; font-size:20px;">어떤 버스나 정류장을 찾으세요?</h2>
+        <div class="row">
+          <input type="search" id="easyQuery" class="grow easy-input" placeholder="버스 번호 (예: 01) 또는 정류장 이름 (예: 광주송정역)"
+            onkeydown="if(event.key==='Enter') easySearch()" oninput="debounce('easy', easySearch, 300)" />
+          <button class="btn easy-btn" onclick="easySearch()">검색</button>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <button class="btn secondary easy-btn" onclick="easyNearby()">📍 내 주변 정류장 찾기</button>
+        </div>
+        <div id="easyChips" style="margin-top:10px;"></div>
+        <div id="easyResults"></div>
+      </div>
+      <div class="card hidden" id="easyDetailCard">
+        <div class="row" style="justify-content:space-between;">
+          <button class="btn secondary small" onclick="easyBack()">← 검색 결과로</button>
+          <div class="row">
+            <button class="btn secondary small" id="easyMapBtn">🗺 지도에서 보기</button>
+            <button class="btn small" onclick="easyRefresh()">↻ 새로고침</button>
+          </div>
+        </div>
+        <div id="easyDetail" style="margin-top:12px;"></div>
+      </div>
+    </section>
+
     <!-- ① 노선 검색 -->
-    <section id="tab-route" class="tab-panel">
+    <section id="tab-route" class="tab-panel hidden">
       <div class="card">
         <h2 style="margin-top:0; font-size:18px;">버스 번호 검색 &amp; 바로 조회</h2>
         <div class="row">
@@ -519,9 +570,23 @@
     }
 
     // ---------- 탭 ----------
-    document.querySelectorAll(".tab-btn").forEach(btn => {
+    function showTab(tabId) {
+      const btn = document.querySelector(`.tab-btn[data-tab="${tabId}"]`);
+      if (btn) btn.click();
+    }
+
+    function toggleAdvanced(force) {
+      const on = typeof force === "boolean" ? force : !document.body.classList.contains("advanced");
+      document.body.classList.toggle("advanced", on);
+      $("advToggle").textContent = on ? "⚙ 고급 기능 숨기기" : "⚙ 고급 기능 보기";
+      try { localStorage.setItem("gjbis_advanced", on ? "1" : "0"); } catch {}
+      const active = document.querySelector(".tab-btn.active");
+      if (!on && active && active.classList.contains("adv")) showTab("tab-easy");
+    }
+
+    document.querySelectorAll(".tab-btn[data-tab]").forEach(btn => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".tab-btn[data-tab]").forEach(b => b.classList.remove("active"));
         document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
         btn.classList.add("active");
         $(btn.dataset.tab).classList.remove("hidden");
@@ -863,6 +928,7 @@
       populateStationSelectors();
       if (mapState.map) fillMapLineSelect();
       fillTagoBusList();
+      easyRenderChips();
     }
 
     function kindLabel(k) {
@@ -871,6 +937,205 @@
 
     function normalizeBusNum(v) {
       return String(v ?? "").toLowerCase().replace(/\s+/g, "");
+    }
+
+    // ---------- 🔍 쉬운 검색 ----------
+    const easyState = { view: null, id: null, timer: null };
+    const lineLabel = l => `${l.LINE_NAME}번`;
+    const kindShort = k => ({ "1": "급행", "2": "간선", "3": "지선", "4": "마을버스" })[String(k)] || "버스";
+
+    function easyRenderChips() {
+      const names = new Set(state.lines.map(l => String(l.LINE_NAME)));
+      const buses = ["01", "09", "급행03", "1187", "마을700"].filter(n => names.has(n)).slice(0, 4);
+      const stops = ["광주송정역", "광주역", "충장로", "유스퀘어"].filter(n => state.stations.some(s => s.BUSSTOP_NAME === n || String(s.BUSSTOP_NAME).startsWith(n))).slice(0, 4);
+      $("easyChips").innerHTML =
+        (buses.length ? `<span class="muted" style="font-size:13px;">자주 찾는 버스</span><br>` + buses.map(n => `<span class="chip" data-easy="${esc(n)}">🚌 ${esc(n)}번</span>`).join("") : "") +
+        (stops.length ? `<br><span class="muted" style="font-size:13px; display:inline-block; margin-top:8px;">자주 찾는 정류장</span><br>` + stops.map(n => `<span class="chip" data-easy="${esc(n)}">🚏 ${esc(n)}</span>`).join("") : "");
+    }
+    $("easyChips").addEventListener("click", e => {
+      const c = e.target.closest("[data-easy]");
+      if (!c) return;
+      $("easyQuery").value = c.dataset.easy;
+      easySearch();
+    });
+
+    function easyStopName(s) {
+      return `${s.BUSSTOP_NAME}${s.NEXT_BUSSTOP ? ` <span class="muted" style="font-size:13px;">(${esc(s.NEXT_BUSSTOP)} 방면)</span>` : ""}`;
+    }
+
+    function easySearch() {
+      const raw = $("easyQuery").value.trim();
+      const box = $("easyResults");
+      $("easyDetailCard").classList.add("hidden");
+      stopEasyTimer();
+      if (!raw) { box.innerHTML = ""; return; }
+      const q = normalizeBusNum(raw.replace(/번$/, ""));
+      const rank = s => (s === q ? 0 : s.startsWith(q) ? 1 : 2);
+      const lines = state.lines
+        .filter(l => normalizeBusNum(l.LINE_NAME).includes(q))
+        .sort((a, b) => rank(normalizeBusNum(a.LINE_NAME)) - rank(normalizeBusNum(b.LINE_NAME)) ||
+          normalizeBusNum(a.LINE_NAME).localeCompare(normalizeBusNum(b.LINE_NAME), "ko", { numeric: true }))
+        .slice(0, 8);
+      const stops = searchStations(raw, 10).filter(s => String(s.BUSSTOP_NAME || "").replace(/\s+/g, "").toLowerCase().includes(raw.replace(/\s+/g, "").toLowerCase()) || String(s.ARS_ID) === raw);
+
+      if (!lines.length && !stops.length) {
+        box.innerHTML = `<p class="muted" style="margin-top:16px;">"${esc(raw)}"(으)로 찾은 버스나 정류장이 없어요. 번호나 이름을 다시 확인해 주세요.</p>`;
+        return;
+      }
+      box.innerHTML =
+        (lines.length ? `<div class="easy-section">🚌 버스 (${lines.length})</div>` + lines.map(l => `
+          <button class="easy-card" data-line="${esc(l.LINE_ID)}">
+            <span><span class="big">${esc(lineLabel(l))}</span> <span class="line-tag">${esc(kindShort(l.LINE_KIND))}</span><br>
+              <span class="muted">${esc(l.DIR_UP_NAME)} ↔ ${esc(l.DIR_DOWN_NAME)}</span></span>
+            <span class="go">›</span>
+          </button>`).join("") : "") +
+        (stops.length ? `<div class="easy-section">🚏 정류장 (${stops.length})</div>` + stops.map(s => `
+          <button class="easy-card" data-stop="${esc(s.BUSSTOP_ID)}">
+            <span><strong style="font-size:17px;">${easyStopName(s)}</strong><br>
+              <span class="muted" style="font-size:12px;">정류장 번호 ${esc(s.ARS_ID || "-")}</span></span>
+            <span class="go">›</span>
+          </button>`).join("") : "");
+    }
+
+    $("easyResults").addEventListener("click", e => {
+      const l = e.target.closest("[data-line]");
+      if (l) return easyOpenLine(l.dataset.line);
+      const s = e.target.closest("[data-stop]");
+      if (s) return easyOpenStop(s.dataset.stop);
+    });
+
+    function stopEasyTimer() { clearInterval(easyState.timer); easyState.timer = null; }
+    function startEasyTimer(ms) {
+      stopEasyTimer();
+      easyState.timer = setInterval(() => {
+        if (!$("tab-easy").classList.contains("hidden") && !$("easyDetailCard").classList.contains("hidden")) easyRefresh(true);
+      }, ms);
+    }
+
+    function easyShowDetail() {
+      $("easyResults").classList.add("hidden");
+      $("easyDetailCard").classList.remove("hidden");
+      $("easyDetailCard").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    function easyBack() {
+      stopEasyTimer();
+      $("easyDetailCard").classList.add("hidden");
+      $("easyResults").classList.remove("hidden");
+    }
+
+    function easyRefresh(silent) {
+      if (easyState.view === "line") easyOpenLine(easyState.id, silent);
+      else if (easyState.view === "stop") easyOpenStop(easyState.id, silent);
+    }
+
+    async function easyOpenLine(lid, silent) {
+      lid = String(lid);
+      const line = state.lines.find(l => String(l.LINE_ID) === lid);
+      if (!line) return;
+      easyState.view = "line"; easyState.id = lid;
+      const box = $("easyDetail");
+      $("easyMapBtn").onclick = () => { mapState.lineId = lid; showTab("tab-map"); $("mapLineSelect").value = lid; showLineOnMap(lid); };
+      if (!silent) { easyShowDetail(); box.innerHTML = `<p class="muted">${esc(lineLabel(line))} 버스 위치를 확인하는 중...</p>`; }
+      let stops = [], buses = [];
+      try {
+        stops = await getLineStops(lid);
+        buses = state.usingMock ? [] : bisList(await callBis("busLocationInfo", { LINE_ID: lid }), "BUSLOCATION_LIST");
+      } catch (err) {
+        box.innerHTML = errorHtml("정보를 불러오지 못했어요", err);
+        return;
+      }
+      if (easyState.view !== "line" || easyState.id !== lid) return;
+      const busBySeq = new Map();
+      buses.forEach(b => { const k = String(b.SEQ); busBySeq.set(k, (busBySeq.get(k) || 0) + 1); });
+      const interval = Number(line.RUN_INTERVAL) ? ` · 약 ${esc(line.RUN_INTERVAL)}분마다` : "";
+      box.innerHTML = `
+        <div style="font-size:26px; font-weight:800; color:var(--primary);">${esc(lineLabel(line))} 버스</div>
+        <div class="muted" style="margin-top:4px;">${esc(line.DIR_UP_NAME)} ↔ ${esc(line.DIR_DOWN_NAME)}</div>
+        <div class="muted" style="font-size:13px;">첫차 ${esc(line.FIRST_RUN_TIME)} · 막차 ${esc(line.LAST_RUN_TIME)}${interval}</div>
+        <div class="status-note ${buses.length ? "ok" : ""}" style="font-size:15px;">
+          ${buses.length ? `지금 <strong>${buses.length}대</strong>가 운행 중이에요. 🚌 표시가 버스가 있는 곳이에요.` : "지금 운행 중인 버스가 없어요. (운행 시간이 아니거나 정보가 없음)"}
+          <span class="muted" style="font-size:12px;"> · ${new Date().toLocaleTimeString("ko-KR")} 기준, 20초마다 자동 갱신</span>
+        </div>
+        <div class="muted" style="font-size:13px; margin:10px 0 4px;">정류장을 누르면 그 정류장의 도착 시간을 볼 수 있어요.</div>
+        <div>${stops.map(s => {
+          const n = busBySeq.get(String(s.SEQ));
+          const turn = String(s.RETURN_FLAG) === "3" ? ` <span class="past-badge">여기서 돌아감</span>` : "";
+          return `<div class="stop-line ${n ? "has-bus" : ""}" data-stop="${esc(s.BUSSTOP_ID)}">
+            ${esc(s.BUSSTOP_NAME)}${turn}${n ? ` <span class="bus-here">🚌${n > 1 ? `×${n}` : ""} 버스 지나감</span>` : ""}
+          </div>`;
+        }).join("")}</div>`;
+      startEasyTimer(20000);
+    }
+
+    async function easyOpenStop(sid, silent) {
+      sid = String(sid);
+      const st = state.stationById.get(sid) || { BUSSTOP_ID: sid, BUSSTOP_NAME: `정류장 ${sid}` };
+      easyState.view = "stop"; easyState.id = sid;
+      const box = $("easyDetail");
+      $("easyMapBtn").onclick = () => {
+        showTab("tab-map");
+        if (!ensureMap()) return;
+        mapState.nearby.clearLayers();
+        const mk = addStopMarker(mapState.nearby, st, { radius: 9, color: "#fff", weight: 2, fillColor: "#f97316", fillOpacity: 1 });
+        const ll = stopLatLng(st);
+        if (ll) { mapState.map.setView(ll, 17); setTimeout(() => mk && mk.openPopup(), 300); }
+      };
+      if (!silent) { easyShowDetail(); box.innerHTML = `<p class="muted">${esc(st.BUSSTOP_NAME)} 도착 정보를 확인하는 중...</p>`; }
+      let list = [];
+      try {
+        list = state.usingMock ? MOCK.arrivals : bisList(await callBis("arriveInfo", { BUSSTOP_ID: sid }), "ARRIVE_LIST");
+      } catch (err) {
+        box.innerHTML = errorHtml("도착 정보를 불러오지 못했어요", err);
+        return;
+      }
+      if (easyState.view !== "stop" || easyState.id !== sid) return;
+      list.sort((a, b) => Number(a.REMAIN_MIN) - Number(b.REMAIN_MIN));
+      box.innerHTML = `
+        <div style="font-size:24px; font-weight:800;">🚏 ${esc(st.BUSSTOP_NAME)}</div>
+        <div class="muted">${st.NEXT_BUSSTOP ? `${esc(st.NEXT_BUSSTOP)} 방면 · ` : ""}정류장 번호 ${esc(st.ARS_ID || "-")}</div>
+        <div class="muted" style="font-size:12px; margin-top:4px;">${new Date().toLocaleTimeString("ko-KR")} 기준 · 30초마다 자동 갱신</div>
+        <div style="border:1px solid var(--border); border-radius:12px; margin-top:12px;">
+          ${list.length ? list.map(i => {
+            const soon = String(i.ARRIVE_FLAG) === "1" || Number(i.REMAIN_MIN) <= 1;
+            return `<div class="arr-row">
+              <div><div class="arr-bus">${esc(i.LINE_NAME)}번</div>
+                <div class="muted" style="font-size:13px;">${esc(i.DIR_END || "")} 방면 · 지금 ${esc(i.BUSSTOP_NAME || "-")} 근처${String(i.LOW_BUS) === "1" ? " · ♿ 저상버스" : ""}</div></div>
+              <div><div class="arr-time ${soon ? "soon" : ""}">${soon ? "곧 도착!" : `${esc(i.REMAIN_MIN)}분 후`}</div>
+                <div class="muted" style="font-size:12px; text-align:right;">${esc(i.REMAIN_STOP)}정류장 전</div></div>
+            </div>`;
+          }).join("") : `<div class="arr-row"><span class="muted">지금 이 정류장으로 오는 버스가 없어요. (운행 시간이 아니거나 정보가 없음)</span></div>`}
+        </div>`;
+      startEasyTimer(30000);
+    }
+
+    $("easyDetail").addEventListener("click", e => {
+      const s = e.target.closest("[data-stop]");
+      if (s) easyOpenStop(s.dataset.stop);
+    });
+
+    function easyNearby() {
+      const box = $("easyResults");
+      $("easyDetailCard").classList.add("hidden");
+      box.classList.remove("hidden");
+      stopEasyTimer();
+      if (!navigator.geolocation) { box.innerHTML = `<p class="error">이 브라우저는 위치 기능을 지원하지 않아요.</p>`; return; }
+      box.innerHTML = `<p class="muted" style="margin-top:14px;">내 위치를 찾는 중이에요... 위치 권한을 물으면 「허용」을 눌러 주세요.</p>`;
+      navigator.geolocation.getCurrentPosition(pos => {
+        const me = { LATITUDE: pos.coords.latitude, LONGITUDE: pos.coords.longitude };
+        const near = state.stations.filter(s => Number(s.LATITUDE) && Number(s.LONGITUDE))
+          .map(s => ({ s, d: distM(me, s) })).sort((a, b) => a.d - b.d).slice(0, 8);
+        box.innerHTML = `<div class="easy-section">📍 내 주변 정류장 (가까운 순)</div>` + near.map(({ s, d }) => `
+          <button class="easy-card" data-stop="${esc(s.BUSSTOP_ID)}">
+            <span><strong style="font-size:17px;">${easyStopName(s)}</strong><br>
+              <span class="muted" style="font-size:13px;">걸어서 약 ${Math.max(1, Math.round(d / 70))}분 · ${d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`}</span></span>
+            <span class="go">›</span>
+          </button>`).join("");
+      }, err => {
+        box.innerHTML = `<p class="error" style="margin-top:14px;">${err.code === 1
+          ? "위치 권한이 꺼져 있어요. 주소창 왼쪽 자물쇠(🔒) → 위치 → 허용으로 바꾼 뒤 다시 눌러 주세요."
+          : "현재 위치를 가져오지 못했어요. 잠시 후 다시 눌러 주세요."}</p>`;
+      }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
     }
 
     // ---------- ① 노선 ----------
@@ -1049,6 +1314,11 @@
     });
 
     function jumpToStation(stopId) {
+      showTab("tab-easy");
+      easyOpenStop(String(stopId));
+    }
+
+    function jumpToStationAdvanced(stopId) {
       document.querySelector('[data-tab="tab-station"]').click();
       const st = state.stationById.get(String(stopId));
       $("stationQuery").value = st ? st.BUSSTOP_NAME : String(stopId);
@@ -1628,6 +1898,7 @@
       }
     }
 
+    try { toggleAdvanced(localStorage.getItem("gjbis_advanced") === "1"); } catch { toggleAdvanced(false); }
     loadSavedKey();
     initData(false);
   </script>
