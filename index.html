@@ -1,0 +1,1286 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>광주 시내버스 &amp; 열차 통합 조회</title>
+  <style>
+    :root {
+      --bg: #f4f7fb; --card: #ffffff; --primary: #1d4ed8; --primary-soft: #eff6ff;
+      --text: #0f172a; --muted: #64748b; --border: #e2e8f0; --ok: #059669; --warn: #d97706; --err: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    header { background: linear-gradient(135deg, #1e3a8a, #2563eb); color: #fff; padding: 20px; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 20px; }
+    .top-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+    .badge { display: inline-block; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,0.18); margin-left: 8px; vertical-align: middle; }
+    .tabs { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+    .tab-btn { border: none; padding: 10px 15px; border-radius: 10px; background: rgba(255,255,255,0.15); color: #fff; font-weight: 600; cursor: pointer; }
+    .tab-btn.active { background: #fff; color: var(--primary); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(15,23,42,0.04); }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, select { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; background: #fff; color: var(--text); }
+    input.grow, select.grow { flex: 1; min-width: 150px; }
+    .full { width: 100%; margin-top: 6px; }
+    label.lbl { font-size: 13px; font-weight: 600; }
+    button.btn { padding: 10px 16px; border: none; border-radius: 8px; background: var(--primary); color: #fff; font-weight: 600; cursor: pointer; }
+    button.btn:disabled { opacity: .5; cursor: default; }
+    button.btn.secondary { background: #475569; }
+    button.btn.small { padding: 6px 10px; font-size: 12px; }
+    .status-note { font-size: 13px; color: var(--muted); background: #f8fafc; border: 1px solid var(--border); padding: 10px 12px; border-radius: 8px; margin-top: 10px; }
+    .status-note.err { color: var(--err); background: #fef2f2; border-color: #fecaca; }
+    .status-note.ok { color: var(--ok); background: #ecfdf5; border-color: #a7f3d0; }
+    .list-item { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-top: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .list-item.here { border-color: #93c5fd; background: var(--primary-soft); }
+    .line-tag { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 700; background: var(--primary-soft); color: var(--primary); margin-right: 6px; }
+    .arrive-time { font-size: 16px; font-weight: 700; color: var(--ok); }
+    .arrive-soon { color: var(--err); }
+    .stop-pill { display: inline-block; font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #f1f5f9; margin: 2px; border: 1px solid var(--border); }
+    button.stop-pill { cursor: pointer; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .error { color: var(--err); }
+    .train-past { opacity: 0.56; background: #f8fafc; border-style: dashed; }
+    .past-badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #e2e8f0; color: #475569; margin-left: 6px; }
+    .progress { height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 8px; }
+    .progress > div { height: 100%; background: var(--primary); width: 0; transition: width .2s; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container">
+      <div class="top-bar">
+        <div>
+          <h1 style="margin:0; font-size:22px;">
+            광주 시내버스 &amp; 열차 통합 조회
+            <span class="badge" id="modeBadge">연결 중…</span>
+          </h1>
+          <div style="font-size:13px; opacity:0.9; margin-top:4px;">
+            광주 BIS (gj_bis) · TAGO 버스위치 (BusLcInfoInqireService) · TAGO 열차정보 (TrainInfo)
+          </div>
+        </div>
+        <div class="row">
+          <label style="font-size:12px;">
+            <input type="checkbox" id="forceMock" onchange="initData(true)" /> 샘플 데이터 모드 강제
+          </label>
+          <button class="btn secondary" onclick="initData(true)">마스터 새로고침</button>
+        </div>
+      </div>
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tab-route">① 노선 검색 &amp; 위치</button>
+        <button class="tab-btn" data-tab="tab-station">② 정류소 실시간 도착</button>
+        <button class="tab-btn" data-tab="tab-shortest">③ 최단 경유지 검색</button>
+        <button class="tab-btn" data-tab="tab-tago">④ TAGO 버스위치</button>
+        <button class="tab-btn" data-tab="tab-train">⑤ 열차정보 조회</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="card" style="padding:12px 16px; margin-bottom:14px;">
+      <div class="row">
+        <strong style="font-size:13px;">인증키 (Encoding 또는 Decoding 아무거나):</strong>
+        <input type="password" id="serviceKeyInput" class="grow" autocomplete="off"
+          placeholder="공공데이터포털 인증키를 붙여넣으세요" onkeydown="if(event.key==='Enter') applyServiceKey()" />
+        <button class="btn secondary small" type="button" onclick="toggleKeyVisible()">보기</button>
+        <button class="btn" onclick="applyServiceKey()">적용 및 조회</button>
+        <button class="btn secondary" onclick="clearServiceKey()">키 지우기</button>
+      </div>
+      <div class="muted" style="font-size:12px; margin-top:6px;">
+        인증키는 이 브라우저에만 저장되며 파일이나 GitHub에는 올라가지 않습니다. 공용 PC에서는 사용 후 「키 지우기」를 누르세요.
+      </div>
+      <div class="status-note" id="statusBox">초기화 중...</div>
+    </div>
+
+    <!-- ① 노선 검색 -->
+    <section id="tab-route" class="tab-panel">
+      <div class="card">
+        <h2 style="margin-top:0; font-size:18px;">버스 번호 검색 &amp; 바로 조회</h2>
+        <div class="row">
+          <input type="text" id="routeQuery" class="grow" placeholder="버스 번호 또는 기·종점명 (예: 01, 급행03, 마을700, 첨단)"
+            oninput="renderLines()" onkeydown="if(event.key==='Enter') searchByBusNumber()" />
+          <select id="routeKindFilter" onchange="renderLines()">
+            <option value="">전체 노선종류</option>
+            <option value="1">급행간선(1)</option>
+            <option value="2">간선(2)</option>
+            <option value="3">지선(3)</option>
+            <option value="4">마을버스(4)</option>
+            <option value="8">기타(8)</option>
+          </select>
+          <button class="btn" onclick="searchByBusNumber()">번호로 바로 조회</button>
+        </div>
+        <div class="row" style="margin-top:10px;" id="quickBusChips"></div>
+        <div id="lineCount" class="muted" style="margin-top:8px;"></div>
+        <div id="lineListResult"></div>
+      </div>
+
+      <div class="card hidden" id="lineDetailCard">
+        <div class="row" style="justify-content:space-between;">
+          <h3 style="margin:0;" id="lineDetailTitle">노선 상세</h3>
+          <button class="btn secondary small" onclick="refreshBusLocations()">버스 위치 새로고침</button>
+        </div>
+        <div id="lineDetailMeta" class="muted" style="margin:6px 0 12px;"></div>
+        <div class="grid-2">
+          <div>
+            <strong>실시간 운행 버스 (busLocationInfo)</strong>
+            <div id="busLocResult"></div>
+          </div>
+          <div>
+            <strong>경유 정류소 목록 (lineStationInfo)</strong>
+            <div id="lineStopsResult" style="max-height:420px; overflow:auto; margin-top:8px;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ② 정류소 실시간 도착 -->
+    <section id="tab-station" class="tab-panel hidden">
+      <div class="card">
+        <h2 style="margin-top:0; font-size:18px;">정류소 검색 및 실시간 도착 예정 (arriveInfo)</h2>
+        <div class="row">
+          <input type="text" id="stationQuery" class="grow" placeholder="정류소명 또는 정류소 ID / ARS 번호 (예: 광주송정역, 5140)" oninput="debouncedStationSearch()" />
+          <button class="btn" onclick="loadArriveInfo(document.getElementById('stationIdSelect').value)">도착정보 갱신</button>
+          <label style="font-size:12px;"><input type="checkbox" id="autoRefresh" onchange="toggleAutoRefresh()" /> 30초 자동 갱신</label>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <select id="stationIdSelect" class="grow" onchange="loadArriveInfo(this.value)"></select>
+        </div>
+        <div id="stationMatchInfo" class="muted" style="margin-top:6px;"></div>
+        <div id="arriveResult" style="margin-top:12px;"></div>
+      </div>
+    </section>
+
+    <!-- ③ 최단 경유지 검색 -->
+    <section id="tab-shortest" class="tab-panel hidden">
+      <div class="card">
+        <h2 style="margin-top:0; font-size:18px;">출발지 → 도착지 최단 경유지 탐색</h2>
+        <div class="grid-2">
+          <div>
+            <label class="lbl">출발 정류소</label>
+            <input type="text" id="startStopQuery" class="full" placeholder="정류소명 / ARS 검색" oninput="debounce('start', () => filterStopSelect('startStopQuery','startStopSelect'))" />
+            <select id="startStopSelect" class="full"></select>
+          </div>
+          <div>
+            <label class="lbl">도착 정류소</label>
+            <input type="text" id="endStopQuery" class="full" placeholder="정류소명 / ARS 검색" oninput="debounce('end', () => filterStopSelect('endStopQuery','endStopSelect'))" />
+            <select id="endStopSelect" class="full"></select>
+          </div>
+        </div>
+        <div class="row" style="margin-top:14px;">
+          <button class="btn" id="shortestBtn" onclick="findShortestRoute()">최단 경유지 계산</button>
+          <span class="muted">
+            * 전체 노선의 경유 정류소를 한 번 불러온 뒤(브라우저에 하루 동안 캐시) 직통 / 1회 환승 경로를 비교합니다.
+            길 건너편처럼 이름이 같은 인접 정류소(400m 이내)는 같은 곳으로 취급합니다.
+          </span>
+        </div>
+        <div class="progress hidden" id="shortestProgress"><div></div></div>
+        <div id="shortestResult" style="margin-top:14px;"></div>
+      </div>
+    </section>
+
+    <!-- ④ TAGO 버스위치정보조회 -->
+    <section id="tab-tago" class="tab-panel hidden">
+      <div class="card">
+        <h2 style="margin-top:0; font-size:18px;">TAGO 버스위치정보조회 (BusLcInfoInqireService)</h2>
+        <div class="row" style="margin-bottom:10px;">
+          <button class="btn secondary" onclick="loadTagoCityCodes()">1. 도시코드 조회 (getCtyCodeList)</button>
+          <select id="tagoCityCode" class="grow" style="max-width:260px;">
+            <option value="24">광주광역시 (24)</option>
+          </select>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label class="lbl">TAGO 노선ID (routeId)</label>
+            <input type="text" id="tagoRouteId" class="full" placeholder="TAGO 노선ID (광주 BIS의 LINE_ID와 다름)" />
+          </div>
+          <div>
+            <label class="lbl">특정 정류소ID (nodeId - 접근 조회용)</label>
+            <input type="text" id="tagoNodeId" class="full" placeholder="TAGO 정류소ID" />
+          </div>
+        </div>
+        <div class="status-note">
+          TAGO의 routeId / nodeId는 광주 BIS의 LINE_ID / BUSSTOP_ID와 체계가 다릅니다. TAGO ID는 별도 서비스인
+          「국토교통부_(TAGO)_버스노선정보」(getRouteNoList)로 조회해야 하며, 현재 인증키는 그 서비스가 활용신청되어 있지 않습니다.
+          광주 버스 위치는 ① 탭(광주 BIS)에서 노선번호만으로 바로 조회할 수 있습니다.
+        </div>
+        <div class="row" style="margin-top:12px;">
+          <button class="btn" onclick="loadTagoBusList()">노선별 버스위치 목록 (getRouteAcctoBusLcList)</button>
+          <button class="btn secondary" onclick="loadTagoNearStation()">특정정류소 접근 위치 (getRouteAcctoSpcifySttnAccesBusLcInfo)</button>
+        </div>
+        <div id="tagoResult" style="margin-top:14px;"></div>
+      </div>
+    </section>
+
+    <!-- ⑤ 열차정보 조회 -->
+    <section id="tab-train" class="tab-panel hidden">
+      <div class="card">
+        <h2 style="margin-top:0; font-size:18px;">열차정보 조회 (1613000/TrainInfo)</h2>
+        <div class="row" style="margin-bottom:12px;">
+          <select id="trainCitySelect" style="max-width:220px;">
+            <option value="11">서울특별시 (11)</option>
+            <option value="21">부산광역시 (21)</option>
+            <option value="22">대구광역시 (22)</option>
+            <option value="24" selected>광주광역시 (24)</option>
+            <option value="25">대전광역시 (25)</option>
+            <option value="36">전라남도 (36)</option>
+          </select>
+          <button class="btn secondary" onclick="loadCityStations()">이 시도의 기차역을 목록에 추가</button>
+          <button class="btn secondary" onclick="loadTrainMeta()">차량종류·시도 목록 갱신</button>
+        </div>
+
+        <div class="grid-3">
+          <div>
+            <label class="lbl">출발역 (depPlaceId)</label>
+            <select id="trainDepStation" class="full"></select>
+          </div>
+          <div>
+            <label class="lbl">도착역 (arrPlaceId)</label>
+            <select id="trainArrStation" class="full"></select>
+          </div>
+          <div>
+            <label class="lbl">출발일 (depPlandTime)</label>
+            <input type="date" id="trainDateInput" class="full" />
+          </div>
+        </div>
+
+        <div class="grid-3" style="margin-top:12px;">
+          <div>
+            <label class="lbl">차량종류 (trainGradeCode)</label>
+            <select id="trainGradeSelect" class="full">
+              <option value="">전체 차종</option>
+              <option value="00">KTX</option>
+              <option value="07">KTX-산천(A-type)</option>
+              <option value="10">KTX-산천(B-type)</option>
+              <option value="16">KTX-이음</option>
+              <option value="17">SRT</option>
+              <option value="01">새마을호</option>
+              <option value="08">ITX-새마을</option>
+              <option value="02">무궁화호</option>
+            </select>
+          </div>
+          <div>
+            <label class="lbl">직접 출발역ID 입력 (선택)</label>
+            <input type="text" id="trainCustomDep" class="full" placeholder="예: NAT010032 (미입력시 위 선택값)" />
+          </div>
+          <div>
+            <label class="lbl">직접 도착역ID 입력 (선택)</label>
+            <input type="text" id="trainCustomArr" class="full" placeholder="예: NAT031857 (미입력시 위 선택값)" />
+          </div>
+        </div>
+
+        <div class="row" style="margin-top:14px;">
+          <button class="btn" onclick="searchTrains()">열차 운행시간표 조회</button>
+          <button class="btn secondary" onclick="swapTrainStations()">⇄ 출발/도착 바꾸기</button>
+          <select id="trainOpSelect" style="max-width:300px;">
+            <option value="GetStrtpntAlocFndTrainInfo">출/도착지 기반 열차정보 (GetStrtpntAlocFndTrainInfo)</option>
+            <option value="GetVhcleKndList">차량종류 목록 (GetVhcleKndList)</option>
+            <option value="GetCtyCodeList">시도 목록 (GetCtyCodeList)</option>
+            <option value="GetCtyAcctoTrainSttnList">시도별 기차역 목록 (GetCtyAcctoTrainSttnList)</option>
+          </select>
+          <button class="btn secondary" onclick="runSelectedTrainOp()">선택 오퍼레이션 원본 호출</button>
+        </div>
+
+        <div id="trainNotice"></div>
+        <div id="trainResult" style="margin-top:14px;"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const API_BASE = "https://apis.data.go.kr";
+    const BIS_PATH = "/6290000/gj_bis";
+    const TAGO_BUS_PATH = "/1613000/BusLcInfoInqireService";
+    const TRAIN_PATH = "/1613000/TrainInfo";
+    const LINE_STOPS_CACHE_KEY = "gjbis_linestops_v2";
+    const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+    // 검증된 기차역 ID (GetCtyAcctoTrainSttnList 실측)
+    const DEFAULT_TRAIN_STATIONS = [
+      { nodeid: "NAT010000", nodename: "서울" },
+      { nodeid: "NAT010032", nodename: "용산" },
+      { nodeid: "NATH30000", nodename: "수서" },
+      { nodeid: "NAT010091", nodename: "영등포" },
+      { nodeid: "NAT031857", nodename: "광주송정" },
+      { nodeid: "NAT883012", nodename: "광주" },
+      { nodeid: "NAT882936", nodename: "서광주" },
+      { nodeid: "NAT014445", nodename: "부산" }
+    ];
+
+    const MOCK = {
+      lines: [
+        { LINE_ID: 2, LINE_NAME: "01", LINE_KIND: 2, DIR_UP_NAME: "무등산국립공원", DIR_DOWN_NAME: "세하동", FIRST_RUN_TIME: "05:40", LAST_RUN_TIME: "22:20", RUN_INTERVAL: 16 },
+        { LINE_ID: 89, LINE_NAME: "09", LINE_KIND: 2, DIR_UP_NAME: "무등산국립공원(증심사)", DIR_DOWN_NAME: "첨단공영차고지", FIRST_RUN_TIME: "05:40", LAST_RUN_TIME: "22:30", RUN_INTERVAL: 10 },
+        { LINE_ID: 45, LINE_NAME: "급행03", LINE_KIND: 1, DIR_UP_NAME: "조선대해오름관", DIR_DOWN_NAME: "첨단공영차고지", FIRST_RUN_TIME: "05:40", LAST_RUN_TIME: "22:20", RUN_INTERVAL: 15 }
+      ],
+      stations: [
+        { BUSSTOP_ID: 722, BUSSTOP_NAME: "상무지구", ARS_ID: "2227", LATITUDE: 35.156769, LONGITUDE: 126.838664 },
+        { BUSSTOP_ID: 189, BUSSTOP_NAME: "5.18자유공원", ARS_ID: "2209", LATITUDE: 35.147825, LONGITUDE: 126.840419 },
+        { BUSSTOP_ID: 92, BUSSTOP_NAME: "광주역육교", ARS_ID: "1012", LATITUDE: 35.1651, LONGITUDE: 126.9092 },
+        { BUSSTOP_ID: 3192, BUSSTOP_NAME: "국립아시아문화전당", ARS_ID: "1105", LATITUDE: 35.1469, LONGITUDE: 126.9204 },
+        { BUSSTOP_ID: 100, BUSSTOP_NAME: "광주일고", ARS_ID: "1020", LATITUDE: 35.1592, LONGITUDE: 126.9021 }
+      ],
+      lineStations: {
+        "2": [
+          { SEQ: 1, BUSSTOP_ID: 722, BUSSTOP_NAME: "상무지구", ARS_ID: "2227" },
+          { SEQ: 2, BUSSTOP_ID: 189, BUSSTOP_NAME: "5.18자유공원", ARS_ID: "2209" },
+          { SEQ: 3, BUSSTOP_ID: 92, BUSSTOP_NAME: "광주역육교", ARS_ID: "1012" },
+          { SEQ: 4, BUSSTOP_ID: 3192, BUSSTOP_NAME: "국립아시아문화전당", ARS_ID: "1105" }
+        ],
+        "89": [
+          { SEQ: 1, BUSSTOP_ID: 3192, BUSSTOP_NAME: "국립아시아문화전당", ARS_ID: "1105" },
+          { SEQ: 2, BUSSTOP_ID: 100, BUSSTOP_NAME: "광주일고", ARS_ID: "1020" },
+          { SEQ: 3, BUSSTOP_ID: 92, BUSSTOP_NAME: "광주역육교", ARS_ID: "1012" }
+        ],
+        "45": [
+          { SEQ: 1, BUSSTOP_ID: 189, BUSSTOP_NAME: "5.18자유공원", ARS_ID: "2209" },
+          { SEQ: 2, BUSSTOP_ID: 100, BUSSTOP_NAME: "광주일고", ARS_ID: "1020" },
+          { SEQ: 3, BUSSTOP_ID: 3192, BUSSTOP_NAME: "국립아시아문화전당", ARS_ID: "1105" }
+        ]
+      },
+      arrivals: [
+        { LINE_NAME: "01", LINE_KIND: 2, REMAIN_MIN: 4, REMAIN_STOP: 2, DIR_END: "무등산국립공원", BUSSTOP_NAME: "5.18자유공원", ARRIVE_FLAG: 0, LOW_BUS: "1" },
+        { LINE_NAME: "09", LINE_KIND: 2, REMAIN_MIN: 1, REMAIN_STOP: 1, DIR_END: "첨단공영차고지", BUSSTOP_NAME: "광주일고", ARRIVE_FLAG: 1, LOW_BUS: "0" }
+      ],
+      trains: [
+        { trainno: "00401", traingradename: "KTX-산천(A-type)", depplacename: "용산", arrplacename: "광주송정", dep: "0508", arr: "0707", adultcharge: "42000" },
+        { trainno: "00405", traingradename: "KTX", depplacename: "용산", arrplacename: "광주송정", dep: "0629", arr: "0828", adultcharge: "42000" },
+        { trainno: "01501", traingradename: "ITX-새마을", depplacename: "용산", arrplacename: "광주송정", dep: "1020", arr: "1328", adultcharge: "31600" }
+      ]
+    };
+
+    const state = {
+      lines: [],
+      stations: [],
+      stationById: new Map(),
+      lineStationsCache: {},
+      usingMock: false,
+      currentLine: null,
+      autoTimer: null
+    };
+
+    // ---------- 공통 유틸 ----------
+    const $ = id => document.getElementById(id);
+
+    function esc(v) {
+      return String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function toArray(val) {
+      if (val === undefined || val === null || val === "") return [];
+      return Array.isArray(val) ? val : [val];
+    }
+
+    const debounceTimers = {};
+    function debounce(name, fn, ms = 250) {
+      clearTimeout(debounceTimers[name]);
+      debounceTimers[name] = setTimeout(fn, ms);
+    }
+
+    function getEncodedServiceKey() {
+      const raw = $("serviceKeyInput").value.trim();
+      if (!raw) return "";
+      // 이미 인코딩된 키(%2B 등 포함)는 그대로, 디코딩 키(+,/,= 포함)는 인코딩
+      return /%[0-9A-Fa-f]{2}/.test(raw) ? raw : encodeURIComponent(raw);
+    }
+
+    const PORTAL_HINTS = {
+      "04": "요청 파라미터가 빠졌거나 잘못되었습니다",
+      "12": "오퍼레이션명이 틀렸거나 폐기된 서비스입니다",
+      "20": "서비스 접근 거부 (활용신청/승인 상태 확인)",
+      "22": "일일 호출 한도 초과",
+      "30": "이 인증키로 활용신청되지 않은 서비스입니다 (공공데이터포털에서 해당 API 활용신청 필요)",
+      "31": "인증키 사용 기한 만료"
+    };
+
+    // 공공데이터포털 게이트웨이 오류 (JSON 또는 XML 형식) 추출
+    function extractPortalError(text) {
+      let code, msg;
+      try {
+        const j = JSON.parse(text);
+        const h = j?.OpenAPI_ServiceResponse?.cmmMsgHeader;
+        if (h) { code = h.returnReasonCode; msg = h.returnAuthMsg || h.errMsg; }
+      } catch {
+        code = text.match(/<returnReasonCode>(.*?)<\/returnReasonCode>/)?.[1];
+        msg = text.match(/<returnAuthMsg>(.*?)<\/returnAuthMsg>/)?.[1];
+      }
+      if (!code && !msg) return null;
+      const hint = PORTAL_HINTS[String(code)];
+      return `[포털 오류 ${code || "?"}] ${msg || ""}${hint ? ` — ${hint}` : ""}`;
+    }
+
+    async function fetchApi(path, params) {
+      const key = getEncodedServiceKey();
+      if (!key) throw new Error("인증키가 비어 있습니다.");
+      const qs = new URLSearchParams(params).toString();
+      const url = `${API_BASE}${path}?serviceKey=${key}${qs ? `&${qs}` : ""}`;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      let res, text;
+      try {
+        res = await fetch(url, { signal: ctrl.signal });
+        text = await res.text();
+      } catch (err) {
+        if (err.name === "AbortError") throw new Error("응답 시간 초과(15초)");
+        throw new Error(`네트워크 오류 또는 브라우저 차단(CORS) — ${err.message}`);
+      } finally {
+        clearTimeout(timer);
+      }
+      const portalErr = extractPortalError(text);
+      if (portalErr) throw new Error(portalErr);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return text;
+    }
+
+    // 광주 BIS: {"RESPONSE":{"RESULT":{...},"XXX_LIST":{"ITEM":[...]}}}
+    async function callBis(op, params = {}) {
+      const text = await fetchApi(`${BIS_PATH}/${op}`, { ...params, resultType: "json" });
+      let data;
+      try { data = JSON.parse(text); } catch { throw new Error("BIS 응답이 JSON이 아닙니다."); }
+      const root = data.RESPONSE || data;
+      const code = root?.RESULT?.RESULT_CODE;
+      if (code && code !== "SUCCESS") throw new Error(`${code}: ${root.RESULT.RESULT_MSG || "BIS 오류"}`);
+      return root;
+    }
+
+    function bisList(root, key) {
+      const v = root?.[key];
+      if (!v) return [];
+      if (Array.isArray(v)) return v;
+      return toArray(v.ITEM ?? v.item);
+    }
+
+    // TAGO: {"response":{"header":{"resultCode":"00"},"body":{"items":{"item":[...]}}}}
+    async function callTago(path, op, params = {}) {
+      const text = await fetchApi(`${path}/${op}`, { ...params, _type: "json" });
+      let data;
+      try { data = JSON.parse(text); } catch { throw new Error("TAGO 응답이 JSON이 아닙니다."); }
+      const header = data?.response?.header;
+      if (header && header.resultCode !== "00") throw new Error(`${header.resultCode}: ${header.resultMsg || "TAGO 오류"}`);
+      const items = data?.response?.body?.items;
+      return toArray(items?.item ?? (items === "" ? [] : items));
+    }
+
+    function setStatus(msg, kind = "") {
+      const box = $("statusBox");
+      box.textContent = msg;
+      box.className = `status-note ${kind}`;
+      const badge = $("modeBadge");
+      badge.textContent = state.usingMock ? "샘플 데이터 모드" : "실시간 API";
+      badge.style.background = state.usingMock ? "rgba(217,119,6,0.85)" : "rgba(5,150,105,0.85)";
+    }
+
+    function errorHtml(prefix, err) {
+      return `<div class="status-note err">${esc(prefix)}: ${esc(err.message || err)}</div>`;
+    }
+
+    // ---------- 탭 ----------
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+        btn.classList.add("active");
+        $(btn.dataset.tab).classList.remove("hidden");
+      });
+    });
+
+    // ---------- 인증키 (브라우저 localStorage에만 저장) ----------
+    const SERVICE_KEY_STORAGE = "gjbis_service_key";
+
+    function loadSavedKey() {
+      try { $("serviceKeyInput").value = localStorage.getItem(SERVICE_KEY_STORAGE) || ""; } catch {}
+    }
+
+    function applyServiceKey() {
+      const v = $("serviceKeyInput").value.trim();
+      $("serviceKeyInput").value = v;
+      try {
+        if (v) localStorage.setItem(SERVICE_KEY_STORAGE, v);
+        else localStorage.removeItem(SERVICE_KEY_STORAGE);
+      } catch {}
+      initData(true);
+    }
+
+    function clearServiceKey() {
+      try { localStorage.removeItem(SERVICE_KEY_STORAGE); } catch {}
+      $("serviceKeyInput").value = "";
+      initData(false);
+    }
+
+    function toggleKeyVisible() {
+      const el = $("serviceKeyInput");
+      el.type = el.type === "password" ? "text" : "password";
+    }
+
+    // ---------- 초기 로드 ----------
+    async function initData(forceReload = false) {
+      if (forceReload) {
+        state.lineStationsCache = {};
+        try { localStorage.removeItem(LINE_STOPS_CACHE_KEY); } catch {}
+      }
+      state.usingMock = $("forceMock").checked;
+
+      if (!state.usingMock && !$("serviceKeyInput").value.trim()) {
+        state.usingMock = true;
+        state.lines = MOCK.lines;
+        state.stations = MOCK.stations;
+        state.stationById = new Map(state.stations.map(s => [String(s.BUSSTOP_ID), s]));
+        renderQuickChips();
+        renderLines();
+        populateStationSelectors();
+        setStatus("인증키를 입력하고 「적용 및 조회」를 누르세요. (지금은 샘플 데이터를 보여주고 있습니다)", "err");
+        $("serviceKeyInput").focus();
+        return;
+      }
+      setStatus("노선·정류소 마스터를 불러오는 중...");
+
+      if (state.usingMock) {
+        state.lines = MOCK.lines;
+        state.stations = MOCK.stations;
+        setStatus("샘플 데이터 모드입니다 (실제 API를 호출하지 않음).");
+      } else {
+        try {
+          const [lineRoot, stRoot] = await Promise.all([callBis("lineInfo"), callBis("stationInfo")]);
+          state.lines = bisList(lineRoot, "LINE_LIST");
+          state.stations = bisList(stRoot, "STATION_LIST");
+          if (!state.lines.length || !state.stations.length) throw new Error("응답은 왔지만 목록이 비어 있습니다.");
+          setStatus(`실시간 연동 성공: 노선 ${state.lines.length}개, 정류소 ${state.stations.length.toLocaleString()}개 로드됨`, "ok");
+        } catch (err) {
+          state.usingMock = true;
+          state.lines = MOCK.lines;
+          state.stations = MOCK.stations;
+          setStatus(`실시간 연동 실패 → 샘플 데이터로 표시합니다. 원인: ${err.message}`, "err");
+        }
+      }
+      state.stationById = new Map(state.stations.map(s => [String(s.BUSSTOP_ID), s]));
+      renderQuickChips();
+      renderLines();
+      populateStationSelectors();
+    }
+
+    function kindLabel(k) {
+      return ({ "1": "급행간선", "2": "간선", "3": "지선", "4": "마을버스", "5": "공항버스" })[String(k)] || "기타";
+    }
+
+    function normalizeBusNum(v) {
+      return String(v ?? "").toLowerCase().replace(/\s+/g, "");
+    }
+
+    // ---------- ① 노선 ----------
+    function renderQuickChips() {
+      const wanted = ["01", "09", "급행03", "마을700", "1187"];
+      const names = new Set(state.lines.map(l => String(l.LINE_NAME)));
+      let chips = wanted.filter(n => names.has(n));
+      if (chips.length < 4) chips = [...new Set([...chips, ...state.lines.slice(0, 6).map(l => String(l.LINE_NAME))])].slice(0, 6);
+      $("quickBusChips").innerHTML = `<span class="muted" style="font-size:12px;">빠른 번호:</span>` +
+        chips.map(n => `<button type="button" class="stop-pill" data-bus="${esc(n)}">${esc(n)}</button>`).join("");
+    }
+    $("quickBusChips").addEventListener("click", e => {
+      const b = e.target.closest("[data-bus]");
+      if (!b) return;
+      $("routeQuery").value = b.dataset.bus;
+      searchByBusNumber();
+    });
+
+    function getFilteredLines() {
+      const q = normalizeBusNum($("routeQuery").value);
+      const kind = $("routeKindFilter").value;
+      const matched = state.lines.filter(l => {
+        const name = normalizeBusNum(l.LINE_NAME);
+        const matchText = !q || name.includes(q) || normalizeBusNum(l.DIR_UP_NAME).includes(q) || normalizeBusNum(l.DIR_DOWN_NAME).includes(q);
+        const matchKind = !kind || String(l.LINE_KIND) === kind;
+        return matchText && matchKind;
+      });
+      if (!q) return matched;
+      const rank = s => (s === q ? 0 : s.startsWith(q) ? 1 : s.includes(q) ? 2 : 3);
+      return matched.sort((a, b) => {
+        const an = normalizeBusNum(a.LINE_NAME), bn = normalizeBusNum(b.LINE_NAME);
+        return rank(an) - rank(bn) || an.localeCompare(bn, "ko", { numeric: true });
+      });
+    }
+
+    function renderLines() {
+      const filtered = getFilteredLines();
+      const box = $("lineListResult");
+      $("lineCount").textContent = filtered.length ? `${filtered.length}개 노선${filtered.length > 40 ? " (상위 40개 표시)" : ""}` : "";
+      if (!filtered.length) {
+        box.innerHTML = `<p class="muted">일치하는 버스 번호/노선이 없습니다.</p>`;
+        return;
+      }
+      box.innerHTML = filtered.slice(0, 40).map(l => `
+        <div class="list-item">
+          <div>
+            <span class="line-tag">${esc(kindLabel(l.LINE_KIND))}</span>
+            <strong style="font-size:16px;">${esc(l.LINE_NAME)}</strong>
+            <span class="muted">(${esc(l.DIR_UP_NAME)} ↔ ${esc(l.DIR_DOWN_NAME)})</span>
+            <div class="muted" style="font-size:12px; margin-top:4px;">
+              첫차 ${esc(l.FIRST_RUN_TIME)} · 막차 ${esc(l.LAST_RUN_TIME)} · 배차 ${esc(l.RUN_INTERVAL)}분
+            </div>
+          </div>
+          <button class="btn" data-line-id="${esc(l.LINE_ID)}">경유정류소·위치</button>
+        </div>
+      `).join("");
+    }
+    $("lineListResult").addEventListener("click", e => {
+      const b = e.target.closest("[data-line-id]");
+      if (!b) return;
+      const line = state.lines.find(l => String(l.LINE_ID) === b.dataset.lineId);
+      if (line) selectLine(line);
+    });
+
+    function searchByBusNumber() {
+      const q = normalizeBusNum($("routeQuery").value);
+      const filtered = getFilteredLines();
+      renderLines();
+      if (!filtered.length) return;
+      const exact = q ? filtered.find(l => normalizeBusNum(l.LINE_NAME) === q) : null;
+      selectLine(exact || filtered[0]);
+    }
+
+    async function getLineStops(lid) {
+      if (state.lineStationsCache[lid]) return state.lineStationsCache[lid];
+      let stops;
+      if (state.usingMock) {
+        stops = MOCK.lineStations[lid] || [];
+      } else {
+        const root = await callBis("lineStationInfo", { LINE_ID: lid });
+        stops = bisList(root, "BUSSTOP_LIST").sort((a, b) => Number(a.SEQ) - Number(b.SEQ));
+      }
+      state.lineStationsCache[lid] = stops;
+      return stops;
+    }
+
+    async function selectLine(line) {
+      state.currentLine = line;
+      const lid = String(line.LINE_ID);
+      $("lineDetailCard").classList.remove("hidden");
+      $("lineDetailTitle").textContent = `${line.LINE_NAME}번 노선 상세 (LINE_ID: ${lid})`;
+      $("lineDetailMeta").textContent =
+        `${line.DIR_UP_NAME} ↔ ${line.DIR_DOWN_NAME} · 첫차 ${line.FIRST_RUN_TIME} ~ 막차 ${line.LAST_RUN_TIME} · 배차 ${line.RUN_INTERVAL}분`;
+      $("busLocResult").innerHTML = `<p class="muted">불러오는 중...</p>`;
+      $("lineStopsResult").innerHTML = `<p class="muted">불러오는 중...</p>`;
+      $("lineDetailCard").scrollIntoView({ behavior: "smooth", block: "start" });
+
+      let stops = [];
+      try {
+        stops = await getLineStops(lid);
+      } catch (err) {
+        $("lineStopsResult").innerHTML = errorHtml("경유 정류소 조회 실패", err);
+      }
+      await renderBusLocations(line, stops);
+    }
+
+    async function refreshBusLocations() {
+      if (!state.currentLine) return;
+      const stops = state.lineStationsCache[String(state.currentLine.LINE_ID)] || [];
+      await renderBusLocations(state.currentLine, stops);
+    }
+
+    async function renderBusLocations(line, stops) {
+      const lid = String(line.LINE_ID);
+      let buses = [];
+      let busErr = null;
+      try {
+        if (state.usingMock) {
+          buses = stops.length ? [{ CARNO: "광주77바0000(샘플)", CURR_STOP_ID: stops[0].BUSSTOP_ID, SEQ: stops[0].SEQ, LOW_BUS: "1" }] : [];
+        } else {
+          buses = bisList(await callBis("busLocationInfo", { LINE_ID: lid }), "BUSLOCATION_LIST");
+        }
+        buses.sort((a, b) => Number(a.SEQ) - Number(b.SEQ));
+      } catch (err) {
+        busErr = err;
+      }
+
+      const busAtSeq = new Map();
+      buses.forEach(b => {
+        const k = String(b.SEQ);
+        if (!busAtSeq.has(k)) busAtSeq.set(k, []);
+        busAtSeq.get(k).push(b);
+      });
+      const stopNameBySeq = new Map(stops.map(s => [String(s.SEQ), s.BUSSTOP_NAME]));
+      const now = new Date().toLocaleTimeString("ko-KR");
+
+      $("busLocResult").innerHTML = busErr
+        ? errorHtml("버스 위치 조회 실패", busErr)
+        : buses.length
+          ? `<div class="muted" style="font-size:12px;">${buses.length}대 운행 중 · ${now} 기준</div>` + buses.map(b => {
+              const stopName = stopNameBySeq.get(String(b.SEQ)) || state.stationById.get(String(b.CURR_STOP_ID))?.BUSSTOP_NAME || `정류소 ${b.CURR_STOP_ID}`;
+              return `
+                <div class="list-item">
+                  <div>
+                    <strong>🚌 ${esc(b.CARNO || "운행차량")}</strong>
+                    <div class="muted" style="font-size:12px;">
+                      현재: <strong>${esc(stopName)}</strong> (${esc(b.SEQ ?? "-")}번째 정류소) · ${String(b.LOW_BUS) === "1" ? "저상버스" : "일반버스"}
+                    </div>
+                  </div>
+                </div>`;
+            }).join("")
+          : `<p class="muted">현재 운행 중인 차량 정보가 없습니다.</p>`;
+
+      if (stops.length) {
+        $("lineStopsResult").innerHTML = stops.map(s => {
+          const here = busAtSeq.get(String(s.SEQ));
+          const turn = String(s.RETURN_FLAG) === "3" ? ` <span class="past-badge">회차</span>` : "";
+          return `
+            <div class="list-item ${here ? "here" : ""}" style="padding:8px 12px; margin-top:6px;">
+              <div>
+                <strong>${esc(s.SEQ)}. ${esc(s.BUSSTOP_NAME)}</strong>${turn}
+                ${here ? `<span style="font-size:12px;"> 🚌×${here.length}</span>` : ""}
+                <div class="muted" style="font-size:12px;">ID:${esc(s.BUSSTOP_ID)} / ARS:${esc(s.ARS_ID || "-")}</div>
+              </div>
+              <button class="btn secondary small" data-jump-stop="${esc(s.BUSSTOP_ID)}">도착조회</button>
+            </div>`;
+        }).join("");
+      } else if (!$("lineStopsResult").querySelector(".err")) {
+        $("lineStopsResult").innerHTML = `<p class="muted">경유 정류소 정보가 없습니다.</p>`;
+      }
+    }
+
+    $("lineStopsResult").addEventListener("click", e => {
+      const b = e.target.closest("[data-jump-stop]");
+      if (b) jumpToStation(b.dataset.jumpStop);
+    });
+
+    function jumpToStation(stopId) {
+      document.querySelector('[data-tab="tab-station"]').click();
+      const st = state.stationById.get(String(stopId));
+      $("stationQuery").value = st ? st.BUSSTOP_NAME : String(stopId);
+      fillStationSelect("stationIdSelect", st ? searchStations(st.BUSSTOP_NAME) : []);
+      $("stationIdSelect").value = String(stopId);
+      loadArriveInfo(String(stopId));
+    }
+
+    // ---------- ② 정류소 ----------
+    function searchStations(rawQuery, limit = 200) {
+      const q = String(rawQuery || "").trim().toLowerCase().replace(/\s+/g, "");
+      if (!q) return state.stations.slice(0, limit);
+      const exactId = [], exactName = [], prefix = [], partial = [];
+      for (const s of state.stations) {
+        const name = String(s.BUSSTOP_NAME || "").toLowerCase().replace(/\s+/g, "");
+        if (String(s.BUSSTOP_ID) === q || String(s.ARS_ID || "") === q) exactId.push(s);
+        else if (name === q) exactName.push(s);
+        else if (name.startsWith(q)) prefix.push(s);
+        else if (name.includes(q)) partial.push(s);
+      }
+      return [...exactId, ...exactName, ...prefix, ...partial].slice(0, limit);
+    }
+
+    function stationOptionLabel(s) {
+      return `${s.BUSSTOP_NAME} (ARS ${s.ARS_ID || "-"} / ID ${s.BUSSTOP_ID})${s.NEXT_BUSSTOP ? ` → ${s.NEXT_BUSSTOP} 방면` : ""}`;
+    }
+
+    function fillStationSelect(selectId, list) {
+      $(selectId).innerHTML = list.map(s => `<option value="${esc(s.BUSSTOP_ID)}">${esc(stationOptionLabel(s))}</option>`).join("");
+    }
+
+    function populateStationSelectors() {
+      const first = state.stations.slice(0, 200);
+      fillStationSelect("stationIdSelect", first);
+      fillStationSelect("startStopSelect", first);
+      fillStationSelect("endStopSelect", first);
+      if (first.length > 1) $("endStopSelect").selectedIndex = 1;
+      $("stationMatchInfo").textContent = `정류소 ${state.stations.length.toLocaleString()}개 중 검색어로 찾아 선택하세요.`;
+      $("arriveResult").innerHTML = "";
+    }
+
+    function debouncedStationSearch() {
+      debounce("station", () => {
+        const q = $("stationQuery").value;
+        const hits = searchStations(q);
+        fillStationSelect("stationIdSelect", hits);
+        $("stationMatchInfo").textContent = q.trim()
+          ? (hits.length ? `${hits.length}개 일치${hits.length >= 200 ? " (상위 200개)" : ""} · 같은 이름의 정류소는 방면(다음 정류소)으로 구분하세요.` : "일치하는 정류소가 없습니다.")
+          : "";
+        if (hits.length && q.trim()) loadArriveInfo(String(hits[0].BUSSTOP_ID));
+        else $("arriveResult").innerHTML = "";
+      }, 350);
+    }
+
+    function filterStopSelect(inputId, selectId) {
+      fillStationSelect(selectId, searchStations($(inputId).value));
+    }
+
+    let arriveRequestSeq = 0;
+    async function loadArriveInfo(stopId) {
+      const box = $("arriveResult");
+      if (!stopId) return;
+      const mySeq = ++arriveRequestSeq;
+      box.innerHTML = `<p class="muted">도착 정보를 조회 중입니다...</p>`;
+
+      let list = [];
+      try {
+        list = state.usingMock ? MOCK.arrivals : bisList(await callBis("arriveInfo", { BUSSTOP_ID: stopId }), "ARRIVE_LIST");
+      } catch (err) {
+        if (mySeq === arriveRequestSeq) box.innerHTML = errorHtml("도착정보 조회 실패", err);
+        return;
+      }
+      if (mySeq !== arriveRequestSeq) return; // 더 최신 요청이 있으면 무시
+
+      const st = state.stationById.get(String(stopId));
+      const head = `<div class="muted" style="font-size:12px;">${esc(st ? st.BUSSTOP_NAME : stopId)} · ${new Date().toLocaleTimeString("ko-KR")} 기준${state.usingMock ? " · 샘플 데이터" : ""}</div>`;
+
+      if (!list.length) {
+        box.innerHTML = head + `<p class="muted">현재 도착 예정 버스가 없습니다. (운행 종료 시간이거나 접근 중인 차량이 없음)</p>`;
+        return;
+      }
+
+      list.sort((a, b) => Number(a.REMAIN_MIN) - Number(b.REMAIN_MIN));
+      box.innerHTML = head + list.map(item => {
+        const isSoon = String(item.ARRIVE_FLAG) === "1" || Number(item.REMAIN_MIN) <= 1;
+        return `
+          <div class="list-item">
+            <div>
+              <span class="line-tag">${esc(kindLabel(item.LINE_KIND))}</span>
+              <strong style="font-size:16px;">${esc(item.LINE_NAME)}</strong>
+              <span class="muted">→ ${esc(item.DIR_END || "")} 방면</span>
+              <div class="muted" style="font-size:12px; margin-top:4px;">
+                현재 위치: ${esc(item.BUSSTOP_NAME || "-")} · ${String(item.LOW_BUS) === "1" ? "저상버스" : "일반버스"}
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <div class="arrive-time ${isSoon ? "arrive-soon" : ""}">${isSoon ? "곧 도착" : `${esc(item.REMAIN_MIN)}분 후`}</div>
+              <div class="muted" style="font-size:12px;">${esc(item.REMAIN_STOP)}개 정류장 전</div>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function toggleAutoRefresh() {
+      clearInterval(state.autoTimer);
+      if ($("autoRefresh").checked) {
+        state.autoTimer = setInterval(() => {
+          const v = $("stationIdSelect").value;
+          if (v && !$("tab-station").classList.contains("hidden")) loadArriveInfo(v);
+        }, 30000);
+      }
+    }
+
+    // ---------- ③ 최단 경유지 ----------
+    function loadStopsFromStorage() {
+      try {
+        const raw = localStorage.getItem(LINE_STOPS_CACHE_KEY);
+        if (!raw) return false;
+        const obj = JSON.parse(raw);
+        if (!obj || Date.now() - obj.savedAt > CACHE_TTL_MS) return false;
+        Object.assign(state.lineStationsCache, obj.data);
+        return true;
+      } catch { return false; }
+    }
+
+    function saveStopsToStorage() {
+      try {
+        const slim = {};
+        for (const [lid, stops] of Object.entries(state.lineStationsCache)) {
+          slim[lid] = stops.map(s => ({ SEQ: s.SEQ, BUSSTOP_ID: s.BUSSTOP_ID, BUSSTOP_NAME: s.BUSSTOP_NAME, ARS_ID: s.ARS_ID, RETURN_FLAG: s.RETURN_FLAG }));
+        }
+        localStorage.setItem(LINE_STOPS_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), data: slim }));
+      } catch { /* 저장 불가 환경이면 무시 */ }
+    }
+
+    async function ensureAllLineStopsLoaded() {
+      if (!state.usingMock) loadStopsFromStorage();
+      const missing = state.lines.map(l => String(l.LINE_ID)).filter(lid => !state.lineStationsCache[lid]);
+      if (!missing.length) return { failed: 0 };
+
+      const bar = $("shortestProgress");
+      bar.classList.remove("hidden");
+      let done = 0, failed = 0;
+      const total = missing.length;
+      const queue = [...missing];
+      const worker = async () => {
+        while (queue.length) {
+          const lid = queue.shift();
+          try { await getLineStops(lid); } catch { failed++; }
+          done++;
+          bar.firstElementChild.style.width = `${Math.round((done / total) * 100)}%`;
+          $("shortestResult").innerHTML = `<p class="muted">노선별 경유 정류소 불러오는 중... ${done}/${total} (최초 1회만, 이후 하루 동안 캐시)</p>`;
+        }
+      };
+      await Promise.all(Array.from({ length: 6 }, worker));
+      bar.classList.add("hidden");
+      if (!state.usingMock) saveStopsToStorage();
+      return { failed };
+    }
+
+    function distM(a, b) {
+      const R = 6371000, toRad = d => d * Math.PI / 180;
+      const dLat = toRad(b.LATITUDE - a.LATITUDE), dLon = toRad(b.LONGITUDE - a.LONGITUDE);
+      const x = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.LATITUDE)) * Math.cos(toRad(b.LATITUDE)) * Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.asin(Math.sqrt(x));
+    }
+
+    // 같은 이름 + 400m 이내 정류소(길 건너편 등)를 하나의 그룹으로
+    function buildStopGroups() {
+      const byName = new Map();
+      state.stations.forEach(s => {
+        const n = String(s.BUSSTOP_NAME || "");
+        if (!byName.has(n)) byName.set(n, []);
+        byName.get(n).push(s);
+      });
+      const groupOf = new Map();
+      for (const s of state.stations) {
+        const id = String(s.BUSSTOP_ID);
+        const same = byName.get(String(s.BUSSTOP_NAME || "")) || [s];
+        const hasGeo = s.LATITUDE && s.LONGITUDE;
+        groupOf.set(id, same.filter(o => String(o.BUSSTOP_ID) === id || (hasGeo && o.LATITUDE && distM(s, o) <= 400)).map(o => String(o.BUSSTOP_ID)));
+      }
+      return id => groupOf.get(String(id)) || [String(id)];
+    }
+
+    async function findShortestRoute() {
+      const startId = String($("startStopSelect").value);
+      const endId = String($("endStopSelect").value);
+      const out = $("shortestResult");
+      if (!startId || !endId) { out.innerHTML = `<p class="error">출발/도착 정류소를 선택하세요.</p>`; return; }
+
+      const groupIds = buildStopGroups();
+      const startGroup = new Set(groupIds(startId));
+      const endGroup = new Set(groupIds(endId));
+      if ([...startGroup].some(id => endGroup.has(id))) {
+        out.innerHTML = `<p style="color:var(--warn);">출발지와 도착지가 같은(또는 바로 건너편) 정류소입니다.</p>`;
+        return;
+      }
+
+      $("shortestBtn").disabled = true;
+      const { failed } = await ensureAllLineStopsLoaded();
+      $("shortestBtn").disabled = false;
+
+      const lineMap = new Map(state.lines.map(l => [String(l.LINE_ID), l]));
+      const stopToLinePos = new Map();
+      Object.entries(state.lineStationsCache).forEach(([lid, stops]) => {
+        stops.forEach((st, idx) => {
+          const sid = String(st.BUSSTOP_ID);
+          if (!stopToLinePos.has(sid)) stopToLinePos.set(sid, []);
+          stopToLinePos.get(sid).push({ lid, idx, stops });
+        });
+      });
+      const posOfGroup = ids => [...ids].flatMap(id => stopToLinePos.get(id) || []);
+      const startPos = posOfGroup(startGroup);
+      const endPos = posOfGroup(endGroup);
+
+      // 직통
+      const directBest = new Map();
+      startPos.forEach(sp => endPos.forEach(ep => {
+        if (sp.lid === ep.lid && ep.idx > sp.idx) {
+          const hops = ep.idx - sp.idx;
+          const prev = directBest.get(sp.lid);
+          if (!prev || hops < prev.hops) {
+            directBest.set(sp.lid, { type: "직통", hops, minutes: hops * 2, line1: lineMap.get(sp.lid), pathStops: sp.stops.slice(sp.idx, ep.idx + 1) });
+          }
+        }
+      }));
+
+      // 1회 환승
+      const transferBest = new Map();
+      startPos.forEach(sp => {
+        for (let i = sp.idx + 1; i < sp.stops.length; i++) {
+          const midId = String(sp.stops[i].BUSSTOP_ID);
+          if (endGroup.has(midId)) break; // 이미 도착 → 직통 경로로 처리됨
+          posOfGroup(groupIds(midId)).filter(mp => mp.lid !== sp.lid).forEach(mp => {
+            const ep = endPos.find(e => e.lid === mp.lid && e.idx > mp.idx);
+            if (!ep) return;
+            const hops = (i - sp.idx) + (ep.idx - mp.idx);
+            const key = `${sp.lid}>${mp.lid}`;
+            const prev = transferBest.get(key);
+            if (!prev || hops < prev.hops) {
+              transferBest.set(key, {
+                type: "1회 환승", hops, minutes: hops * 2 + 5,
+                viaStop: sp.stops[i], viaStop2: mp.stops[mp.idx],
+                line1: lineMap.get(sp.lid), line2: lineMap.get(mp.lid),
+                leg1Stops: sp.stops.slice(sp.idx, i + 1),
+                leg2Stops: mp.stops.slice(mp.idx, ep.idx + 1)
+              });
+            }
+          });
+        }
+      });
+
+      const directs = [...directBest.values()].sort((a, b) => a.hops - b.hops).slice(0, 4);
+      const transfers = [...transferBest.values()].sort((a, b) => a.hops - b.hops)
+        .filter(t => !directs.length || t.minutes < directs[0].minutes).slice(0, 4);
+      const results = [...directs, ...transfers].sort((a, b) => a.minutes - b.minutes);
+
+      const warn = failed ? `<div class="status-note err">${failed}개 노선의 정류소 정보를 불러오지 못해 결과에서 빠졌을 수 있습니다.</div>` : "";
+      if (!results.length) {
+        out.innerHTML = warn + `<p class="muted">직통 또는 1회 환승으로 연결되는 경로를 찾지 못했습니다.</p>`;
+        return;
+      }
+
+      const lineName = l => esc(l?.LINE_NAME ?? "?");
+      const compactPath = stops => stops.length <= 8
+        ? stops.map(s => `<span class="stop-pill">${esc(s.BUSSTOP_NAME)}</span>`).join(" → ")
+        : [stops[0], stops[1]].map(s => `<span class="stop-pill">${esc(s.BUSSTOP_NAME)}</span>`).join(" → ")
+          + ` → <span class="muted">… ${stops.length - 4}개 …</span> → `
+          + stops.slice(-2).map(s => `<span class="stop-pill">${esc(s.BUSSTOP_NAME)}</span>`).join(" → ");
+
+      out.innerHTML = warn + results.map(r => r.type === "직통"
+        ? `
+          <div class="card" style="margin-top:10px; border-left:4px solid var(--ok);">
+            <div>
+              <span class="line-tag">직통</span>
+              <strong>${lineName(r.line1)}번</strong>
+              <span class="muted">· ${r.hops}개 정류장 이동 (약 ${r.minutes}분 예상)</span>
+            </div>
+            <div style="margin-top:8px;">${compactPath(r.pathStops)}</div>
+          </div>`
+        : `
+          <div class="card" style="margin-top:10px; border-left:4px solid var(--primary);">
+            <div>
+              <span class="line-tag">1회 환승</span>
+              <strong>${lineName(r.line1)}번</strong> → 환승(<strong>${esc(r.viaStop.BUSSTOP_NAME)}</strong>${String(r.viaStop.BUSSTOP_ID) !== String(r.viaStop2.BUSSTOP_ID) ? " · 길 건너편" : ""}) →
+              <strong>${lineName(r.line2)}번</strong>
+              <span class="muted">· 총 ${r.hops}개 정류장 (환승 포함 약 ${r.minutes}분)</span>
+            </div>
+            <div style="font-size:12px; margin-top:8px;">
+              <div>1구간: ${compactPath(r.leg1Stops)}</div>
+              <div style="margin-top:4px;">2구간: ${compactPath(r.leg2Stops)}</div>
+            </div>
+          </div>`
+      ).join("") + `<p class="muted" style="font-size:12px;">* 소요시간은 정류장당 2분, 환승 5분으로 단순 추정한 값입니다.</p>`;
+    }
+
+    // ---------- ④ TAGO 버스위치 ----------
+    async function loadTagoCityCodes() {
+      const box = $("tagoResult");
+      box.innerHTML = `<p class="muted">TAGO 도시코드 목록을 조회 중입니다...</p>`;
+      try {
+        const items = await callTago(TAGO_BUS_PATH, "getCtyCodeList");
+        const sel = $("tagoCityCode");
+        sel.innerHTML = items.map(c => `<option value="${esc(c.citycode)}">${esc(c.cityname)} (${esc(c.citycode)})</option>`).join("");
+        const gj = items.find(c => String(c.cityname || "").includes("광주"));
+        if (gj) sel.value = String(gj.citycode);
+        box.innerHTML = `<p style="color:var(--ok);">도시코드 ${items.length}건 로드 완료${gj ? ` · 광주광역시 코드: <strong>${esc(gj.citycode)}</strong>` : ""}</p>`;
+      } catch (err) {
+        box.innerHTML = errorHtml("TAGO 도시코드 조회 실패", err);
+      }
+    }
+
+    async function loadTagoBusList() {
+      const cityCode = $("tagoCityCode").value.trim();
+      const routeId = $("tagoRouteId").value.trim();
+      const box = $("tagoResult");
+      if (!routeId) { box.innerHTML = `<p style="color:var(--warn);">TAGO 노선ID(routeId)를 입력해 주세요.</p>`; return; }
+      box.innerHTML = `<p class="muted">노선별 버스위치를 조회 중입니다...</p>`;
+      try {
+        const items = await callTago(TAGO_BUS_PATH, "getRouteAcctoBusLcList", { cityCode, routeId, numOfRows: 100, pageNo: 1 });
+        items.sort((a, b) => Number(a.nodeord) - Number(b.nodeord));
+        box.innerHTML = items.length
+          ? items.map(b => `
+              <div class="list-item">
+                <div>
+                  <span class="line-tag">${esc(b.routetp || "버스")}</span>
+                  <strong>${esc(b.routenm || routeId)}</strong> · 차량번호: <strong>${esc(b.vehicleno || "-")}</strong>
+                  <div class="muted" style="font-size:12px; margin-top:4px;">
+                    현재 정류소: ${esc(b.nodenm || "-")} (${esc(b.nodeid || "-")}, ${esc(b.nodeord || "-")}번째) · 좌표: ${esc(b.gpslati || "-")}, ${esc(b.gpslong || "-")}
+                  </div>
+                </div>
+              </div>`).join("")
+          : `<p class="muted">결과가 없습니다. routeId가 TAGO 형식이 맞는지, 현재 운행 시간인지 확인하세요.</p>`;
+      } catch (err) {
+        box.innerHTML = errorHtml("TAGO 위치 조회 실패", err);
+      }
+    }
+
+    async function loadTagoNearStation() {
+      const cityCode = $("tagoCityCode").value.trim();
+      const routeId = $("tagoRouteId").value.trim();
+      const nodeId = $("tagoNodeId").value.trim();
+      const box = $("tagoResult");
+      if (!routeId || !nodeId) { box.innerHTML = `<p style="color:var(--warn);">routeId와 nodeId를 모두 입력해 주세요.</p>`; return; }
+      box.innerHTML = `<p class="muted">특정 정류소 접근 버스위치를 조회 중입니다...</p>`;
+      try {
+        const items = await callTago(TAGO_BUS_PATH, "getRouteAcctoSpcifySttnAccesBusLcInfo", { cityCode, routeId, nodeId, numOfRows: 20, pageNo: 1 });
+        box.innerHTML = items.length
+          ? items.map(b => `
+              <div class="list-item">
+                <div>
+                  <span class="line-tag">${esc(b.routetp || "버스")}</span>
+                  <strong>${esc(b.routenm || routeId)}</strong> · 차량 ${esc(b.vehicleno || "-")} → 현재 ${esc(b.nodenm || "-")}
+                  <div class="muted" style="font-size:12px; margin-top:4px;">좌표: ${esc(b.gpslati || "-")}, ${esc(b.gpslong || "-")}</div>
+                </div>
+              </div>`).join("")
+          : `<p class="muted">접근 중인 버스 정보가 없습니다.</p>`;
+      } catch (err) {
+        box.innerHTML = errorHtml("TAGO 접근 조회 실패", err);
+      }
+    }
+
+    // ---------- ⑤ 열차 ----------
+    (function initTrainForm() {
+      const now = new Date();
+      $("trainDateInput").value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      addTrainStations(DEFAULT_TRAIN_STATIONS);
+      $("trainDepStation").value = "NAT010032"; // 용산
+      $("trainArrStation").value = "NAT031857"; // 광주송정
+    })();
+
+    function addTrainStations(list) {
+      ["trainDepStation", "trainArrStation"].forEach(id => {
+        const sel = $(id);
+        const have = new Set([...sel.options].map(o => o.value));
+        list.forEach(s => {
+          if (have.has(s.nodeid)) return;
+          const opt = document.createElement("option");
+          opt.value = s.nodeid;
+          opt.textContent = `${s.nodename} (${s.nodeid})`;
+          sel.appendChild(opt);
+        });
+      });
+    }
+
+    function swapTrainStations() {
+      const d = $("trainDepStation"), a = $("trainArrStation");
+      const dv = d.value; d.value = a.value; a.value = dv;
+      const cd = $("trainCustomDep"), ca = $("trainCustomArr");
+      const cv = cd.value; cd.value = ca.value; ca.value = cv;
+    }
+
+    async function loadCityStations() {
+      const cityCode = $("trainCitySelect").value;
+      const notice = $("trainNotice");
+      notice.innerHTML = `<p class="muted">기차역 목록을 조회 중입니다...</p>`;
+      try {
+        const items = await callTago(TRAIN_PATH, "GetCtyAcctoTrainSttnList", { cityCode, numOfRows: 200, pageNo: 1 });
+        addTrainStations(items);
+        notice.innerHTML = `<div class="status-note ok">${esc($("trainCitySelect").selectedOptions[0].textContent)}의 기차역 ${items.length}개를 출발/도착 목록에 추가했습니다: ${items.map(i => esc(i.nodename)).join(", ")}</div>`;
+      } catch (err) {
+        notice.innerHTML = errorHtml("기차역 목록 조회 실패", err);
+      }
+    }
+
+    async function loadTrainMeta() {
+      const notice = $("trainNotice");
+      notice.innerHTML = `<p class="muted">차량종류 및 시도 목록을 조회 중입니다...</p>`;
+      try {
+        const [grades, cities] = await Promise.all([
+          callTago(TRAIN_PATH, "GetVhcleKndList"),
+          callTago(TRAIN_PATH, "GetCtyCodeList")
+        ]);
+        if (grades.length) {
+          const cur = $("trainGradeSelect").value;
+          $("trainGradeSelect").innerHTML = `<option value="">전체 차종</option>` +
+            grades.map(g => `<option value="${esc(g.vehiclekndid)}">${esc(g.vehiclekndnm)}</option>`).join("");
+          $("trainGradeSelect").value = cur;
+        }
+        if (cities.length) {
+          const cur = $("trainCitySelect").value;
+          $("trainCitySelect").innerHTML = cities.map(c => `<option value="${esc(c.citycode)}">${esc(c.cityname)} (${esc(c.citycode)})</option>`).join("");
+          $("trainCitySelect").value = cur;
+        }
+        notice.innerHTML = `<div class="status-note ok">차량종류 ${grades.length}건, 시도 ${cities.length}건 갱신 완료</div>`;
+      } catch (err) {
+        notice.innerHTML = errorHtml("메타 조회 실패", err);
+      }
+    }
+
+    function parseTrainTime(val) {
+      const s = String(val || "").replace(/[^0-9]/g, "");
+      if (s.length < 12) return null;
+      return new Date(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12));
+    }
+
+    function formatTrainTime(val) {
+      const d = parseTrainTime(val);
+      return d ? `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` : "-";
+    }
+
+    function getTrainParams() {
+      const depId = $("trainCustomDep").value.trim() || $("trainDepStation").value;
+      const arrId = $("trainCustomArr").value.trim() || $("trainArrStation").value;
+      const params = {
+        depPlaceId: depId,
+        arrPlaceId: arrId,
+        depPlandTime: $("trainDateInput").value.replace(/-/g, ""),
+        numOfRows: 200,
+        pageNo: 1
+      };
+      const grade = $("trainGradeSelect").value;
+      if (grade) params.trainGradeCode = grade;
+      return params;
+    }
+
+    async function searchTrains() {
+      const box = $("trainResult");
+      const notice = $("trainNotice");
+      const params = getTrainParams();
+      notice.innerHTML = "";
+      if (!params.depPlandTime) { notice.innerHTML = `<p class="error">출발일을 선택하세요.</p>`; return; }
+      if (params.depPlaceId === params.arrPlaceId) { notice.innerHTML = `<p class="error">출발역과 도착역이 같습니다.</p>`; return; }
+      box.innerHTML = `<p class="muted">열차 운행시간표를 조회 중입니다...</p>`;
+
+      let items = [];
+      if (state.usingMock) {
+        const d = params.depPlandTime;
+        items = MOCK.trains.map(t => ({ ...t, depplandtime: `${d}${t.dep}00`, arrplandtime: `${d}${t.arr}00` }));
+        notice.innerHTML = `<div class="status-note">샘플 열차 데이터입니다.</div>`;
+      } else {
+        try {
+          items = await callTago(TRAIN_PATH, "GetStrtpntAlocFndTrainInfo", params);
+        } catch (err) {
+          box.innerHTML = errorHtml("열차 조회 실패", err);
+          return;
+        }
+      }
+
+      if (!items.length) {
+        box.innerHTML = `<p class="muted">조회된 열차가 없습니다. (해당 구간 직통 열차가 없거나, 지난 날짜·너무 먼 날짜일 수 있습니다)</p>`;
+        return;
+      }
+
+      items.sort((a, b) => String(a.depplandtime).localeCompare(String(b.depplandtime)));
+      const nowMs = Date.now();
+      const upcoming = items.filter(t => (parseTrainTime(t.depplandtime)?.getTime() ?? 0) >= nowMs).length;
+      const depName = items[0].depplacename || params.depPlaceId;
+      const arrName = items[0].arrplacename || params.arrPlaceId;
+
+      box.innerHTML = `<div class="muted">${esc(depName)} → ${esc(arrName)} · ${esc(params.depPlandTime)} · 총 ${items.length}편 (출발 전 ${upcoming}편)</div>` +
+        items.map(t => {
+          const dep = parseTrainTime(t.depplandtime);
+          const arr = parseTrainTime(t.arrplandtime);
+          const isPast = dep ? dep.getTime() < nowMs : false;
+          const durMin = dep && arr ? Math.round((arr - dep) / 60000) : null;
+          const fare = Number(t.adultcharge) > 0 ? `${Number(t.adultcharge).toLocaleString()}원` : "요금정보 없음";
+          const trainNo = /^\d+$/.test(String(t.trainno)) ? String(Number(t.trainno)) : String(t.trainno ?? "-");
+          return `
+            <div class="list-item ${isPast ? "train-past" : ""}">
+              <div>
+                <span class="line-tag">${esc(t.traingradename || "열차")}</span>
+                <strong>${esc(trainNo)}호</strong>
+                ${isPast ? `<span class="past-badge">출발시간 경과</span>` : ""}
+                <span class="muted">· ${esc(t.depplacename || depName)} → ${esc(t.arrplacename || arrName)}</span>
+                <div style="font-size:13px; margin-top:4px;">
+                  출발 <strong style="${isPast ? "text-decoration:line-through; color:var(--muted);" : ""}">${formatTrainTime(t.depplandtime)}</strong>
+                  → 도착 <strong>${formatTrainTime(t.arrplandtime)}</strong>
+                  ${durMin !== null ? `<span class="muted">(${Math.floor(durMin / 60)}시간 ${durMin % 60}분)</span>` : ""}
+                </div>
+              </div>
+              <div style="text-align:right;">
+                <div class="arrive-time" style="${isPast ? "color:var(--muted);" : ""}">${fare}</div>
+                <div class="muted" style="font-size:12px;">성인 일반실 기준</div>
+              </div>
+            </div>`;
+        }).join("");
+    }
+
+    async function runSelectedTrainOp() {
+      const op = $("trainOpSelect").value;
+      const box = $("trainResult");
+      box.innerHTML = `<p class="muted"><code>${esc(op)}</code> 호출 중...</p>`;
+      try {
+        let extra = { numOfRows: 100, pageNo: 1 };
+        if (op === "GetStrtpntAlocFndTrainInfo") extra = getTrainParams();
+        if (op === "GetCtyAcctoTrainSttnList") extra.cityCode = $("trainCitySelect").value;
+        const items = await callTago(TRAIN_PATH, op, extra);
+        box.innerHTML = `<pre style="background:#f8fafc; border:1px solid var(--border); padding:12px; border-radius:8px; overflow:auto; font-size:12px; max-height:480px;">${esc(JSON.stringify(items, null, 2))}</pre>`;
+      } catch (err) {
+        box.innerHTML = errorHtml(`호출 실패 (${op})`, err);
+      }
+    }
+
+    loadSavedKey();
+    initData(false);
+  </script>
+</body>
+</html>
