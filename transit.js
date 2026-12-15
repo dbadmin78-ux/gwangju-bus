@@ -903,13 +903,12 @@ function xferUseAsStart(k) {
 
 // ---------- 🗺 깔끔한 지도 + 위성 + 주변 가게 ----------
 const BASE_TILES = () => ({
-  "🗺 깔끔한 지도": L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", { maxZoom: 20, subdomains: "abcd", attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>' }),
-  "🧭 자세한 지도": L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }),
+  "🗺 기본 지도": L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }),
   "🛰 위성 사진": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Tiles &copy; Esri" })
 });
 function addBaseLayers(m) {
   const t = BASE_TILES();
-  let pick = "🗺 깔끔한 지도";
+  let pick = "🗺 기본 지도";
   try { const s = localStorage.getItem("gjbis_basemap"); if (s && t[s]) pick = s; } catch {}
   t[pick].addTo(m);
   L.control.layers(t, null, { position: "topright", collapsed: true }).addTo(m);
@@ -951,7 +950,7 @@ async function poiFetchCell(key) {
   const p = (async () => {
     for (const ep of POI_EPS) {
       try {
-        const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 20000);
+        const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 15000);
         const r = await fetch(ep, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" }, signal: ctrl.signal });
         clearTimeout(tm);
         const j = JSON.parse(await r.text());
@@ -1010,7 +1009,7 @@ function attachPoi(m, listId, centerFn) {
       ${arr.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px;">${arr.map(({ p, d }) => `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
         <strong>${p.ic} ${esc(p.name)}</strong><br><span class="muted">${esc(p.cat)} · ${fmtM(d)}${p.t.opening_hours ? ` · 🕘 ${esc(String(p.t.opening_hours).slice(0, 24))}` : ""}</span></div>`).join("")}</div>`
         : `<p class="muted" style="font-size:13px;">이 근처에 등록된 장소가 아직 적어요. 가게 이름을 눌러 네이버지도·카카오맵에서도 찾아볼 수 있어요.</p>`}
-      <p class="muted" style="font-size:12px;">지도를 크게(확대) 하면 가게가 더 많이 보여요. 리뷰·메뉴는 가게를 눌러 네이버지도·카카오맵 링크로 확인하세요.</p>`;
+      <p class="muted" style="font-size:12px;">지도를 더 확대하면 지도 위에 가게 아이콘이 더 많이 보여요. 리뷰·메뉴는 가게를 눌러 네이버지도·카카오맵 링크로 확인하세요.</p>`;
     listBox.querySelectorAll("[data-poig]").forEach(b => b.onclick = () => { ctl.grp = b.dataset.poig; draw(ctl.last || []); });
     listBox.querySelectorAll("[data-poiid]").forEach(b => b.onclick = () => { const mk = ctl.shown.get(b.dataset.poiid); if (mk) { m.setView(mk.getLatLng(), Math.max(m.getZoom(), 18)); mk.openPopup(); (m.getContainer()).scrollIntoView({ behavior: "smooth", block: "center" }); } });
   };
@@ -1018,10 +1017,12 @@ function attachPoi(m, listId, centerFn) {
     ctl.last = pois;
     ctl.layer.clearLayers(); ctl.shown.clear();
     if (!ctl.on) { renderList([]); return; }
-    const b = m.getBounds().pad(0.1);
-    pois.filter(p => b.contains([p.lat, p.lng]) && (ctl.grp === "all" || p.grp === ctl.grp)).slice(0, 400).forEach(p => {
+    const b = m.getBounds(), z = m.getZoom(), c = m.getCenter();
+    const lim = z >= 19 ? 250 : z >= 18 ? 120 : z >= 17 ? 60 : 0;
+    pois.filter(p => p.name && b.contains([p.lat, p.lng]) && (ctl.grp === "all" || p.grp === ctl.grp))
+      .sort((x, y) => ((x.lat - c.lat) ** 2 + (x.lng - c.lng) ** 2) - ((y.lat - c.lat) ** 2 + (y.lng - c.lng) ** 2)).slice(0, lim).forEach(p => {
       const mk = L.marker([p.lat, p.lng], { icon: poiIcon(p), zIndexOffset: -500 }).bindPopup(poiPopup(p));
-      if (p.name) mk.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], permanent: m.getZoom() >= 18, className: "poi-tip" });
+      mk.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], permanent: z >= 19, className: "poi-tip" });
       mk.addTo(ctl.layer); ctl.shown.set(p.id, mk);
     });
     renderList(pois);
