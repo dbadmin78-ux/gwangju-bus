@@ -362,13 +362,13 @@ function localRoutes(from, to) {
   for (const R of ACCESS_STEPS) {
     planState.accessM = R;
     const cands = [];
-    cands.push(...planRaptor(net, from, to, 1.0, 2));
-    cands.push(...planRaptor(net, from, to, 4.0, 3));
-    cands.push(...planRaptor(net, from, to, 1.5, 12));
+    cands.push(...planRaptor(net, from, to, 1.0, 2, 4));
+    cands.push(...planRaptor(net, from, to, 4.0, 3, 4));
+    cands.push(...planRaptor(net, from, to, 1.5, 12, 3));
     if (cands.length) {
       const f0 = [...cands].sort((a, b) => a.total - b.total)[0];
       const fb = f0.legs.find(l => l.type === "bus");
-      if (fb) cands.push(...planRaptor(net, from, to, 1.0, 2, 3, new Set([String(fb.ln.line.LINE_ID)])));
+      if (fb) cands.push(...planRaptor(net, from, to, 1.0, 2, 4, new Set([String(fb.ln.line.LINE_ID)])));
       const uniq = new Map();
       cands.forEach(j => { if (!uniq.has(j.sig) || uniq.get(j.sig).total > j.total) uniq.set(j.sig, j); });
       planState.accessM = null;
@@ -399,6 +399,12 @@ async function findShortestRoute() {
       ? `<div class="status-note err">오늘 공공데이터포털 <strong>일일 호출 한도</strong>를 다 써서 ${failed}개 노선 정보를 불러오지 못했어요. 한도는 <strong>매일 밤 12시</strong>에 다시 채워져요.</div>`
       : `<div class="status-note err">${failed}개 노선 정보를 불러오지 못해 일부 경로가 빠졌을 수 있어요. 잠시 후 다시 「경로 찾기」를 눌러 주세요.</div>`;
     const sIn = inGwangju(planState.start), eIn = inGwangju(planState.end);
+    // 광주 시내버스가 닿는 곳(양쪽 5km 안에 정류장)이면 거리와 상관없이 먼저 시내 경로를 찾아요
+    const net = planState.net;
+    if (net.near(llOf(planState.start), 5000).length && net.near(llOf(planState.end), 5000).length) {
+      const pre = localRoutes(planState.start, planState.end);
+      if (pre.list.length || (sIn && eIn)) return planRenderLocal(warn, straight, pre);
+    }
     if (sIn && eIn) return planRenderLocal(warn, straight);
     if (!sIn && !eIn) {
       planState.results = [taxiJourney(straight)];
@@ -409,9 +415,9 @@ async function findShortestRoute() {
   } finally { $("shortestBtn").disabled = false; }
 }
 
-function planRenderLocal(warn, straight) {
+function planRenderLocal(warn, straight, pre) {
   const out = $("shortestResult");
-  const { list: all, accessM } = localRoutes(planState.start, planState.end);
+  const { list: all, accessM } = pre || localRoutes(planState.start, planState.end);
   const walkOnly = { walkOnly: true, walk: walkM(straight), total: walkMin(straight), transfers: 0, buses: 0, ride: 0, wait: 0, legs: [] };
   const taxi = taxiJourney(straight);
   if (!all.length) {
@@ -604,14 +610,18 @@ function planCardHtml(j, i, tags) {
   }
   const busMin = j.legs.filter(l => l.type === "bus" && !isSub(l.ln)).reduce((a, l) => a + l.minutes, 0);
   const subMin = j.legs.filter(l => l.type === "bus" && isSub(l.ln)).reduce((a, l) => a + l.minutes, 0);
+  const arrive = new Date(Date.now() + j.total * 60000);
   const head = `
     <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap;">
-      <div style="font-size:24px; font-weight:800;">${fmtMin(j.total)}</div>
+      <div><span style="font-size:13px; color:var(--muted);">총 걸리는 시간</span> <span style="font-size:24px; font-weight:800;">${fmtMin(j.total)}</span>
+        <span style="font-size:14px; font-weight:700; margin-left:6px;">· ${hhmm(arrive)} 도착 예정</span>
+        <span class="line-tag" style="margin-left:6px; background:${j.transfers ? "#fef3c7" : "#dcfce7"}; color:#111;">${j.walkOnly ? "걸어가기" : j.transfers ? `🔁 환승 ${j.transfers}번` : "환승 없음"}</span></div>
       <div>${tags.map(t => `<span class="line-tag" style="margin-left:4px;">${t}</span>`).join("")}</div>
     </div>
     <div class="muted" style="font-size:13px; margin:2px 0 8px;">
       🚶 걷기 ${fmtM(j.walk)} (${fmtMin(j.walk / WALK_MPM)})${busMin ? ` · 🚌 버스 ${fmtMin(busMin)}` : ""}${subMin ? ` · 🚇 지하철 ${fmtMin(subMin)}` : ""} · ⏳ 기다림 약 ${fmtMin(j.wait)} · 🔁 환승 ${j.transfers}번
     </div>
+    ${j.walkOnly ? "" : planTimelineHtml(j)}
     ${j.walkOnly ? "" : `<div style="margin-bottom:8px;">${j.legs.filter(l => l.type === "bus").map(l => `<span class="line-tag" style="background:${isSub(l.ln) ? "#16a34a" : "var(--primary)"}; color:#fff;">${isSub(l.ln) ? "🚇 " : ""}${esc(lineName(l.ln))}</span>`).join(" → ")}</div>`}`;
   let steps = "", n = 1;
   const step = (icon, html) => `<div style="display:flex; gap:10px; padding:8px 0; border-top:1px dashed var(--border);"><div style="font-size:18px; width:26px; text-align:center;">${icon}</div><div style="flex:1;"><span class="muted" style="font-size:12px;">${n++}단계</span><br>${html}</div></div>`;
@@ -621,6 +631,8 @@ function planCardHtml(j, i, tags) {
   } else {
     const firstBusIdx = j.legs.findIndex(x => x.type === "bus" && !isSub(x.ln));
     j.legs.forEach((l, k) => {
+      if (l.type === "bus" && k > 0 && j.legs[k - 1].type === "bus")
+        steps += step("🔁", `<strong style="color:#b45309;">환승</strong>: 내린 곳에서 그대로 <strong>${esc(lineName(l.ln))}</strong>(으)로 갈아타기`);
       if (l.type === "access") {
         if (l.d < 30) return;
         steps += step("🚶", `<strong>${esc(planState.start.name)}</strong> → <strong>${pname(l.stop)}</strong>까지 걷기<br><span class="muted">약 ${fmtM(walkM(l.d))} · ${fmtMin(walkMin(l.d))}</span>`);
@@ -645,7 +657,8 @@ function planCardHtml(j, i, tags) {
         steps += step("🔔", `<strong>${esc(st1.BUSSTOP_NAME)}</strong> 정류장에서 내리기${mid.length >= 1 ? ` <span class="muted" style="font-size:12px;">(바로 전 정류장: ${esc(l.stops[l.stops.length - 2].BUSSTOP_NAME)})</span>` : ""}`);
       } else if (l.type === "xfer") {
         const same = l.from.BUSSTOP_NAME === l.to.BUSSTOP_NAME;
-        steps += step("🔁", `환승: <strong>${pname(l.from)}</strong> → <strong>${pname(l.to)}</strong>으로 걷기${same ? " (길 건너편)" : ""}<br><span class="muted">약 ${fmtM(walkM(l.d))} · ${fmtMin(walkMin(l.d))}</span>`);
+        const nextBus = j.legs.slice(k + 1).find(x => x.type === "bus");
+        steps += step("🔁", `<strong style="color:#b45309;">환승</strong>: <strong>${pname(l.from)}</strong> → <strong>${pname(l.to)}</strong>으로 걷기${same ? " (길 건너편)" : ""}${nextBus ? ` → <strong>${esc(lineName(nextBus.ln))}</strong> 갈아타기` : ""}<br><span class="muted">약 ${fmtM(walkM(l.d))} · ${fmtMin(walkMin(l.d))}</span>`);
       } else if (l.type === "egress") {
         if (l.d < 30) { steps += step("🏁", `<strong>${esc(planState.end.name)}</strong> 도착!`); return; }
         steps += step("🏁", `<strong>${pname(l.stop)}</strong> → <strong>${esc(planState.end.name)}</strong>까지 걷기<br><span class="muted">약 ${fmtM(walkM(l.d))} · ${fmtMin(walkMin(l.d))}</span>`);
@@ -716,4 +729,391 @@ function planShowOnMap(i) {
 (() => {
   const note = document.querySelector("#tab-shortest .row .muted");
   if (note) note.textContent = "버스·지하철 1호선·도보를 모두 비교하고, 광주 밖이면 KTX·고속버스 경로도 찾아요. 거리 제한 없어요.";
+})();
+
+
+// =====================================================================
+// 🧭 길찾기 3.0 — 노선 데이터 내장 · 환승 최대 3번 · 총 소요시간 막대
+//                 · 노선 환승 검색 · 깔끔한 지도 · 주변 가게
+// =====================================================================
+
+// ---------- 총 걸리는 시간 막대 (걷기·기다림·버스·지하철·환승) ----------
+function planTimelineHtml(j) {
+  const segs = [];
+  (j.legs || []).forEach(l => {
+    if (l.type === "access" || l.type === "egress") { if (l.d >= 30) segs.push({ m: walkMin(l.d), c: "#9ca3af", t: "🚶 걷기" }); }
+    else if (l.type === "xfer") segs.push({ m: walkMin(l.d), c: "#f59e0b", t: "🔁 환승 걷기" });
+    else if (l.type === "bus") {
+      segs.push({ m: l.wait, c: "#fde68a", t: "⏳ 기다림" });
+      segs.push({ m: l.minutes, c: isSub(l.ln) ? "#16a34a" : "#2563eb", t: `${isSub(l.ln) ? "🚇" : "🚌"} ${lineName(l.ln)}` });
+    }
+  });
+  const sum = segs.reduce((a, x) => a + x.m, 0) || 1;
+  const bar = segs.map(x => `<div title="${esc(x.t)} 약 ${Math.max(1, Math.round(x.m))}분" style="flex:${Math.max(x.m, sum * 0.03)}; background:${x.c}; height:100%; display:flex; align-items:center; justify-content:center; color:#fff; font-size:11px; font-weight:700; overflow:hidden; white-space:nowrap;">${x.m >= sum * 0.12 ? Math.round(x.m) + "분" : ""}</div>`).join("");
+  const xferWait = (j.legs || []).filter((l, k) => l.type === "bus" && k > 1).reduce((a, l) => a + l.wait, 0);
+  const xferWalk = (j.legs || []).filter(l => l.type === "xfer").reduce((a, l) => a + walkMin(l.d), 0);
+  return `<div style="display:flex; height:20px; border-radius:6px; overflow:hidden; margin:4px 0 4px; gap:2px;">${bar}</div>
+    ${j.transfers ? `<div class="muted" style="font-size:12px; margin-bottom:6px;">환승에 드는 시간: 걷기 약 ${fmtMin(xferWalk)} + 갈아탈 차 기다리기 약 ${fmtMin(xferWait)}</div>` : ""}`;
+}
+
+// ---------- 노선별 정류장 데이터 내장(lines.json) → 공공데이터 하루 한도와 상관없이 길찾기 ----------
+let LINE_BUNDLE = null;
+async function loadLineBundle() {
+  if (LINE_BUNDLE !== null) return LINE_BUNDLE;
+  try { const r = await fetch("lines.json?v=1"); LINE_BUNDLE = r.ok ? await r.json() : false; } catch { LINE_BUNDLE = false; }
+  return LINE_BUNDLE;
+}
+function applyLineBundle(b) {
+  if (!b || !b.d || !state.stationById || !state.stationById.size) return 0;
+  let n = 0;
+  for (const [lid, ids] of Object.entries(b.d)) {
+    const cur = state.lineStationsCache[lid];
+    if (cur && cur.length) continue;
+    const fl = (b.f && b.f[lid]) || {};
+    state.lineStationsCache[lid] = ids.map((id, i) => {
+      const s = state.stationById.get(String(id)) || {};
+      return { SEQ: i + 1, BUSSTOP_ID: id, BUSSTOP_NAME: s.BUSSTOP_NAME || `정류장 ${id}`, ARS_ID: s.ARS_ID || "", RETURN_FLAG: fl[i] || 1 };
+    });
+    n++;
+  }
+  return n;
+}
+
+async function getLineStops(lid) {
+  if (!state.lineStationsCache[lid] && !state.usingMock) applyLineBundle(await loadLineBundle());
+  if (state.lineStationsCache[lid]) return state.lineStationsCache[lid];
+  let stops;
+  if (state.usingMock) stops = MOCK.lineStations[lid] || [];
+  else {
+    const root = await callBis("lineStationInfo", { LINE_ID: lid });
+    stops = bisList(root, "BUSSTOP_LIST").sort((a, b) => Number(a.SEQ) - Number(b.SEQ));
+  }
+  state.lineStationsCache[lid] = stops;
+  return stops;
+}
+
+async function ensureAllLineStopsLoaded() {
+  if (!state.usingMock) {
+    loadStopsFromStorage();
+    applyLineBundle(await loadLineBundle());
+  }
+  const missing = state.lines.map(l => String(l.LINE_ID)).filter(lid => !(state.lineStationsCache[lid] || []).length);
+  state.lineStopsQuota = false;
+  if (!missing.length) return { failed: 0 };
+  const bar = $("shortestProgress");
+  bar.classList.remove("hidden");
+  let done = 0, failed = 0, quota = false;
+  const total = missing.length, queue = [...missing];
+  const worker = async () => {
+    while (queue.length && !quota) {
+      const lid = queue.shift();
+      let ok = false;
+      for (let k = 0; k < 3 && !ok; k++) {
+        try { delete state.lineStationsCache[lid]; await getLineStops(lid); ok = (state.lineStationsCache[lid] || []).length > 0 || state.usingMock; if (!ok) break; }
+        catch (e) {
+          const m = String(e.message || e);
+          if (m.includes("오류 22") || m.includes("LIMITED_NUMBER")) { quota = true; break; }
+          await sleepMs(m.includes("오류 23") ? 1200 * (k + 1) : 600);
+        }
+      }
+      if (!ok) { failed++; state.lineStationsCache[lid] = state.lineStationsCache[lid] || []; }
+      done++;
+      bar.firstElementChild.style.width = `${Math.round((done / total) * 100)}%`;
+      $("shortestResult").innerHTML = `<p class="muted">새로 생긴 노선 정보 불러오는 중... ${done}/${total}</p>`;
+      await sleepMs(120);
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  if (quota) failed += queue.length;
+  bar.classList.add("hidden");
+  if (!state.usingMock) saveStopsToStorage();
+  state.lineStopsQuota = quota;
+  // 내장 데이터에 없는 일부 노선(주로 마을버스)만 빠진 경우는 조용히 넘어가요
+  const covered = state.lines.filter(l => (state.lineStationsCache[String(l.LINE_ID)] || []).length).length;
+  return { failed: covered >= state.lines.length * 0.7 ? 0 : failed, partial: failed };
+}
+
+// ---------- 🔁 노선 환승 검색: A번 → B번 어디서 갈아타요? ----------
+function xferLineOptions() {
+  const net = planState.net;
+  return (net ? net.lines : []).filter((ln, k, arr) => arr.findIndex(o => lineName(o) === lineName(ln)) === k).map(ln => lineName(ln));
+}
+async function xferSearch() {
+  const out = $("xferResult");
+  const qa = $("xferA").value.trim(), qb = $("xferB").value.trim();
+  if (!qa || !qb) { out.innerHTML = `<p class="error">타는 버스와 갈아탈 버스를 모두 입력해 주세요. (예: 01, 518, 지하철 1호선)</p>`; return; }
+  out.innerHTML = `<p class="muted">노선 정보를 준비하는 중이에요...</p>`;
+  await ensureAllLineStopsLoaded();
+  if (!planState.net || !planState.net.lines.some(isSub)) planState.net = planBuildNetwork();
+  const net = planState.net;
+  const norm = q => q.replace(/\s|번$/g, "").replace(/^지하철1호선$|^1호선$|^지하철$/, "지하철1호선");
+  const find = q => net.lines.filter(ln => lineName(ln).replace(/\s|번$/g, "") === norm(q));
+  const A = find(qa), B = find(qb);
+  if (!A.length || !B.length) { out.innerHTML = `<p class="error">「${esc(!A.length ? qa : qb)}」 노선을 찾지 못했어요. 목록에서 골라 주세요.</p>`; return; }
+  const res = new Map();
+  A.forEach(la => la.seq.forEach((si, pa) => {
+    net.xfer[si].forEach(({ i, d }) => {
+      B.forEach(lb => {
+        const pb = lb.seq.indexOf(i);
+        if (pb < 0) return;
+        const sa = net.stops[si], sb = net.stops[i];
+        const key = `${sa.BUSSTOP_NAME}>${sb.BUSSTOP_NAME}`;
+        if (!res.has(key) || res.get(key).d > d) res.set(key, { sa, sb, d: si === i ? 0 : d, la, lb, pa, pb });
+      });
+    });
+    const pb = B.map(lb => lb.seq.indexOf(si)).find(x => x >= 0);
+    if (pb !== undefined) { const sa = net.stops[si]; res.set(`${sa.BUSSTOP_NAME}>${sa.BUSSTOP_NAME}`, { sa, sb: sa, d: 0, la, lb: B[0], pa, pb }); }
+  }));
+  const list = [...res.values()].sort((a, b) => a.d - b.d || a.pa - b.pa);
+  planState.xferList = list;
+  if (!list.length) {
+    out.innerHTML = `<div class="status-note err"><strong>${esc(lineName(A[0]))}</strong>과(와) <strong>${esc(lineName(B[0]))}</strong>은(는) 걸어서 갈아탈 수 있는 정류장(300m 이내)이 없어요. 위 「경로 찾기」로 다른 버스를 거쳐 가는 길을 찾아 보세요.</div>`;
+    return;
+  }
+  out.innerHTML = `<div class="muted" style="font-size:13px; margin:6px 0;"><strong>${esc(lineName(A[0]))}</strong> → <strong>${esc(lineName(B[0]))}</strong> 갈아탈 수 있는 곳 ${list.length}곳 (가까운 순)</div>` +
+    list.slice(0, 15).map((x, k) => `<div class="card" style="margin-top:6px; padding:10px;">
+      <div style="font-weight:700;">${k + 1}. ${esc(x.sa.BUSSTOP_NAME)}${x.sb !== x.sa ? ` → ${esc(x.sb.BUSSTOP_NAME)}` : ""}</div>
+      <div class="muted" style="font-size:13px;">${x.d < 15 ? "같은 정류장에서 바로 갈아타요" : `걸어서 약 ${fmtM(walkM(x.d))} · ${fmtMin(walkMin(x.d))}${x.sa.BUSSTOP_NAME === x.sb.BUSSTOP_NAME ? " (길 건너편)" : ""}`}
+        ${x.sa.ARS_ID ? ` · 정류장 번호 ${esc(x.sa.ARS_ID)}` : ""}</div>
+      <button class="btn secondary small" style="margin-top:4px;" onclick="xferShow(${k})">🗺 지도에서 보기</button>
+      <button class="btn secondary small" style="margin-top:4px;" onclick="xferUseAsStart(${k})">🟢 여기를 출발지로</button>
+    </div>`).join("");
+}
+function xferShow(k) {
+  const x = planState.xferList && planState.xferList[k];
+  if (!x || !planEnsureMap()) return;
+  const lay = planState.layer; lay.clearLayers();
+  const a = stopLatLng(x.sa), b = stopLatLng(x.sb);
+  [[x.la, "#2563eb"], [x.lb, "#f97316"]].forEach(([ln, c]) => {
+    const path = ln.seq.map(si => stopLatLng(planState.net.stops[si])).filter(Boolean);
+    L.polyline(path, { color: c, weight: 5, opacity: 0.7 }).addTo(lay).bindTooltip(lineName(ln), { sticky: true });
+  });
+  if (a) L.marker(a, { icon: L.divIcon({ className: "", html: `<div style="background:#b45309;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;">🔁 ${esc(x.sa.BUSSTOP_NAME)}</div>`, iconAnchor: [0, 22] }) }).addTo(lay);
+  if (b && x.sb !== x.sa) { L.polyline([a, b], { color: "#6b7280", weight: 4, dashArray: "6 8" }).addTo(lay); }
+  planState.map.setView(a || b, 17);
+  $("planMap").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function xferUseAsStart(k) {
+  const x = planState.xferList && planState.xferList[k];
+  if (!x) return;
+  const p = stopLatLng(x.sa);
+  planSetPoint("start", { lat: p[0], lng: p[1], name: `${x.sa.BUSSTOP_NAME} 정류장` });
+  $("planMap").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+// ---------- 🗺 깔끔한 지도 + 위성 + 주변 가게 ----------
+const BASE_TILES = () => ({
+  "🗺 깔끔한 지도": L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", { maxZoom: 20, subdomains: "abcd", attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>' }),
+  "🧭 자세한 지도": L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }),
+  "🛰 위성 사진": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Tiles &copy; Esri" })
+});
+function addBaseLayers(m) {
+  const t = BASE_TILES();
+  let pick = "🗺 깔끔한 지도";
+  try { const s = localStorage.getItem("gjbis_basemap"); if (s && t[s]) pick = s; } catch {}
+  t[pick].addTo(m);
+  L.control.layers(t, null, { position: "topright", collapsed: true }).addTo(m);
+  m.on("baselayerchange", e => { try { localStorage.setItem("gjbis_basemap", e.name); } catch {} });
+}
+
+const POI_EPS = ["https://overpass.kumi.systems/api/interpreter", "https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"];
+const POI_CELL = 0.01;               // 약 1km 격자로 나눠서 받아 두기
+const poiCache = new Map();          // 격자 → 장소 목록
+const POI_CAT = {
+  "amenity:restaurant": ["🍽", "음식점", "food"], "amenity:fast_food": ["🍔", "패스트푸드", "food"], "amenity:food_court": ["🍽", "푸드코트", "food"],
+  "amenity:cafe": ["☕", "카페", "cafe"], "amenity:ice_cream": ["🍦", "아이스크림", "cafe"], "shop:bakery": ["🥐", "빵집", "cafe"],
+  "amenity:bar": ["🍺", "술집", "food"], "amenity:pub": ["🍺", "술집", "food"],
+  "shop:convenience": ["🏪", "편의점", "shop"], "shop:supermarket": ["🛒", "마트", "shop"], "shop:department_store": ["🏬", "백화점", "shop"], "shop:mall": ["🏬", "쇼핑몰", "shop"],
+  "amenity:pharmacy": ["💊", "약국", "med"], "amenity:hospital": ["🏥", "병원", "med"], "amenity:clinic": ["🏥", "의원", "med"], "amenity:doctors": ["🏥", "의원", "med"], "amenity:dentist": ["🦷", "치과", "med"],
+  "amenity:bank": ["🏦", "은행", "bank"], "amenity:atm": ["🏧", "ATM", "bank"], "amenity:post_office": ["📮", "우체국", "bank"],
+  "amenity:fuel": ["⛽", "주유소", "etc"], "amenity:cinema": ["🎬", "영화관", "etc"], "amenity:library": ["📚", "도서관", "etc"], "amenity:toilets": ["🚻", "화장실", "etc"],
+  "tourism:hotel": ["🏨", "호텔", "etc"], "tourism:motel": ["🏨", "모텔", "etc"], "tourism:guest_house": ["🏨", "숙소", "etc"], "tourism:attraction": ["📸", "명소", "etc"], "tourism:museum": ["🏛", "박물관", "etc"],
+  "leisure:fitness_centre": ["🏋", "헬스장", "etc"], "leisure:park": ["🌳", "공원", "etc"],
+  "shop:clothes": ["👕", "옷가게", "shop"], "shop:hairdresser": ["💇", "미용실", "shop"], "shop:beauty": ["💄", "뷰티", "shop"], "shop:cosmetics": ["💄", "화장품", "shop"], "shop:mobile_phone": ["📱", "휴대폰", "shop"],
+  "shop:optician": ["👓", "안경점", "shop"], "shop:books": ["📚", "서점", "shop"], "shop:florist": ["💐", "꽃집", "shop"], "shop:laundry": ["🧺", "세탁소", "shop"], "shop:dry_cleaning": ["🧺", "세탁소", "shop"],
+  "shop:butcher": ["🥩", "정육점", "shop"], "shop:greengrocer": ["🥬", "과일·채소", "shop"], "shop:car_repair": ["🔧", "정비소", "etc"], "shop:electronics": ["🔌", "전자제품", "shop"]
+};
+const POI_GROUPS = { all: "전체", food: "🍽 음식점", cafe: "☕ 카페·빵", shop: "🏪 가게·편의점", med: "💊 약국·병원", bank: "🏦 은행", etc: "📍 기타" };
+const CUISINE = { korean: "한식", chinese: "중식", japanese: "일식", chicken: "치킨", pizza: "피자", burger: "버거", coffee_shop: "커피", noodle: "국수", sushi: "초밥", barbecue: "고기구이", western: "양식", italian: "이탈리안", ramen: "라멘", seafood: "해산물" };
+function poiInfo(t) {
+  for (const k of ["amenity", "shop", "tourism", "leisure"]) if (t[k]) {
+    const c = POI_CAT[`${k}:${t[k]}`];
+    if (c) return c;
+    if (k === "shop") return ["🛍", "가게", "shop"];
+  }
+  return null;
+}
+async function poiFetchCell(key) {
+  if (poiCache.has(key)) return poiCache.get(key);
+  const [y, x] = key.split(":").map(Number);
+  const bb = `${(y * POI_CELL).toFixed(4)},${(x * POI_CELL).toFixed(4)},${((y + 1) * POI_CELL).toFixed(4)},${((x + 1) * POI_CELL).toFixed(4)}`;
+  const q = `[out:json][timeout:25];(nwr["shop"](${bb});nwr["amenity"~"^(restaurant|fast_food|food_court|cafe|ice_cream|bar|pub|pharmacy|hospital|clinic|doctors|dentist|bank|atm|post_office|fuel|cinema|library|toilets)$"](${bb});nwr["tourism"~"^(hotel|motel|guest_house|attraction|museum)$"](${bb});nwr["leisure"~"^(fitness_centre|park)$"]["name"](${bb}););out center 600;`;
+  const p = (async () => {
+    for (const ep of POI_EPS) {
+      try {
+        const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 20000);
+        const r = await fetch(ep, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" }, signal: ctrl.signal });
+        clearTimeout(tm);
+        const j = JSON.parse(await r.text());
+        const out = (j.elements || []).map(e => {
+          const t = e.tags || {}, info = poiInfo(t);
+          const lat = e.lat ?? e.center?.lat, lng = e.lon ?? e.center?.lon;
+          if (!info || lat == null) return null;
+          return { id: `${e.type}${e.id}`, lat, lng, name: t["name:ko"] || t.name || "", t, ic: info[0], cat: info[1], grp: info[2] };
+        }).filter(Boolean);
+        return out;
+      } catch { /* 다음 서버로 */ }
+    }
+    poiCache.delete(key);
+    return null;
+  })();
+  poiCache.set(key, p);
+  return p;
+}
+function poiPopup(p) {
+  const t = p.t, cz = t.cuisine ? String(t.cuisine).split(/[;,]/).map(c => CUISINE[c.trim()] || "").filter(Boolean).join("·") : "";
+  const addr = [t["addr:street"], t["addr:housenumber"]].filter(Boolean).join(" ") || t["addr:full"] || "";
+  const q = encodeURIComponent(p.name || p.cat);
+  return `<div style="min-width:180px; line-height:1.6;"><strong style="font-size:15px;">${p.ic} ${esc(p.name || p.cat)}</strong><br>
+    <span class="muted">${esc(p.cat)}${cz ? ` · ${esc(cz)}` : ""}${t.brand && t.brand !== p.name ? ` · ${esc(t.brand)}` : ""}</span>
+    ${t.opening_hours ? `<br>🕘 ${esc(t.opening_hours)}` : ""}${t.phone || t["contact:phone"] ? `<br>📞 <a href="tel:${esc(t.phone || t["contact:phone"])}">${esc(t.phone || t["contact:phone"])}</a>` : ""}
+    ${addr ? `<br>📍 ${esc(addr)}` : ""}${t.website ? `<br>🔗 <a href="${esc(t.website)}" target="_blank" rel="noopener">홈페이지</a>` : ""}
+    <br><a href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener">네이버지도</a> · <a href="https://map.kakao.com/link/search/${q}" target="_blank" rel="noopener">카카오맵</a>에서 리뷰·메뉴 보기</div>`;
+}
+const poiIcon = p => L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13],
+  html: `<div style="width:26px;height:26px;border-radius:50%;background:#fff;border:2px solid ${p.grp === "food" ? "#ef4444" : p.grp === "cafe" ? "#a16207" : p.grp === "med" ? "#16a34a" : p.grp === "bank" ? "#2563eb" : p.grp === "shop" ? "#7c3aed" : "#6b7280"};box-shadow:0 1px 3px rgba(0,0,0,.3);display:flex;align-items:center;justify-content:center;font-size:14px;">${p.ic}</div>` });
+
+// map에 주변 가게 기능 붙이기. listId 가 있으면 아래에 목록도 보여 줘요.
+function attachPoi(m, listId, centerFn) {
+  const ctl = { on: true, layer: L.layerGroup().addTo(m), grp: "all", seq: 0, shown: new Map() };
+  const btn = L.control({ position: "topleft" });
+  btn.onAdd = () => {
+    const d = L.DomUtil.create("button");
+    d.style.cssText = "margin-top:6px;padding:6px 10px;border-radius:16px;border:none;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);font-size:13px;font-weight:700;cursor:pointer;";
+    const paint = () => { d.innerHTML = ctl.on ? "🏪 주변 가게 켜짐" : "🏪 주변 가게 꺼짐"; d.style.opacity = ctl.on ? 1 : 0.6; };
+    paint();
+    L.DomEvent.on(d, "click", e => { L.DomEvent.stop(e); ctl.on = !ctl.on; paint(); refresh(); });
+    return d;
+  };
+  btn.addTo(m);
+  const listBox = listId && document.getElementById(listId);
+  const renderList = (pois, note) => {
+    if (!listBox) return;
+    if (!ctl.on) { listBox.innerHTML = ""; return; }
+    if (note) { listBox.innerHTML = `<p class="muted" style="font-size:13px;">${note}</p>`; return; }
+    const c = centerFn ? centerFn() : null, ctr = c || m.getCenter();
+    const C = { LATITUDE: ctr.lat, LONGITUDE: ctr.lng };
+    const arr = pois.filter(p => p.name && (ctl.grp === "all" || p.grp === ctl.grp)).map(p => ({ p, d: distM(C, { LATITUDE: p.lat, LONGITUDE: p.lng }) })).sort((a, b) => a.d - b.d).slice(0, 40);
+    const cnt = g => pois.filter(p => p.name && (g === "all" || p.grp === g)).length;
+    listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">🏪 ${c ? "내 주변" : "지도 가운데 주변"} 가게·편의시설 <span class="muted" style="font-size:12px; font-weight:400;">(OpenStreetMap 자료)</span></h3>
+      <div style="display:flex; gap:4px; flex-wrap:wrap; margin-bottom:6px;">${Object.entries(POI_GROUPS).map(([g, n]) => `<button type="button" class="chip" data-poig="${g}" style="${ctl.grp === g ? "background:var(--primary);color:#fff;" : ""}">${n} ${cnt(g)}</button>`).join("")}</div>
+      ${arr.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px;">${arr.map(({ p, d }) => `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
+        <strong>${p.ic} ${esc(p.name)}</strong><br><span class="muted">${esc(p.cat)} · ${fmtM(d)}${p.t.opening_hours ? ` · 🕘 ${esc(String(p.t.opening_hours).slice(0, 24))}` : ""}</span></div>`).join("")}</div>`
+        : `<p class="muted" style="font-size:13px;">이 근처에 등록된 장소가 아직 적어요. 가게 이름을 눌러 네이버지도·카카오맵에서도 찾아볼 수 있어요.</p>`}
+      <p class="muted" style="font-size:12px;">지도를 크게(확대) 하면 가게가 더 많이 보여요. 리뷰·메뉴는 가게를 눌러 네이버지도·카카오맵 링크로 확인하세요.</p>`;
+    listBox.querySelectorAll("[data-poig]").forEach(b => b.onclick = () => { ctl.grp = b.dataset.poig; draw(ctl.last || []); });
+    listBox.querySelectorAll("[data-poiid]").forEach(b => b.onclick = () => { const mk = ctl.shown.get(b.dataset.poiid); if (mk) { m.setView(mk.getLatLng(), Math.max(m.getZoom(), 18)); mk.openPopup(); (m.getContainer()).scrollIntoView({ behavior: "smooth", block: "center" }); } });
+  };
+  const draw = pois => {
+    ctl.last = pois;
+    ctl.layer.clearLayers(); ctl.shown.clear();
+    if (!ctl.on) { renderList([]); return; }
+    const b = m.getBounds().pad(0.1);
+    pois.filter(p => b.contains([p.lat, p.lng]) && (ctl.grp === "all" || p.grp === ctl.grp)).slice(0, 400).forEach(p => {
+      const mk = L.marker([p.lat, p.lng], { icon: poiIcon(p), zIndexOffset: -500 }).bindPopup(poiPopup(p));
+      if (p.name) mk.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], permanent: m.getZoom() >= 18, className: "poi-tip" });
+      mk.addTo(ctl.layer); ctl.shown.set(p.id, mk);
+    });
+    renderList(pois);
+  };
+  const refresh = async () => {
+    const my = ++ctl.seq;
+    if (!ctl.on) { draw([]); return; }
+    if (m.getZoom() < 16) { ctl.layer.clearLayers(); ctl.shown.clear(); renderList([], "지도를 조금 더 확대하면(동네 크기) 주변 가게·식당·카페·약국이 나와요."); return; }
+    const b = m.getBounds(), keys = new Set();
+    for (let y = Math.floor(b.getSouth() / POI_CELL); y <= Math.floor(b.getNorth() / POI_CELL); y++)
+      for (let x = Math.floor(b.getWest() / POI_CELL); x <= Math.floor(b.getEast() / POI_CELL); x++) keys.add(`${y}:${x}`);
+    if (keys.size > 6) return;
+    if ([...keys].some(k => !(poiCache.get(k) instanceof Array))) renderList([], "주변 가게 정보를 불러오는 중이에요...");
+    const parts = await Promise.all([...keys].map(async k => { const v = await poiFetchCell(k); if (v) poiCache.set(k, v); return v; }));
+    if (my !== ctl.seq) return;
+    if (parts.every(v => v === null)) { renderList([], "가게 정보 서버가 바빠요. 잠시 후 지도를 조금 움직이면 다시 불러와요."); return; }
+    draw(parts.flat().filter(Boolean));
+  };
+  let tmr = null;
+  m.on("moveend zoomend", () => { clearTimeout(tmr); tmr = setTimeout(refresh, 450); });
+  ctl.refresh = refresh;
+  setTimeout(refresh, 300);
+  return ctl;
+}
+
+function ensureMap() {
+  if (mapState.map) { setTimeout(() => mapState.map.invalidateSize(), 60); return true; }
+  if (!window.L) {
+    $("mapInfo").innerHTML = `<span class="error">지도 라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침하세요.</span>`;
+    return false;
+  }
+  const m = L.map("map", { zoomControl: true }).setView([35.1595, 126.8526], 12);
+  addBaseLayers(m);
+  mapState.route = L.layerGroup().addTo(m);
+  mapState.nearby = L.layerGroup().addTo(m);
+  mapState.buses = L.layerGroup().addTo(m);
+  const north = L.control({ position: "topright" });
+  north.onAdd = () => { const d = L.DomUtil.create("div"); d.innerHTML = `<div style="background:#fff;border-radius:50%;width:38px;height:38px;box-shadow:0 1px 4px rgba(0,0,0,.35);display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:800;line-height:1;"><span style="color:#dc2626;font-size:13px;">▲</span><span style="font-size:12px;">N</span></div>`; d.title = "지도 위쪽이 북쪽이에요"; return d; };
+  north.addTo(m);
+  const myBtn = L.control({ position: "bottomright" });
+  myBtn.onAdd = () => { const d = L.DomUtil.create("button"); d.innerHTML = "📍"; d.title = "내 위치로"; d.style.cssText = "width:44px;height:44px;border-radius:50%;border:none;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);font-size:20px;cursor:pointer;"; L.DomEvent.on(d, "click", e => { L.DomEvent.stop(e); if (mapState.myPos) { compass.follow = true; m.setView([mapState.myPos.lat, mapState.myPos.lng], 17); } else locateMe(); }); return d; };
+  myBtn.addTo(m);
+  L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+  mapState.map = m;
+  if (!$("poiList")) { const d = document.createElement("div"); d.id = "poiList"; $("nearbyStops").after(d); }
+  mapState.poi = attachPoi(m, "poiList", () => mapState.myPos && m.getBounds().contains([mapState.myPos.lat, mapState.myPos.lng]) ? mapState.myPos : null);
+  setTimeout(() => m.invalidateSize(), 60);
+  return true;
+}
+
+function planEnsureMap() {
+  if (planState.map) { setTimeout(() => planState.map.invalidateSize(), 60); return true; }
+  if (!window.L) { $("planMap").innerHTML = `<p class="error" style="padding:12px;">지도를 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침해 주세요. (정류장 이름으로는 계속 검색할 수 있어요)</p>`; return false; }
+  const m = L.map("planMap").setView([35.1595, 126.8526], 12);
+  addBaseLayers(m);
+  L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+  planState.layer = L.layerGroup().addTo(m);
+  m.on("click", e => planSetPoint(planState.pick, { lat: e.latlng.lat, lng: e.latlng.lng }));
+  planState.map = m;
+  planState.poi = attachPoi(m, null);
+  planSetPickMode(planState.start ? "end" : "start");
+  setTimeout(() => m.invalidateSize(), 60);
+  return true;
+}
+
+// ---------- 화면에 붙이기 ----------
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.poi-tip{background:rgba(255,255,255,.92);border:none;box-shadow:0 1px 2px rgba(0,0,0,.25);font-size:11px;padding:1px 5px;border-radius:6px;color:#111;}
+    .poi-tip:before{display:none;} .leaflet-control-layers{border-radius:10px !important;} .leaflet-control-layers-toggle{width:36px !important;height:36px !important;}`;
+  document.head.appendChild(st);
+  const note = document.querySelector("#tab-shortest .row .muted");
+  if (note) note.textContent = "버스·지하철 1호선·도보를 모두 비교해요 (환승 최대 3번, 거리 제한 없음). 광주 밖이면 KTX·고속버스 경로도 찾아요.";
+  const card = document.querySelector("#tab-shortest .card");
+  if (card && !$("xferCard")) {
+    const c = document.createElement("div");
+    c.className = "card"; c.id = "xferCard"; c.style.marginTop = "14px";
+    c.innerHTML = `<h2 style="margin-top:0; font-size:18px;">🔁 환승 검색 <span class="muted" style="font-size:13px; font-weight:400;">이 버스에서 저 버스로 어디서 갈아타요?</span></h2>
+      <div class="grid-2">
+        <div><label class="lbl">처음 타는 버스</label><input id="xferA" class="full" list="xferLineList" placeholder="예: 01, 518, 지하철 1호선" /></div>
+        <div><label class="lbl">갈아탈 버스</label><input id="xferB" class="full" list="xferLineList" placeholder="예: 진월07, 1187" /></div>
+      </div>
+      <datalist id="xferLineList"></datalist>
+      <div class="row" style="margin-top:8px;"><button class="btn" onclick="xferSearch()">🔁 갈아타는 곳 찾기</button>
+        <span class="muted" style="font-size:12px;">같은 정류장이나 300m 안(지하철역은 350m)에서 갈아탈 수 있는 곳을 보여 줘요.</span></div>
+      <div id="xferResult" style="margin-top:8px;"></div>`;
+    card.after(c);
+    const fill = () => {
+      const dl = $("xferLineList");
+      if (dl.children.length || !state.lines || !state.lines.length) return;
+      dl.innerHTML = [...state.lines.map(l => `${l.LINE_NAME}번`), "지하철 1호선"].map(n => `<option value="${esc(n)}">`).join("");
+    };
+    ["xferA", "xferB"].forEach(id => $(id).addEventListener("focus", fill));
+  }
 })();
