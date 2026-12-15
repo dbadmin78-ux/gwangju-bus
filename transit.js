@@ -902,17 +902,57 @@ function xferUseAsStart(k) {
 }
 
 // ---------- 🗺 깔끔한 지도 + 위성 + 주변 가게 ----------
-const BASE_TILES = () => ({
-  "🗺 기본 지도": L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }),
-  "🛰 위성 사진": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Tiles &copy; Esri" })
-});
+// 브이월드(국토교통부) 정밀 지도: 키를 VWORLD_KEY 에 넣거나 지도 위 「🔑 정밀 지도」 버튼으로 입력
+const VWORLD_KEY = "";
+const vworldKey = () => { try { return VWORLD_KEY || localStorage.getItem("gjbis_vworld_key") || ""; } catch { return VWORLD_KEY; } };
+const BASE_TILES = () => {
+  const k = vworldKey(), t = {};
+  if (k) {
+    const vw = (layer, ext) => L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${k}/${layer}/{z}/{y}/{x}.${ext}`, { maxZoom: 19, minZoom: 6, attribution: '&copy; <a href="https://www.vworld.kr" target="_blank">브이월드(국토교통부)</a>' });
+    t["🗺 정밀 지도"] = vw("Base", "png");
+    t["🛰 위성 + 이름"] = L.layerGroup([vw("Satellite", "jpeg"), vw("Hybrid", "png")]);
+    t["🌙 어두운 지도"] = vw("midnight", "png");
+  }
+  t["🗺 기본 지도"] = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' });
+  if (!k) t["🛰 위성 사진"] = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Tiles &copy; Esri" });
+  return t;
+};
+function vworldAskKey() {
+  const cur = vworldKey();
+  const v = prompt("브이월드에서 받은 인증키를 붙여 넣어 주세요.\n(지우고 확인을 누르면 기본 지도로 돌아가요)", cur);
+  if (v === null) return;
+  try { if (v.trim()) localStorage.setItem("gjbis_vworld_key", v.trim()); else localStorage.removeItem("gjbis_vworld_key"); localStorage.removeItem("gjbis_basemap"); } catch {}
+  location.reload();
+}
 function addBaseLayers(m) {
-  const t = BASE_TILES();
-  let pick = "🗺 기본 지도";
+  const t = BASE_TILES(), names = Object.keys(t);
+  let pick = names[0];
   try { const s = localStorage.getItem("gjbis_basemap"); if (s && t[s]) pick = s; } catch {}
   t[pick].addTo(m);
   L.control.layers(t, null, { position: "topright", collapsed: true }).addTo(m);
   m.on("baselayerchange", e => { try { localStorage.setItem("gjbis_basemap", e.name); } catch {} });
+  // 정밀 지도 키 버튼 / 키 오류 안내
+  const kb = L.control({ position: "bottomleft" });
+  kb.onAdd = () => {
+    const d = L.DomUtil.create("button");
+    d.style.cssText = "margin-bottom:4px;padding:4px 8px;border-radius:12px;border:none;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);font-size:12px;cursor:pointer;";
+    d.innerHTML = vworldKey() ? "🔑 지도 키" : "🔑 정밀 지도 켜기";
+    L.DomEvent.on(d, "click", e => { L.DomEvent.stop(e); vworldAskKey(); });
+    return d;
+  };
+  kb.addTo(m);
+  if (vworldKey()) {
+    let bad = 0, ok = 0, warned = false;
+    const watch = lay => (lay.eachLayer ? lay.eachLayer(watch) : lay.on && (lay.on("tileerror", () => { bad++; check(); }), lay.on("tileload", () => ok++)));
+    const check = () => {
+      if (warned || bad < 6 || ok > bad) return;
+      warned = true;
+      const box = L.control({ position: "topleft" });
+      box.onAdd = () => { const d = L.DomUtil.create("div"); d.style.cssText = "background:#fff7ed;border:1px solid #f97316;border-radius:8px;padding:6px 8px;font-size:12px;max-width:230px;"; d.innerHTML = "⚠️ 브이월드 지도를 불러오지 못했어요. 키가 맞는지, 브이월드에 <b>dbadmin78-ux.github.io</b> 주소를 등록했는지 확인해 주세요. 오른쪽 위 ▤에서 「기본 지도」로 바꿀 수 있어요."; return d; };
+      box.addTo(m);
+    };
+    Object.values(t).forEach(watch);
+  }
 }
 
 const POI_EPS = ["https://overpass.kumi.systems/api/interpreter", "https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"];
