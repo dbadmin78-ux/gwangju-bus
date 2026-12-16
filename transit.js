@@ -2307,13 +2307,442 @@ function xferUseAsStart(k) {
 
 
 // =====================================================================
+// 🚌 버스 위치(번호 검색): 기본은 정류장 목록(글자) → 정류장 누르면 도착 정보, 지도는 버튼으로 따로
+// =====================================================================
+async function tagoBisFallback(routeNo) {
+  const box = $("tagoResult");
+  const norm = v => String(v ?? "").replace(/\s+/g, "").replace(/번$/, "").toLowerCase();
+  const line = state.lines.find(l => norm(l.LINE_NAME) === norm(routeNo))
+    || state.lines.find(l => norm(l.LINE_NAME).includes(norm(routeNo)));
+  $("tagoPick").classList.add("hidden");
+  clearInterval(tagoMapState.timer);
+  if (tagoMapState.map) { try { tagoMapState.map.remove(); } catch {} tagoMapState.map = null; }
+  const note = `<details class="muted" style="font-size:12px; margin-top:8px;"><summary style="cursor:pointer;">왜 광주 BIS 정보로 보이나요?</summary>
+    인증키에 「국토교통부_(TAGO)_버스노선정보」 서비스가 아직 활용신청되지 않았어요. 공공데이터포털(data.go.kr)에서 이 서비스를 검색해 「활용신청」을 누르면 TAGO 정보로 바뀝니다. 지금 보이는 위치 정보도 실시간이라 그대로 쓰셔도 돼요.</details>`;
+  if (!line) {
+    box.innerHTML = `<div class="status-note err">「${esc(routeNo)}」번 버스를 찾지 못했어요. 번호를 다시 확인하거나 위의 예시 버튼을 눌러 보세요.</div>` + note;
+    return;
+  }
+  const lid = String(line.LINE_ID);
+  box.innerHTML = `<p class="muted">${esc(lineLabel(line))} 버스 정류장과 위치를 확인하는 중...</p>`;
+  let stops = [], buses = [];
+  try {
+    stops = await getLineStops(lid);
+    buses = state.usingMock
+      ? (stops.length > 2 ? [{ CARNO: "광주77바0000(샘플)", CURR_STOP_ID: stops[1].BUSSTOP_ID, SEQ: stops[1].SEQ, LOW_BUS: "1" }] : [])
+      : bisList(await callBis("busLocationInfo", { LINE_ID: lid }), "BUSLOCATION_LIST");
+  } catch (err) {
+    box.innerHTML = errorHtml("버스 정보를 불러오지 못했어요", err);
+    return;
+  }
+  buses.sort((a, b) => Number(a.SEQ) - Number(b.SEQ));
+  const turn = tagoSplit(stops);
+  const first = stops[0], mid = stops[turn], last = stops[stops.length - 1];
+  if (tagoMapState.lineId !== lid) { tagoMapState.dir = 0; tagoMapState.lineId = lid; tagoMapState.open = new Set(); }
+  if (!tagoMapState.open) tagoMapState.open = new Set();
+  box.innerHTML = `
+    <style>
+      .tg-stop{display:flex;align-items:flex-start;gap:10px;padding:9px 6px;border-bottom:1px solid var(--border);cursor:pointer;}
+      .tg-stop:hover{background:rgba(31,111,235,.05);}
+      .tg-no{min-width:30px;height:24px;border-radius:12px;color:#fff;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;flex:none;}
+      .tg-name{font-size:15.5px;font-weight:700;}
+      .tg-tag{font-size:11px;font-weight:800;border-radius:6px;padding:1px 6px;margin-left:4px;background:#111827;color:#fff;vertical-align:middle;}
+      .tg-bus{display:inline-block;margin-top:3px;font-size:13px;font-weight:700;color:#e03131;}
+      .tg-arr{margin-top:6px;}
+      .tg-arr:empty{display:none;}
+      .tg-more{margin-left:auto;font-size:12px;color:var(--muted, #6b7280);white-space:nowrap;flex:none;}
+    </style>
+    <div style="font-size:24px; font-weight:800; color:var(--primary);">${esc(lineLabel(line))} 버스</div>
+    <div class="muted">${esc(line.DIR_UP_NAME)} ↔ ${esc(line.DIR_DOWN_NAME)}${line.RUN_INTERVAL ? ` · 배차 약 ${esc(line.RUN_INTERVAL)}분` : ""}${line.FIRST_RUN_TIME ? ` · 첫차 ${esc(line.FIRST_RUN_TIME)} · 막차 ${esc(line.LAST_RUN_TIME || "")}` : ""}</div>
+    <div class="status-note ${buses.length ? "ok" : ""}" style="font-size:15px;">
+      <span id="tagoCount">${buses.length ? `지금 <strong>${buses.length}대</strong>가 운행 중이에요.` : "지금 운행 중인 버스가 없어요. (운행 시간이 아니거나 정보가 없음)"}</span>
+      <span class="muted" style="font-size:12px;" id="tagoTime"> · ${new Date().toLocaleTimeString("ko-KR")} 기준 (광주 BIS)</span>
+    </div>
+    ${stops.length > 1 && turn < stops.length - 1 ? `
+    <div class="nv-tabs" id="tagoDirTabs" style="margin-top:10px;">
+      <button type="button" class="nv-tab" data-d="0">① ${esc(first.BUSSTOP_NAME)} → ${esc(mid.BUSSTOP_NAME)}</button>
+      <button type="button" class="nv-tab" data-d="1">② ${esc(mid.BUSSTOP_NAME)} → ${esc(last.BUSSTOP_NAME)}</button>
+      <button type="button" class="nv-tab" data-d="all">양방향 함께</button>
+    </div>` : ""}
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-top:12px;">
+      <strong style="font-size:16px;">🚏 정류장 목록 <span class="muted" style="font-size:13px; font-weight:400;">정류장을 누르면 버스 도착 정보가 나와요</span></strong>
+      <label class="muted" style="font-size:13px;"><input type="checkbox" id="tagoAuto" checked /> 20초마다 새로고침</label>
+    </div>
+    <div id="tagoStopList" style="margin-top:4px;"></div>
+    <div class="row" style="margin-top:12px;">
+      <button class="btn" id="tagoMapBtn" onclick="tagoToggleMap()">🗺 지도로 보기</button>
+      <button class="btn secondary" onclick="tagoFindRoute()">🔄 새로고침</button>
+    </div>
+    <div id="tagoMapWrap" class="hidden" style="margin-top:10px;">
+      <div style="display:flex; gap:12px; flex-wrap:wrap; font-size:13px; margin:4px 0;">
+        <span><span style="display:inline-block;width:22px;height:5px;border-radius:3px;background:${TAGO_DIR_COLOR[0]};vertical-align:middle;"></span> ① ${esc(first.BUSSTOP_NAME)} → ${esc(mid.BUSSTOP_NAME)}</span>
+        ${turn < stops.length - 1 ? `<span><span style="display:inline-block;width:22px;height:5px;border-radius:3px;background:${TAGO_DIR_COLOR[1]};vertical-align:middle;"></span> ② ${esc(mid.BUSSTOP_NAME)} → ${esc(last.BUSSTOP_NAME)}</span>` : ""}
+        <span class="muted">➤ 가는 방향 · 🚌 지금 버스 위치</span>
+      </div>
+      <div id="tagoMap" style="height:460px; border-radius:10px; border:1px solid var(--border); z-index:0;"></div>
+      <div id="tagoMapTime" class="muted" style="font-size:12px; margin-top:4px;">버스를 누르면 지금 위치·다음 정류장이 나와요</div>
+    </div>` + note;
+  tagoMapState.line = line; tagoMapState.stops = stops; tagoMapState.last = buses;
+  document.querySelectorAll("#tagoDirTabs .nv-tab").forEach(btn => btn.onclick = () => tagoSetDir(btn.dataset.d === "all" ? "all" : Number(btn.dataset.d)));
+  tagoMarkDirTabs();
+  tagoRenderList();
+  if (!state.usingMock) tagoMapState.timer = setInterval(() => { const cb = document.getElementById("tagoAuto"); if (cb && cb.checked) tagoRefreshBuses(); }, 20000);
+}
+function tagoMapOpen() {
+  const w = document.getElementById("tagoMapWrap");
+  return !!(w && !w.classList.contains("hidden"));
+}
+function tagoToggleMap(force) {
+  const w = document.getElementById("tagoMapWrap"), b = document.getElementById("tagoMapBtn");
+  if (!w) return;
+  const open = force === undefined ? w.classList.contains("hidden") : force;
+  w.classList.toggle("hidden", !open);
+  if (b) b.textContent = open ? "🗺 지도 닫기" : "🗺 지도로 보기";
+  if (open) {
+    if (!tagoMapState.map) { tagoDrawRoute(tagoMapState.line, tagoMapState.stops); tagoDrawBuses(tagoMapState.last || []); }
+    else setTimeout(() => tagoMapState.map.invalidateSize(), 60);
+    if (force === undefined) w.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+function tagoSetDir(d) {
+  tagoMapState.dir = d;
+  tagoMarkDirTabs();
+  if (tagoMapState.line && tagoMapOpen()) { tagoDrawRoute(tagoMapState.line, tagoMapState.stops); tagoDrawBuses(tagoMapState.last || []); }
+  else if (tagoMapState.map) { try { tagoMapState.map.remove(); } catch {} tagoMapState.map = null; }
+  tagoRenderList();
+}
+async function tagoRefreshBuses() {
+  const line = tagoMapState.line;
+  if (!line || !document.getElementById("tagoStopList")) return;
+  const tab = document.getElementById("tab-tago");
+  if (tab && tab.classList.contains("hidden")) return;
+  try {
+    const buses = bisList(await callBis("busLocationInfo", { LINE_ID: line.LINE_ID }), "BUSLOCATION_LIST").sort((a, b) => Number(a.SEQ) - Number(b.SEQ));
+    if (tagoMapState.line !== line) return;
+    tagoMapState.last = buses;
+    if (tagoMapState.map) tagoDrawBuses(buses);
+    tagoRenderList();
+    const c = document.getElementById("tagoCount"), t = document.getElementById("tagoTime");
+    if (c) c.innerHTML = buses.length ? `지금 <strong>${buses.length}대</strong>가 운행 중이에요.` : "지금 운행 중인 버스가 없어요.";
+    if (t) t.textContent = ` · ${new Date().toLocaleTimeString("ko-KR")} 기준 (광주 BIS)`;
+  } catch {}
+}
+function tagoRenderList() {
+  const box = document.getElementById("tagoStopList");
+  const stops = tagoMapState.stops, buses = tagoMapState.last || [];
+  if (!box || !stops.length) return;
+  const turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+  const busAt = new Map();
+  buses.forEach(b => {
+    let k = stops.findIndex(s => String(s.SEQ) === String(b.SEQ));
+    if (k < 0) k = stops.findIndex(s => String(s.BUSSTOP_ID) === String(b.CURR_STOP_ID));
+    if (k < 0) return;
+    if (!busAt.has(k)) busAt.set(k, []);
+    busAt.get(k).push(b);
+  });
+  const sel = tagoMapState.dir;
+  const groups = hasTurn ? [[0, 0, turn], [1, turn, stops.length - 1]] : [[0, 0, stops.length - 1]];
+  const row = (k, d, a, b) => {
+    const s = stops[k];
+    const tag = k === a ? (d === 0 ? "기점" : (sel === "all" ? "" : "출발")) : k === b ? (d === 0 && hasTurn ? (sel === "all" ? "회차" : "종점") : "종점") : "";
+    const bs = busAt.get(k) || [];
+    // 양방향을 함께 볼 때 회차 정류장 버스는 한 번만
+    const showBus = bs.filter(x => !(hasTurn && k === turn && sel === "all" && d === 1));
+    return `<div class="tg-stop" data-k="${k}" onclick="tagoStopArr(${k})">
+      <span class="tg-no" style="background:${TAGO_DIR_COLOR[d]};">${k + 1}</span>
+      <div style="flex:1; min-width:0;">
+        <div class="tg-name">${esc(s.BUSSTOP_NAME)}${tag ? `<span class="tg-tag">${tag}</span>` : ""}</div>
+        ${showBus.map(x => `<div class="tg-bus">🚌 지금 여기 · ${esc(x.CARNO || "운행 버스")}${String(x.LOW_BUS) === "1" ? " ♿" : ""}</div>`).join("")}
+        <div class="tg-arr" data-arr="${k}"></div>
+      </div>
+      <span class="tg-more">도착 정보 ▾</span>
+    </div>`;
+  };
+  box.innerHTML = groups.filter(([d]) => sel === "all" || sel === d || groups.length === 1).map(([d, a, b]) => {
+    const cnt = [...busAt.entries()].filter(([k]) => k >= a && k <= b && !(hasTurn && k === turn && d === 1)).reduce((n, [, v]) => n + v.length, 0);
+    const title = `${hasTurn ? (d ? "② " : "① ") : ""}${stops[a].BUSSTOP_NAME} → ${stops[b].BUSSTOP_NAME}`;
+    let html = `<div style="font-weight:800; margin:10px 0 2px; color:${TAGO_DIR_COLOR[d]};">${esc(title)} <span class="muted" style="font-weight:400; font-size:13px;">${b - a + 1}개 정류장 · 버스 ${cnt}대</span></div>`;
+    for (let k = a; k <= b; k++) html += row(k, d, a, b);
+    return html;
+  }).join("");
+  // 열어 둔 정류장 도착 정보는 새로고침해도 유지
+  [...tagoMapState.open].forEach(k => { if (box.querySelector(`[data-arr="${k}"]`)) tagoLoadArr(k); });
+}
+function tagoStopArr(k) {
+  if (!tagoMapState.open) tagoMapState.open = new Set();
+  const boxes = document.querySelectorAll(`#tagoStopList [data-arr="${k}"]`);
+  if (tagoMapState.open.has(k)) {
+    tagoMapState.open.delete(k);
+    boxes.forEach(b => { b.innerHTML = ""; b.closest(".tg-stop").querySelector(".tg-more").textContent = "도착 정보 ▾"; });
+    return;
+  }
+  tagoMapState.open.add(k);
+  tagoLoadArr(k);
+}
+async function tagoLoadArr(k) {
+  const s = tagoMapState.stops[k], line = tagoMapState.line;
+  const boxes = [...document.querySelectorAll(`#tagoStopList [data-arr="${k}"]`)];
+  if (!s || !boxes.length) return;
+  boxes.forEach(b => { b.closest(".tg-stop").querySelector(".tg-more").textContent = "닫기 ▴"; if (!b.innerHTML) b.innerHTML = `<span class="muted" style="font-size:13px;">도착 정보 확인 중...</span>`; });
+  let html;
+  try {
+    const list = (state.usingMock ? MOCK.arrivals : bisList(await callBis("arriveInfo", { BUSSTOP_ID: s.BUSSTOP_ID }), "ARRIVE_LIST"))
+      .sort((a, b) => Number(a.REMAIN_MIN) - Number(b.REMAIN_MIN));
+    const mine = a => String(a.LINE_ID) === String(line.LINE_ID) || String(a.LINE_NAME).replace(/\s/g, "") === String(line.LINE_NAME).replace(/\s/g, "");
+    const fmt = a => `<div style="margin:2px 0;"><span class="nv-badge" style="background:${NV_KIND_COLOR[String(a.LINE_KIND)] || "#1f6feb"};">${esc(a.LINE_NAME)}</span>
+      <b style="color:#e03131;">${String(a.ARRIVE_FLAG) === "1" || Number(a.REMAIN_MIN) <= 1 ? "곧 도착" : `${esc(a.REMAIN_MIN)}분 후`}</b>
+      <span class="muted" style="font-size:12px;">${esc(a.REMAIN_STOP)}정류장 전${a.DIR_END ? ` · ${esc(a.DIR_END)} 방면` : ""}${String(a.LOW_BUS) === "1" ? " · ♿" : ""}</span></div>`;
+    const my = list.filter(mine), other = list.filter(a => !mine(a));
+    html = `<div style="font-size:13.5px; background:rgba(31,111,235,.06); border-radius:8px; padding:8px 10px;" onclick="event.stopPropagation()">
+      <div style="font-weight:800; margin-bottom:2px;">${esc(line.LINE_NAME)}번</div>
+      ${my.length ? my.map(fmt).join("") : `<div class="muted">지금 이 정류장으로 오는 ${esc(line.LINE_NAME)}번 정보가 없어요.</div>`}
+      ${other.length ? `<div style="font-weight:800; margin:6px 0 2px;">이 정류장의 다른 버스</div>${other.slice(0, 8).map(fmt).join("")}` : ""}
+      <div style="margin-top:6px; display:flex; gap:6px; flex-wrap:wrap;">
+        <button type="button" class="btn small secondary" onclick="tagoFocusStop(${k})">🗺 지도에서 보기</button>
+      </div></div>`;
+  } catch (e) {
+    html = `<span class="error" style="font-size:13px;">도착 정보를 불러오지 못했어요. ${esc(e.message || "")}</span>`;
+  }
+  if (tagoMapState.open.has(k)) boxes.forEach(b => { if (b.isConnected) b.innerHTML = html; });
+}
+function tagoFocusStop(k) {
+  const ll = stopLatLng(tagoMapState.stops[k]);
+  tagoToggleMap(true);
+  const go = () => { if (!tagoMapState.map || !ll) return; tagoMapState.map.setView(ll, 17); L.popup().setLatLng(ll).setContent(`<strong>${k + 1}. ${esc(tagoMapState.stops[k].BUSSTOP_NAME)}</strong>`).openOn(tagoMapState.map); };
+  setTimeout(go, 120);
+  document.getElementById("tagoMapWrap").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function tagoFocusBus(i) {
+  tagoToggleMap(true);
+  setTimeout(() => { const mk = tagoMapState.buses[i]; if (mk && tagoMapState.map) { tagoMapState.map.setView(mk.getLatLng(), 16); mk.openPopup(); } }, 150);
+}
+
+
+// =====================================================================
+// 💊 주변 약국·병원 찾기 (국립중앙의료원 약국/병·의원 위치정보 API)
+// =====================================================================
+const MED_API = {
+  pharm: { lc: "/B552657/ErmctInsttInfoInqireService/getParmacyLcinfoInqire", bass: "/B552657/ErmctInsttInfoInqireService/getParmacyBassInfoInqire", ic: "💊", nm: "약국", color: "#2b9a3e" },
+  hosp: { lc: "/B552657/HsptlAsembySearchService/getHsptlMdcncLcinfoInqire", bass: "/B552657/HsptlAsembySearchService/getHsptlBassInfoInqire", ic: "🏥", nm: "병원·의원", color: "#e5484d" }
+};
+const medState = { kind: "pharm", center: null, list: [], map: null, lay: null, cat: "all", detail: {} };
+function medItems(text) {
+  const doc = new DOMParser().parseFromString(text, "text/xml");
+  const code = doc.querySelector("resultCode")?.textContent;
+  if (code && code !== "00") throw new Error(`${code}: ${doc.querySelector("resultMsg")?.textContent || "오류"}`);
+  return [...doc.querySelectorAll("item")].map(it => Object.fromEntries([...it.children].map(c => [c.tagName, c.textContent.trim()])));
+}
+const medHm = v => { v = String(v || "").padStart(4, "0"); return /^\d{4}$/.test(v) ? `${v.slice(0, 2)}:${v.slice(2)}` : ""; };
+function medOpenNow(s, e) {
+  if (!s || !e) return null;
+  const d = new Date(), now = d.getHours() * 100 + d.getMinutes();
+  s = Number(s); e = Number(e);
+  if (e <= s) e += 2400;
+  return (now >= s && now < e) || (now + 2400 >= s && now + 2400 < e);
+}
+function medTodayIdx() { const g = new Date().getDay(); return g === 0 ? 7 : g; } // 1=월 … 7=일
+function medSetKind(k) {
+  medState.kind = k; medState.cat = "all";
+  document.querySelectorAll("#medKind .nv-tab").forEach(b => b.classList.toggle("on", b.dataset.k === k));
+  if (medState.center) medSearch(medState.center);
+}
+function medUseMyLocation() {
+  const out = $("medResult");
+  if (!navigator.geolocation) { out.innerHTML = `<p class="error">이 브라우저는 위치 기능을 지원하지 않아요.</p>`; return; }
+  out.innerHTML = `<p class="muted">내 위치를 찾는 중이에요... 위치 권한을 물으면 「허용」을 눌러 주세요.</p>`;
+  navigator.geolocation.getCurrentPosition(
+    p => medSearch({ lat: p.coords.latitude, lng: p.coords.longitude, name: "내 위치" }),
+    e => { out.innerHTML = `<p class="error">${e.code === 1 ? "위치 권한이 꺼져 있어요. 주소창 왼쪽 자물쇠(🔒) → 위치 → 허용으로 바꿔 주세요." : "현재 위치를 가져오지 못했어요."} 위 칸에 장소나 주소를 입력해도 돼요.</p>`; },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+}
+async function medByPlace() {
+  const q = $("medPlace").value.trim(), out = $("medResult");
+  if (!q) { out.innerHTML = `<p class="error">장소나 주소를 입력해 주세요. (예: 광주시청, 충장로, 상무대로 201)</p>`; return; }
+  out.innerHTML = `<p class="muted">「${esc(q)}」 찾는 중...</p>`;
+  let hit = null;
+  try { if (typeof vwSearch === "function" && vworldKey()) hit = (await vwSearch(q, { lat: 35.1595, lng: 126.8526 }))[0]; } catch {}
+  const st = !hit && searchStations(q, 1)[0];
+  if (!hit && st && Number(st.LATITUDE)) hit = { lat: Number(st.LATITUDE), lng: Number(st.LONGITUDE), name: st.BUSSTOP_NAME };
+  if (!hit) { out.innerHTML = `<p class="error">「${esc(q)}」을(를) 찾지 못했어요. 다른 이름이나 주소로 해 보세요.</p>`; return; }
+  medSearch({ lat: hit.lat, lng: hit.lng, name: hit.name });
+}
+async function medSearch(c) {
+  medState.center = c;
+  const K = MED_API[medState.kind], out = $("medResult");
+  out.innerHTML = `<p class="muted">「${esc(c.name)}」 주변 ${K.nm}을(를) 찾는 중...</p>`;
+  try {
+    const text = await fetchApi(K.lc, { WGS84_LON: c.lng.toFixed(6), WGS84_LAT: c.lat.toFixed(6), pageNo: 1, numOfRows: 60 });
+    medState.list = medItems(text).filter(x => Number(x.latitude)).sort((a, b) => Number(a.distance) - Number(b.distance));
+  } catch (e) {
+    out.innerHTML = errorHtml(`${K.nm} 정보를 불러오지 못했어요`, e);
+    return;
+  }
+  medRender();
+  if (medMapOpen()) medDrawMap();
+}
+function medFiltered() {
+  const only = $("medOpenOnly") && $("medOpenOnly").checked;
+  return medState.list.map((x, i) => [x, i]).filter(([x]) =>
+    (medState.cat === "all" || x.dutyDivName === medState.cat) && (!only || medOpenNow(x.startTime, x.endTime) === true));
+}
+function medRender() {
+  const out = $("medResult"), K = MED_API[medState.kind], c = medState.center;
+  if (!c) return;
+  const cats = [...new Set(medState.list.map(x => x.dutyDivName).filter(Boolean))];
+  const rows = medFiltered();
+  const openCnt = medState.list.filter(x => medOpenNow(x.startTime, x.endTime) === true).length;
+  out.innerHTML = `
+    <div class="status-note ok" style="font-size:15px;">「${esc(c.name)}」 주변 ${K.nm} <strong>${medState.list.length}곳</strong> · 지금 영업 중 <strong>${openCnt}곳</strong>
+      <span class="muted" style="font-size:12px;"> · 가까운 순</span></div>
+    ${medState.kind === "hosp" && cats.length > 1 ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin:8px 0;">
+      ${["all", ...cats].map(k => `<button type="button" class="chip${medState.cat === k ? " on" : ""}" style="border-radius:16px; padding:5px 12px; border:1px solid var(--border); background:${medState.cat === k ? "#1e3a8a" : "transparent"}; color:${medState.cat === k ? "#fff" : "inherit"}; cursor:pointer; font-size:13px;" onclick="medState.cat=${JSON.stringify(k).replace(/"/g, "&quot;")}; medRender(); if (medMapOpen()) medDrawMap();">${k === "all" ? "전체" : esc(k)}</button>`).join("")}
+    </div>` : ""}
+    ${rows.length ? rows.map(([x, i]) => {
+      const op = medOpenNow(x.startTime, x.endTime);
+      const dist = Number(x.distance);
+      return `<div class="list-item" style="cursor:pointer; align-items:flex-start;" onclick="medDetail(${i})" data-med="${i}"><div style="flex:1; min-width:0;">
+        <strong style="font-size:15.5px;">${K.ic} ${esc(x.dutyName)}</strong>
+        ${x.dutyDivName && medState.kind === "hosp" ? `<span class="muted" style="font-size:12px;"> ${esc(x.dutyDivName)}</span>` : ""}
+        ${op === true ? `<span style="font-size:12px; font-weight:800; color:#2b9a3e;"> ● 영업 중</span>` : op === false ? `<span style="font-size:12px; font-weight:800; color:#868e96;"> ● 영업 종료</span>` : ""}
+        <div style="font-size:13.5px; margin-top:3px;">오늘 ${x.startTime ? `${medHm(x.startTime)} ~ ${medHm(x.endTime)}` : "시간 정보 없음"}
+          <span class="muted"> · ${dist < 1 ? `${Math.round(dist * 1000)}m` : `${dist.toFixed(1)}km`}</span></div>
+        <div class="muted" style="font-size:12.5px; margin-top:2px;">${esc(x.dutyAddr || "")}</div>
+        <div class="med-det" style="margin-top:6px;"></div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;" onclick="event.stopPropagation()">
+          ${x.dutyTel1 ? `<a class="btn small" style="text-decoration:none; display:inline-flex; align-items:center;" href="tel:${esc(x.dutyTel1.replace(/[^0-9-]/g, ""))}">📞 ${esc(x.dutyTel1)}</a>` : ""}
+          <button type="button" class="btn small secondary" onclick="medRoute(${i})">🧭 길찾기</button>
+          <button type="button" class="btn small secondary" onclick="medFocus(${i})">🗺 지도</button>
+        </div>
+      </div><span class="muted" style="font-size:12px; white-space:nowrap;">진료시간 ▾</span></div>`;
+    }).join("") : `<p class="muted">조건에 맞는 곳이 없어요.</p>`}
+    <p class="muted" style="font-size:12px; margin-top:8px;">※ 국립중앙의료원 정보예요. 공휴일·휴진 등으로 실제와 다를 수 있으니 방문 전 전화로 확인해 주세요.</p>`;
+}
+async function medDetail(i) {
+  const x = medState.list[i], el = document.querySelector(`[data-med="${i}"] .med-det`);
+  if (!x || !el) return;
+  if (el.innerHTML) { el.innerHTML = ""; return; }
+  el.innerHTML = `<span class="muted" style="font-size:13px;">요일별 진료시간 확인 중...</span>`;
+  try {
+    let d = medState.detail[x.hpid];
+    if (!d) { d = medItems(await fetchApi(MED_API[medState.kind].bass, { HPID: x.hpid, pageNo: 1, numOfRows: 1 }))[0] || {}; medState.detail[x.hpid] = d; }
+    const names = ["", "월", "화", "수", "목", "금", "토", "일", "공휴일"], today = medTodayIdx();
+    const rows = names.slice(1).map((n, j) => {
+      const k = j + 1, s = d[`dutyTime${k}s`], e = d[`dutyTime${k}c`];
+      return `<tr style="${k === today ? "font-weight:800; color:var(--primary);" : ""}"><td style="padding:1px 10px 1px 0;">${n}${k === today ? " (오늘)" : ""}</td><td>${s ? `${medHm(s)} ~ ${medHm(e)}` : `<span class="muted">휴무·정보 없음</span>`}</td></tr>`;
+    }).join("");
+    el.innerHTML = `<div style="font-size:13px; background:rgba(31,111,235,.06); border-radius:8px; padding:8px 10px;" onclick="event.stopPropagation()">
+      <table style="border-collapse:collapse;">${rows}</table>
+      ${d.dgidIdName ? `<div style="margin-top:6px;"><b>진료과목</b> ${esc(d.dgidIdName)}</div>` : ""}
+      ${d.dutyMapimg ? `<div style="margin-top:4px;"><b>찾아가는 길</b> ${esc(d.dutyMapimg)}</div>` : ""}
+      ${d.dutyInf ? `<div class="muted" style="margin-top:4px;">${esc(d.dutyInf)}</div>` : ""}</div>`;
+  } catch (e) {
+    el.innerHTML = `<span class="error" style="font-size:13px;">진료시간을 불러오지 못했어요. ${esc(e.message || "")}</span>`;
+  }
+}
+function medRoute(i) {
+  const x = medState.list[i];
+  if (!x) return;
+  showTab("tab-shortest");
+  planEnsureMap();
+  if (medState.center && medState.center.name === "내 위치") planSetPoint("start", { lat: medState.center.lat, lng: medState.center.lng }, "내 위치");
+  planSetPoint("end", { lat: Number(x.latitude), lng: Number(x.longitude) }, x.dutyName);
+  setTimeout(() => $("planMap").scrollIntoView({ behavior: "smooth", block: "center" }), 150);
+}
+function medMapOpen() { const w = document.getElementById("medMapWrap"); return !!(w && !w.classList.contains("hidden")); }
+function medToggleMap(force) {
+  const w = $("medMapWrap"), b = $("medMapBtn");
+  const open = force === undefined ? w.classList.contains("hidden") : force;
+  w.classList.toggle("hidden", !open);
+  b.textContent = open ? "🗺 지도 닫기" : "🗺 지도로 보기";
+  if (open) { medDrawMap(); if (force === undefined) w.scrollIntoView({ behavior: "smooth", block: "start" }); }
+}
+function medDrawMap() {
+  const el = document.getElementById("medMap");
+  if (!el || !window.L) return;
+  if (!medState.map) {
+    const m = L.map(el).setView([35.1595, 126.8526], 14);
+    addBaseLayers(m);
+    L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+    addLocateButton(m, "med");
+    medState.map = m; medState.lay = L.layerGroup().addTo(m);
+  }
+  setTimeout(() => medState.map.invalidateSize(), 60);
+  const lay = medState.lay; lay.clearLayers(); medState.marks = {};
+  const c = medState.center, K = MED_API[medState.kind];
+  if (!c) return;
+  const pts = [[c.lat, c.lng]];
+  L.marker([c.lat, c.lng], { zIndexOffset: 900, icon: L.divIcon({ className: "", iconSize: [22, 22], iconAnchor: [11, 11],
+    html: `<div style="width:22px;height:22px;border-radius:50%;background:#1f6feb;border:4px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);"></div>` }) }).addTo(lay).bindTooltip(esc(c.name), { direction: "top" });
+  medFiltered().forEach(([x, i]) => {
+    const ll = [Number(x.latitude), Number(x.longitude)], op = medOpenNow(x.startTime, x.endTime);
+    pts.push(ll);
+    const col = op === false ? "#868e96" : K.color;
+    medState.marks[i] = L.marker(ll, { icon: L.divIcon({ className: "", iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -14],
+      html: `<div style="width:30px;height:30px;border-radius:50%;background:${col};border:3px solid #fff;box-shadow:0 2px 5px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font-size:15px;">${K.ic}</div>` }) })
+      .addTo(lay).bindPopup(`<strong>${esc(x.dutyName)}</strong>${op === true ? ` <span style="color:#2b9a3e;font-weight:800;">영업 중</span>` : op === false ? ` <span style="color:#868e96;">영업 종료</span>` : ""}<br>
+        오늘 ${x.startTime ? `${medHm(x.startTime)} ~ ${medHm(x.endTime)}` : "시간 정보 없음"}<br>
+        <span class="muted">${esc(x.dutyAddr || "")}</span><br>${x.dutyTel1 ? `📞 <a href="tel:${esc(x.dutyTel1)}">${esc(x.dutyTel1)}</a><br>` : ""}
+        <button type="button" class="btn small" style="margin-top:4px;" onclick="medRoute(${i})">🧭 길찾기</button>`);
+  });
+  if (pts.length > 1) medState.map.fitBounds(pts.slice(0, 25), { padding: [24, 24], maxZoom: 17 });
+  else medState.map.setView(pts[0], 16);
+}
+function medFocus(i) {
+  medToggleMap(true);
+  setTimeout(() => { const mk = medState.marks && medState.marks[i]; if (mk) { medState.map.setView(mk.getLatLng(), 17); mk.openPopup(); } }, 150);
+  $("medMapWrap").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+(() => {
+  const before = document.getElementById("tab-expbus") || document.querySelector(".tab-panel:last-of-type");
+  if (!before || document.getElementById("tab-med")) return;
+  const sec = document.createElement("section");
+  sec.id = "tab-med"; sec.className = "tab-panel hidden";
+  sec.innerHTML = `<div class="card" id="medCard">
+    <h2 style="margin-top:0; font-size:18px;">💊 주변 약국·병원 찾기</h2>
+    <p class="muted" style="margin-top:0;">내 위치나 장소 주변의 약국·병의원을 가까운 순으로 보여 줘요. 오늘 영업시간과 지금 문을 열었는지도 함께 나와요.</p>
+    <div class="nv-tabs" id="medKind">
+      <button type="button" class="nv-tab on" data-k="pharm">💊 약국</button>
+      <button type="button" class="nv-tab" data-k="hosp">🏥 병원·의원</button>
+    </div>
+    <div class="row" style="margin-top:10px; gap:6px; flex-wrap:wrap;">
+      <button class="btn" type="button" onclick="medUseMyLocation()">📍 내 위치 주변</button>
+      <input id="medPlace" class="grow" placeholder="장소·주소 (예: 광주시청, 충장로, 상무대로 201)" style="min-width:180px;" />
+      <button class="btn secondary" type="button" onclick="medByPlace()">검색</button>
+    </div>
+    <label class="muted" style="font-size:13px; display:inline-block; margin-top:8px;"><input type="checkbox" id="medOpenOnly" /> 지금 영업 중인 곳만 보기</label>
+    <div id="medResult" style="margin-top:10px;"></div>
+    <div class="row" style="margin-top:10px;"><button class="btn secondary" type="button" id="medMapBtn" onclick="medToggleMap()">🗺 지도로 보기</button></div>
+    <div id="medMapWrap" class="hidden" style="margin-top:8px;">
+      <div id="medMap" style="height:420px; border-radius:10px; border:1px solid var(--border); z-index:0;"></div>
+      <div class="muted" style="font-size:12px; margin-top:4px;">초록 💊·빨강 🏥 = 영업 중, 회색 = 영업 종료 · 파란 점 = 검색 위치</div>
+    </div></div>`;
+  before.after(sec);
+  sec.querySelectorAll("#medKind .nv-tab").forEach(b => b.onclick = () => medSetKind(b.dataset.k));
+  sec.querySelector("#medPlace").addEventListener("keydown", e => { if (e.key === "Enter") medByPlace(); });
+  sec.querySelector("#medOpenOnly").addEventListener("change", () => { medRender(); if (medMapOpen()) medDrawMap(); });
+  const tabs = document.querySelector("header .tabs");
+  const b = document.createElement("button");
+  b.className = "tab-btn"; b.dataset.tab = "tab-med"; b.textContent = "💊 약국·병원";
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn[data-tab]").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+    b.classList.add("active");
+    sec.classList.remove("hidden");
+    if (medState.map) setTimeout(() => medState.map.invalidateSize(), 60);
+  });
+  if (tabs) tabs.appendChild(b);
+})();
+
+
+// =====================================================================
 // 🧭 메뉴 다시 구성: 광주 시내버스 · 지도·길찾기 · 열차 · 고속·시외버스
 // =====================================================================
 const MAIN_NAV = [
-  { k: "bus", ic: "🚌", t: "광주 시내버스", d: "도착·위치·정류장", subs: [["tab-easy", "🔍 버스·정류장 검색"], ["tab-tago", "📍 버스 위치·주변 정류장"], ["tab-station", "⏱ 정류장 도착 정보"], ["tab-route", "📋 노선 자세히"]] },
-  { k: "map", ic: "🗺", t: "지도·길찾기", d: "길찾기·내 위치·환승", subs: [["tab-shortest", "🧭 길찾기"], ["tab-map", "📍 지도·내 위치"], ["tab-xfer", "🔁 환승 검색"]] },
+  { k: "bus", ic: "🚌", t: "광주 시내버스", d: "도착·위치·정류장", subs: [["tab-easy", "🔍 버스·정류장 검색"], ["tab-tago", "📍 버스 위치·주변 정류장"], ["tab-station", "⏱ 정류장 도착 정보"], ["tab-route", "📋 노선 자세히"], ["tab-xfer", "🔁 환승 검색"]] },
+  { k: "map", ic: "🗺", t: "지도·길찾기", d: "길찾기·내 위치", subs: [["tab-shortest", "🧭 길찾기"], ["tab-map", "📍 지도·내 위치"]] },
   { k: "train", ic: "🚄", t: "열차", d: "KTX·SRT·무궁화", subs: [["tab-train", "🚄 열차 시간표"]] },
-  { k: "exp", ic: "🚍", t: "고속·시외버스", d: "시간표·실시간 도착", subs: [["tab-expbus", "🚍 고속·시외버스"]] }
+  { k: "exp", ic: "🚍", t: "고속·시외버스", d: "시간표·실시간 도착", subs: [["tab-expbus", "🚍 고속·시외버스"]] },
+  { k: "med", ic: "💊", t: "약국·병원", d: "주변 약국·병의원", subs: [["tab-med", "💊 주변 약국·병원"]] }
 ];
 (() => {
   const tabs = document.querySelector("header .tabs");
@@ -2321,7 +2750,7 @@ const MAIN_NAV = [
   const st = document.createElement("style");
   st.textContent = `
     header .tabs{display:none !important;}
-    #mainNav{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:16px;}
+    #mainNav{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:16px;}
     #mainNav .mn{border:none;border-radius:14px;padding:12px 6px 10px;background:rgba(255,255,255,.14);color:#fff;cursor:pointer;text-align:center;transition:background .15s,transform .1s;line-height:1.25;}
     #mainNav .mn:hover{background:rgba(255,255,255,.24);}
     #mainNav .mn:active{transform:scale(.97);}
@@ -2335,7 +2764,7 @@ const MAIN_NAV = [
     #subNav .sn.on{background:#fff;color:#1e3a8a;border-color:#fff;font-weight:800;}
     #subNav:empty{display:none;}
     body.locked #mainNav, body.locked #subNav{display:none !important;}
-    @media (max-width:560px){#mainNav{gap:6px;} #mainNav .mn{padding:10px 2px 8px;} #mainNav .mn .i{font-size:22px;} #mainNav .mn .t{font-size:12px;letter-spacing:-.5px;} #mainNav .mn .d{display:none;}}
+    @media (max-width:560px){#mainNav{gap:6px;} #mainNav .mn{padding:10px 2px 8px;} #mainNav .mn .i{font-size:22px;} #mainNav .mn .t{font-size:11px;letter-spacing:-.6px;white-space:normal;word-break:keep-all;} #mainNav .mn .d{display:none;}}
   `;
   document.head.appendChild(st);
   const nav = document.createElement("div");
