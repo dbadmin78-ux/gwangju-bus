@@ -1079,6 +1079,11 @@ function attachPoi(m, listId, centerFn) {
       b.style.background = on ? (POI_COLOR[g] || "#1e3a8a") : "#fff";
       b.style.color = on ? "#fff" : "#111827";
     });
+    // 펼치면 여러 줄로 아래로 내려서 보여요
+    bar.style.flexWrap = ctl.open ? "wrap" : "nowrap";
+    bar.style.overflowX = ctl.open ? "visible" : "auto";
+    bar.querySelectorAll("[data-barg]").forEach(b => { b.style.padding = ctl.open ? "5px 9px" : "6px 11px"; b.style.fontSize = ctl.open ? "12.5px" : "13px"; });
+    erNote.style.top = (bar.offsetHeight + 12) + "px";
     erNote.style.display = ctl.on && ctl.grp === "er" ? "block" : "none";
   };
   bar.addEventListener("click", e => {
