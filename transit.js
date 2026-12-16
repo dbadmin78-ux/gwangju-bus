@@ -3236,3 +3236,15 @@ function convIcon(p) {
   st.textContent = "#tab-map #poiList{display:none !important;}";
   document.head.appendChild(st);
 })();
+
+
+// =====================================================================
+// 🗺 지도·내 위치: 근처 버스정류장 표시 끄기 (가까운 정류소는 「광주 시내버스 > 가까운 정류소」에서)
+// =====================================================================
+function showNearbyStops() {
+  try { if (mapState.nearby) mapState.nearby.clearLayers(); } catch {}
+  setTimeout(() => {
+    const info = document.getElementById("mapInfo");
+    if (info) info.innerHTML = info.innerHTML.replace(/\s*주황색 점은 가까운 정류장이며, 누르면 실시간 도착 정보가 나와요\./, "");
+  }, 0);
+}
