@@ -3394,3 +3394,74 @@ function acAttach(box) {
   scan();
   new MutationObserver(scan).observe(document.querySelector("main") || document.body, { childList: true, subtree: true });
 })();
+
+
+// =====================================================================
+// 🔎 길찾기 출발지·도착지 입력 자동완성: 정류장 + 실제 장소·주소 후보
+// =====================================================================
+function acAttachPlan(id, which) {
+  const inp = document.getElementById(id);
+  if (!inp || inp.dataset.ac) return;
+  inp.dataset.ac = "1";
+  inp.removeAttribute("list");               // 기존 정류장 목록(datalist)과 겹치지 않게
+  inp.setAttribute("autocomplete", "off");
+  inp.removeAttribute("onchange");
+  inp.onchange = null;
+  inp.addEventListener("change", () => { if (inp.value !== inp.dataset.picked) planPickByName(which); });
+  const wrap = inp.parentElement;
+  if (getComputedStyle(wrap).position === "static") wrap.style.position = "relative";
+  const dd = document.createElement("div");
+  dd.className = "ac-dd";
+  dd.style.cssText = "position:absolute;left:0;right:0;z-index:2000;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.15);max-height:320px;overflow:auto;display:none;";
+  inp.after(dd);
+  const place = () => { dd.style.top = (inp.offsetTop + inp.offsetHeight + 4) + "px"; dd.style.left = inp.offsetLeft + "px"; dd.style.width = inp.offsetWidth + "px"; dd.style.right = "auto"; };
+  let seq = 0, tmr = null, list = [], idx = -1;
+  const hl = (s, q) => { const i = s.indexOf(q); return i < 0 ? esc(s) : esc(s.slice(0, i)) + `<b style="color:var(--primary);">${esc(q)}</b>` + esc(s.slice(i + q.length)); };
+  const close = () => { dd.style.display = "none"; idx = -1; };
+  const paint = q => {
+    place();
+    if (!list.length) { dd.innerHTML = `<div class="muted" style="padding:10px 12px;font-size:13px;">「${esc(q)}」에 맞는 정류장·장소·주소가 없어요.</div>`; dd.style.display = "block"; return; }
+    dd.innerHTML = list.map((x, k) => `<div data-ac="${k}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f1f5f9;font-size:14px;${k === idx ? "background:#eff6ff;" : ""}">
+      <div>${x.kind === "stop" ? "🚏" : x.kind === "addr" ? "🏠" : x.kind === "area" ? "🗺" : "📍"} ${hl(x.name, q)}</div>
+      <div class="muted" style="font-size:12px;">${esc(x.kind === "stop" ? "버스 정류장" : x.kind === "area" ? "동네" : (x.cat || "").split(" > ").slice(-1)[0] || "주소")}${x.addr && x.addr !== x.name ? ` · ${esc(x.addr)}` : ""}</div></div>`).join("");
+    dd.style.display = "block";
+  };
+  const pick = x => {
+    close();
+    const nm = x.kind === "stop" ? `${x.name} 정류장` : x.name;
+    inp.value = nm; inp.dataset.picked = nm;
+    planEnsureMap();
+    planSetPoint(which, { lat: x.lat, lng: x.lng }, nm);
+    inp.dataset.picked = inp.value;
+  };
+  inp.addEventListener("input", () => {
+    clearTimeout(tmr);
+    const q = inp.value.trim();
+    if (q.length < 1) { close(); return; }
+    // 정류장은 바로, 장소·주소는 조금 뒤에 이어서 보여 줘요
+    const stops = searchStations(q, 4).filter(s => Number(s.LATITUDE) && Number(s.LONGITUDE))
+      .map(s => ({ kind: "stop", name: s.BUSSTOP_NAME, addr: s.ARS_ID ? `정류장 번호 ${s.ARS_ID}` : "", lat: Number(s.LATITUDE), lng: Number(s.LONGITUDE) }));
+    list = stops; idx = -1;
+    if (stops.length) paint(q); else close();
+    if (q.length < 2 || !vworldKey()) return;
+    tmr = setTimeout(async () => {
+      const my = ++seq;
+      const c = planState.map ? planState.map.getCenter() : { lat: 35.1595, lng: 126.8526 };
+      const r = await acSearch(q, { lat: c.lat, lng: c.lng });
+      if (my !== seq || inp.value.trim() !== q) return;
+      list = stops.concat(r).slice(0, 12); idx = -1; paint(q);
+    }, 300);
+  });
+  inp.addEventListener("keydown", e => {
+    if (dd.style.display === "none" || !list.length) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); idx = Math.min(list.length - 1, idx + 1); paint(inp.value.trim()); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); idx = Math.max(0, idx - 1); paint(inp.value.trim()); }
+    else if (e.key === "Enter") { e.preventDefault(); pick(list[Math.max(0, idx)]); }
+    else if (e.key === "Escape") close();
+  });
+  dd.addEventListener("mousedown", e => e.preventDefault());
+  dd.addEventListener("click", e => { const el = e.target.closest("[data-ac]"); if (el) pick(list[+el.dataset.ac]); });
+  inp.addEventListener("blur", () => setTimeout(close, 150));
+}
+acAttachPlan("planStartText", "start");
+acAttachPlan("planEndText", "end");
