@@ -897,7 +897,7 @@ function xferUseAsStart(k) {
   const x = planState.xferList && planState.xferList[k];
   if (!x) return;
   const p = stopLatLng(x.sa);
-  planSetPoint("start", { lat: p[0], lng: p[1], name: `${x.sa.BUSSTOP_NAME} 정류장` });
+  planSetPoint("start", { lat: p[0], lng: p[1] }, `${x.sa.BUSSTOP_NAME} 정류장`);
   $("planMap").scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
@@ -991,7 +991,7 @@ function poiInfo(t) {
   }
   return null;
 }
-async function poiFetchCell(key) {
+async function osmPoiFetchCell(key) {
   if (poiCache.has(key)) return poiCache.get(key);
   const [y, x] = key.split(":").map(Number);
   const bb = `${(y * POI_CELL).toFixed(4)},${(x * POI_CELL).toFixed(4)},${((y + 1) * POI_CELL).toFixed(4)},${((x + 1) * POI_CELL).toFixed(4)}`;
@@ -1247,4 +1247,180 @@ function addMapTools(m) {
   st.textContent = `.map-full{position:fixed !important;inset:0 !important;width:100vw !important;height:100vh !important;height:100dvh !important;margin:0 !important;border-radius:0 !important;z-index:9998 !important;}
     body.map-full-body{overflow:hidden;}`;
   document.head.appendChild(st);
+})();
+
+
+// =====================================================================
+// 🔎 브이월드 검색 API: 장소·주소 검색, 주변 가게(더 많이), 길찾기 이름 검색
+// =====================================================================
+function vwJsonp(params, ms = 10000) {
+  const k = vworldKey();
+  if (!k) return Promise.resolve(null);
+  return new Promise(res => {
+    const cb = "__vw" + Math.random().toString(36).slice(2);
+    const s = document.createElement("script");
+    const done = v => { clearTimeout(tm); try { delete window[cb]; } catch {} s.remove(); res(v); };
+    const tm = setTimeout(() => done(null), ms);
+    window[cb] = d => done(d && d.response);
+    s.onerror = () => done(null);
+    const q = new URLSearchParams({ service: "search", request: "search", version: "2.0", crs: "EPSG:4326", format: "json", errorformat: "json", key: k, ...params, callback: cb });
+    s.src = "https://api.vworld.kr/req/search?" + q.toString();
+    document.head.appendChild(s);
+  });
+}
+const vwItems = r => (r && r.status === "OK" && r.result && r.result.items) || [];
+const vwNorm = (i, type) => ({
+  id: "vw" + (i.id || (i.point && i.point.x + i.point.y)),
+  name: i.title || (i.address && (i.address.road || i.address.parcel)) || "",
+  cat: i.category || (type === "address" ? "주소" : ""),
+  addr: (i.address && (i.address.road || i.address.parcel)) || "",
+  lat: Number(i.point && i.point.y), lng: Number(i.point && i.point.x)
+});
+const VW_NEAR_BOX = "126.55,34.95,127.15,35.40"; // 광주와 주변
+// 장소 + 주소를 함께 찾아 가까운 것부터
+async function vwSearch(query, center) {
+  const near = center ? `${(center.lng - 0.25).toFixed(4)},${(center.lat - 0.25).toFixed(4)},${(center.lng + 0.25).toFixed(4)},${(center.lat + 0.25).toFixed(4)}` : VW_NEAR_BOX;
+  const isAddr = /\d/.test(query) && /(로|길|동|리|가)\s*\d/.test(query);
+  const jobs = [vwJsonp({ query, type: "place", size: 20, bbox: near }).then(r => vwItems(r).map(i => vwNorm(i, "place")))];
+  if (isAddr) ["road", "parcel"].forEach(c => jobs.push(vwJsonp({ query, type: "address", category: c, size: 10 }).then(r => vwItems(r).map(i => vwNorm(i, "address")))));
+  let list = (await Promise.all(jobs)).flat();
+  if (!list.length) list = vwItems(await vwJsonp({ query, type: "place", size: 20 })).map(i => vwNorm(i, "place"));
+  if (!list.length && !isAddr) list = (await Promise.all(["road", "parcel"].map(c => vwJsonp({ query, type: "address", category: c, size: 10 })))).flatMap(r => vwItems(r).map(i => vwNorm(i, "address")));
+  const seen = new Set();
+  list = list.filter(x => x.lat && x.lng && !/진출입시설/.test(x.cat) && !seen.has(x.name + x.addr) && seen.add(x.name + x.addr));
+  if (center) list.sort((a, b) => ((a.lat - center.lat) ** 2 + (a.lng - center.lng) ** 2) - ((b.lat - center.lat) ** 2 + (b.lng - center.lng) ** 2));
+  return list;
+}
+
+// ---- 주변 가게: 브이월드 장소 자료 사용(없으면 OpenStreetMap) ----
+const VW_POI_QUERIES = ["식당", "한식", "음식점", "치킨", "카페", "빵", "편의점", "마트", "약국", "병원", "의원", "은행", "미용실", "주유소", "숙박", "모텔"];
+const VW_CLASS = [
+  [/비알코올음료|카페|커피/, "☕", "카페", "cafe"], [/빵|베이커리|제과|도넛/, "🥐", "빵집", "cafe"],
+  [/편의점/, "🏪", "편의점", "shop"], [/슈퍼|마트|채소|과일|정육/, "🛒", "마트", "shop"],
+  [/약국|의약품/, "💊", "약국", "med"], [/치과/, "🦷", "치과", "med"], [/병원|의원|한의원/, "🏥", "병원", "med"],
+  [/은행|저축|신협|새마을금고|우체국/, "🏦", "은행", "bank"], [/미용|헤어|네일/, "💇", "미용실", "shop"],
+  [/주유소|충전소/, "⛽", "주유소", "etc"], [/호텔|모텔|여관|숙박|펜션/, "🏨", "숙박", "etc"],
+  [/치킨/, "🍗", "치킨", "food"], [/주점|호프|술집|이자카야/, "🍺", "술집", "food"],
+  [/한식|중식|일식|양식|분식|음식|식당|고기|찌개|국수|피자|버거|패스트|레스토랑|구이|횟집|뷔페|국밥|면/, "🍽", "음식점", "food"]
+];
+const VW_SKIP = /진출입시설|근린생활시설|통신판매업|급식|대피장소|위험물|어린이집|교육부/;
+async function vwPoiCell(bb) {
+  const parts = await Promise.all(VW_POI_QUERIES.map(q => vwJsonp({ query: q, type: "place", size: 100, bbox: bb }, 12000)));
+  if (parts.every(p => p === null)) return null;
+  const seen = new Set(), out = [];
+  parts.forEach(r => vwItems(r).forEach(i => {
+    const x = vwNorm(i, "place");
+    if (!x.name || !x.lat || seen.has(x.id) || VW_SKIP.test(x.cat)) return;
+    const c = VW_CLASS.find(([re]) => re.test(x.cat));
+    if (!c) return;
+    seen.add(x.id);
+    const sub = x.cat.split(" > ").slice(-1)[0];
+    out.push({ id: x.id, lat: x.lat, lng: x.lng, name: x.name, ic: c[1], cat: sub && sub !== c[2] ? `${c[2]} · ${sub}` : c[2], grp: c[3], t: { "addr:full": x.addr } });
+  }));
+  return out;
+}
+async function poiFetchCell(key) {
+  if (poiCache.has(key)) return poiCache.get(key);
+  if (!vworldKey()) return osmPoiFetchCell(key);
+  const [y, x] = key.split(":").map(Number);
+  const bb = `${(x * POI_CELL).toFixed(4)},${(y * POI_CELL).toFixed(4)},${((x + 1) * POI_CELL).toFixed(4)},${((y + 1) * POI_CELL).toFixed(4)}`;
+  const p = (async () => {
+    const v = await vwPoiCell(bb);
+    if (v && v.length) return v;
+    poiCache.delete(key);
+    return osmPoiFetchCell(key);
+  })();
+  poiCache.set(key, p);
+  return p;
+}
+
+// ---- 🔎 지도 검색창 ----
+function attachMapSearch(mapId, getMap, isPlan) {
+  const mapEl = document.getElementById(mapId);
+  if (!mapEl || document.getElementById(mapId + "Search")) return;
+  const box = document.createElement("div");
+  box.id = mapId + "Search";
+  box.style.cssText = "margin-top:10px;";
+  box.innerHTML = `<form style="display:flex; gap:6px;" onsubmit="return false;">
+      <input type="search" class="full" placeholder="🔎 장소·가게·주소 검색 (예: 충장로 카페, 광주송정역, 상무대로 201)" style="flex:1;" />
+      <button class="btn" type="submit">검색</button></form>
+    <div class="vwres" style="margin-top:6px;"></div>`;
+  mapEl.before(box);
+  const inp = box.querySelector("input"), res = box.querySelector(".vwres");
+  let layer = null;
+  box.querySelector("form").addEventListener("submit", async () => {
+    const q = inp.value.trim();
+    if (!q) return;
+    if (!vworldKey()) { res.innerHTML = `<p class="error">검색하려면 브이월드 키가 필요해요.</p>`; return; }
+    const m = getMap();
+    res.innerHTML = `<p class="muted">「${esc(q)}」 찾는 중...</p>`;
+    const c = m ? m.getCenter() : null;
+    const list = (await vwSearch(q, c ? { lat: c.lat, lng: c.lng } : null)).slice(0, 12);
+    if (!list.length) { res.innerHTML = `<p class="error">「${esc(q)}」을(를) 찾지 못했어요. 다른 이름이나 주소로 해 보세요.</p>`; return; }
+    res.innerHTML = `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:6px;">${list.map((x, k) => `
+      <div data-k="${k}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
+        <strong>📍 ${esc(x.name)}</strong><br><span class="muted">${esc(x.cat.split(" > ").slice(-1)[0] || "")}${x.addr && x.addr !== x.name ? ` · ${esc(x.addr)}` : ""}</span>
+        ${isPlan ? `<div style="margin-top:4px;"><button type="button" class="btn secondary small" data-pt="start">🟢 출발지</button> <button type="button" class="btn secondary small" data-pt="end">🔴 도착지</button></div>` : ""}
+      </div>`).join("")}</div>`;
+    const show = x => {
+      const mm = getMap();
+      if (!mm) return;
+      if (layer) mm.removeLayer(layer);
+      layer = L.marker([x.lat, x.lng]).addTo(mm).bindPopup(`<strong>📍 ${esc(x.name)}</strong><br><span class="muted">${esc(x.cat)}</span>${x.addr ? `<br>${esc(x.addr)}` : ""}<br><a href="${roadviewUrl(x.lat, x.lng)}" target="_blank" rel="noopener">📷 거리 사진(로드뷰)</a>`).openPopup();
+      mm.setView([x.lat, x.lng], Math.max(mm.getZoom(), 17));
+      mm.getContainer().scrollIntoView({ behavior: "smooth", block: "center" });
+    };
+    res.querySelectorAll("[data-k]").forEach(el => el.addEventListener("click", ev => {
+      const x = list[+el.dataset.k];
+      const pt = ev.target.closest("[data-pt]");
+      if (pt && isPlan) { ev.stopPropagation(); planEnsureMap(); planSetPoint(pt.dataset.pt, { lat: x.lat, lng: x.lng }, x.name); return; }
+      show(x);
+    }));
+    if (list.length === 1) show(list[0]);
+  });
+}
+
+// ---- 길찾기: 정류장 이름이 아니면 브이월드로 장소·주소 찾기 ----
+async function planPickByName(which) {
+  const v = $(which === "start" ? "planStartText" : "planEndText").value.trim();
+  if (!v || v.startsWith("지도에서") || v.startsWith("내 위치") || /의 고른 곳$/.test(v)) return;
+  const key = s => String(s).replace(/\s|정류장$|정류소$/g, "");
+  const st = searchStations(v, 1)[0];
+  if (st && Number(st.LATITUDE) && (key(st.BUSSTOP_NAME) === key(v) || !vworldKey())) {
+    planEnsureMap();
+    planSetPoint(which, { lat: Number(st.LATITUDE), lng: Number(st.LONGITUDE) }, `${st.BUSSTOP_NAME} 정류장`);
+    if (planState.map && !(planState.start && planState.end)) planState.map.setView([Number(st.LATITUDE), Number(st.LONGITUDE)], 15);
+    return;
+  }
+  $("shortestResult").innerHTML = `<p class="muted">「${esc(v)}」 찾는 중...</p>`;
+  const list = (await vwSearch(v, { lat: 35.1595, lng: 126.8526 })).slice(0, 6);
+  if (!list.length) {
+    if (st && Number(st.LATITUDE)) {
+      planEnsureMap();
+      planSetPoint(which, { lat: Number(st.LATITUDE), lng: Number(st.LONGITUDE) }, `${st.BUSSTOP_NAME} 정류장`);
+      return;
+    }
+    $("shortestResult").innerHTML = `<p class="error">「${esc(v)}」을(를) 찾지 못했어요. 지도에서 직접 눌러 주세요.</p>`;
+    return;
+  }
+  const x = list[0];
+  planEnsureMap();
+  planSetPoint(which, { lat: x.lat, lng: x.lng }, x.name);
+  if (planState.map && !(planState.start && planState.end)) planState.map.setView([x.lat, x.lng], 16);
+  if (list.length > 1 && !(planState.start && planState.end)) {
+    planState.nameHits = { which, list };
+    $("shortestResult").innerHTML = `<p class="muted" style="font-size:13px;">「${esc(x.name)}」(${esc(x.addr)})으로 정했어요. 다른 곳이면 골라 주세요:
+      ${list.slice(1).map((y, k) => `<button type="button" class="chip" onclick="planPickHit(${k + 1})">${esc(y.name)} <span class="muted">${esc(y.addr.split(" ").slice(1, 3).join(" "))}</span></button>`).join(" ")}</p>`;
+  }
+}
+function planPickHit(k) {
+  const h = planState.nameHits, x = h && h.list[k];
+  if (!x) return;
+  planSetPoint(h.which, { lat: x.lat, lng: x.lng }, x.name);
+  if (planState.map) planState.map.setView([x.lat, x.lng], 16);
+}
+(() => {
+  attachMapSearch("map", () => (ensureMap() ? mapState.map : null), false);
+  attachMapSearch("planMap", () => (planEnsureMap() ? planState.map : null), true);
+  [["planStartText", "예: 광주송정역, 충장로 카페, 상무대로 201"], ["planEndText", "예: 광주시청, 국립아시아문화전당"]].forEach(([id, ph]) => { const el = document.getElementById(id); if (el) el.placeholder = `지도를 누르거나 정류장·장소·주소 입력 (${ph})`; });
 })();
