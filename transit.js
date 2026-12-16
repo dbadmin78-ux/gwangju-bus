@@ -906,7 +906,7 @@ function xferUseAsStart(k) {
 
 // ---------- 🗺 깔끔한 지도 + 위성 + 주변 가게 ----------
 // 브이월드(국토교통부) 정밀 지도: 키를 VWORLD_KEY 에 넣거나 지도 위 「🔑 정밀 지도」 버튼으로 입력
-const VWORLD_KEY = "BA38F7F1-5DFB-4FC8-B1A6-45368C75575A";
+const VWORLD_KEY = "5732D765-07C7-4CB0-A35B-905028E5D6DC";
 const vworldKey = () => { try { return VWORLD_KEY || localStorage.getItem("gjbis_vworld_key") || ""; } catch { return VWORLD_KEY; } };
 const BASE_TILES = () => {
   const k = vworldKey(), t = {};
