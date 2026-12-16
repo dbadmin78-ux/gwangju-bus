@@ -903,7 +903,7 @@ function xferUseAsStart(k) {
 
 // ---------- 🗺 깔끔한 지도 + 위성 + 주변 가게 ----------
 // 브이월드(국토교통부) 정밀 지도: 키를 VWORLD_KEY 에 넣거나 지도 위 「🔑 정밀 지도」 버튼으로 입력
-const VWORLD_KEY = "";
+const VWORLD_KEY = "BA38F7F1-5DFB-4FC8-B1A6-45368C75575A";
 const vworldKey = () => { try { return VWORLD_KEY || localStorage.getItem("gjbis_vworld_key") || ""; } catch { return VWORLD_KEY; } };
 const BASE_TILES = () => {
   const k = vworldKey(), t = {};
@@ -921,16 +921,16 @@ function vworldAskKey() {
   const cur = vworldKey();
   const v = prompt("브이월드에서 받은 인증키를 붙여 넣어 주세요.\n(지우고 확인을 누르면 기본 지도로 돌아가요)", cur);
   if (v === null) return;
-  try { if (v.trim()) localStorage.setItem("gjbis_vworld_key", v.trim()); else localStorage.removeItem("gjbis_vworld_key"); localStorage.removeItem("gjbis_basemap"); } catch {}
+  try { if (v.trim()) localStorage.setItem("gjbis_vworld_key", v.trim()); else localStorage.removeItem("gjbis_vworld_key"); localStorage.removeItem("gjbis_basemap2"); } catch {}
   location.reload();
 }
 function addBaseLayers(m) {
   const t = BASE_TILES(), names = Object.keys(t);
   let pick = names[0];
-  try { const s = localStorage.getItem("gjbis_basemap"); if (s && t[s]) pick = s; } catch {}
+  try { const s = localStorage.getItem("gjbis_basemap2"); if (s && t[s]) pick = s; } catch {}
   t[pick].addTo(m);
   L.control.layers(t, null, { position: "topright", collapsed: true }).addTo(m);
-  m.on("baselayerchange", e => { try { localStorage.setItem("gjbis_basemap", e.name); } catch {} });
+  m.on("baselayerchange", e => { try { localStorage.setItem("gjbis_basemap2", e.name); } catch {} });
   // 정밀 지도 키 버튼 / 키 오류 안내
   const kb = L.control({ position: "bottomleft" });
   kb.onAdd = () => {
