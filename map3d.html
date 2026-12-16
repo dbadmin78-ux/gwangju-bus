@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>3D 지도 · 브이월드</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: -apple-system, "Malgun Gothic", sans-serif; background: #000; }
+  #vmap { position: absolute; inset: 0; }
+  #bar { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 1000; display: flex; gap: 6px; flex-wrap: wrap; }
+  #bar button { padding: 8px 12px; border: none; border-radius: 16px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); font-size: 14px; font-weight: 700; cursor: pointer; }
+  #bar button.on { background: #2563eb; color: #fff; }
+  #msg { position: absolute; bottom: 44px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.65); color: #fff; padding: 6px 12px; border-radius: 12px; font-size: 13px; z-index: 1000; text-align: center; max-width: 90%; }
+</style>
+<script type="text/javascript" src="https://map.vworld.kr/js/webglMapInit.js.do?version=3.0&apiKey=BA38F7F1-5DFB-4FC8-B1A6-45368C75575A"></script>
+</head>
+<body>
+<div id="vmap"></div>
+<div id="bar">
+  <button id="back">← 돌아가기</button>
+  <button onclick="view(-35, 700, this)" class="on">🏙 비스듬히</button>
+  <button onclick="view(-12, 250, this)">👀 낮게 보기</button>
+  <button onclick="view(-89, 1500, this)">⬇ 위에서</button>
+  <button onclick="view(-45, 6000, this)">🗺 넓게</button>
+</div>
+<div id="msg">불러오는 중... 건물이 다 보이기까지 몇 초 걸려요.<br>한 손가락(왼쪽 마우스)으로 옮기고, 두 손가락(오른쪽 마우스·휠)으로 돌리고 기울여요.</div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const lat = Number(q.get("lat")) || 35.1478, lng = Number(q.get("lng")) || 126.9165;
+  let map = null;
+  // 바라볼 곳이 화면 가운데 오도록 카메라를 남쪽(뒤)으로 물려요
+  function cam(tilt, alt) {
+    const t = Math.abs(tilt);
+    const back = t > 80 ? 0 : alt / Math.tan(t * Math.PI / 180);
+    return new vw.CameraPosition(new vw.CoordZ(lng, lat - back / 111320, alt), new vw.Direction(0, tilt, 0));
+  }
+  function view(t, a, btn) {
+    if (!map) return;
+    try { map.moveTo(cam(t, a)); } catch (e) {}
+    document.querySelectorAll("#bar button").forEach(b => b.classList.toggle("on", b === btn));
+  }
+  window.addEventListener("load", () => {
+    try {
+      map = new vw.Map();
+      map.setOption({ mapId: "vmap", initPosition: cam(-35, 700), logo: true, navigation: true });
+      map.start();
+    } catch (e) {
+      document.getElementById("msg").textContent = "3D 지도를 열지 못했어요. 잠시 후 다시 해 보세요.";
+      return;
+    }
+    setTimeout(() => { const m = document.getElementById("msg"); if (m) m.remove(); }, 7000);
+  });
+  document.getElementById("back").onclick = () => {
+    if (window.parent !== window) window.parent.postMessage("close3d", "*");
+    else if (history.length > 1) history.back();
+    else window.close();
+  };
+</script>
+</body>
+</html>

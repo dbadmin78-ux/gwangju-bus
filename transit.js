@@ -912,6 +912,7 @@ const BASE_TILES = () => {
     t["🗺 정밀 지도"] = vw("Base", "png");
     t["🛰 위성 + 이름"] = L.layerGroup([vw("Satellite", "jpeg"), vw("Hybrid", "png")]);
     t["🌙 어두운 지도"] = vw("midnight", "png");
+    t["🌫 회색 지도"] = vw("white", "png");
   }
   t["🗺 기본 지도"] = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxNativeZoom: 19, maxZoom: 21, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' });
   if (!k) t["🛰 위성 사진"] = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxNativeZoom: 19, maxZoom: 21, attribution: "Tiles &copy; Esri" });
@@ -930,7 +931,7 @@ function addBaseLayers(m) {
   try { const s = localStorage.getItem("gjbis_basemap2"); if (s && t[s]) pick = s; } catch {}
   t[pick].addTo(m);
   m.setMaxZoom(21); m._baseTiles = t;
-  L.control.layers(t, null, { position: "topright", collapsed: true }).addTo(m);
+  L.control.layers(t, vwOverlays(), { position: "topright", collapsed: true }).addTo(m);
   addMapTools(m);
   m.on("baselayerchange", e => { try { localStorage.setItem("gjbis_basemap2", e.name); } catch {} });
   // 정밀 지도 키 버튼 / 키 오류 안내
@@ -1187,12 +1188,19 @@ function mapPhotoPopup(m, ll) {
   const html = `<div style="min-width:190px; line-height:1.9;"><strong>📷 이 위치 실제 모습</strong><br>
     <a href="${roadviewUrl(lat, lng)}" target="_blank" rel="noopener">📷 거리 사진 보기 (카카오 로드뷰)</a><br>
     <a href="${streetviewUrl(lat, lng)}" target="_blank" rel="noopener">📷 거리 사진 보기 (구글 스트리트뷰)</a><br>
-    <a href="#" data-sat="1">🛰 위성 사진으로 크게 보기</a>
+    <a href="#" data-sat="1">🛰 위성 사진으로 크게 보기</a><br>
+    <a href="#" data-3d="1">🏙 3D 지도로 보기</a>
+    <div class="vwaddr muted" style="font-size:12px; line-height:1.5;"></div>
     <div class="muted" style="font-size:11px; line-height:1.4;">거리 사진은 새 창(카카오맵/구글)에서 열려요. 큰길 위를 고르면 사진이 있을 확률이 높아요.</div></div>`;
   const pop = L.popup({ maxWidth: 260 }).setLatLng(ll).setContent(html).openOn(m);
   setTimeout(() => {
     const a = pop.getElement() && pop.getElement().querySelector("[data-sat]");
     if (a) a.onclick = ev => { ev.preventDefault(); if (!mapSwitchBase(m, "🛰 위성 + 이름")) mapSwitchBase(m, "🛰 위성 사진"); m.setView(ll, Math.max(m.getZoom(), 19)); };
+    const el = pop.getElement();
+    const b3 = el && el.querySelector("[data-3d]");
+    if (b3) b3.onclick = ev => { ev.preventDefault(); vwOpen3D(lat, lng); };
+    const ad = el && el.querySelector(".vwaddr");
+    if (ad && typeof vwAddress === "function" && vworldKey()) { ad.textContent = "주소 찾는 중..."; vwAddress(lat, lng).then(t => { ad.innerHTML = t || ""; }); }
   }, 0);
 }
 function addMapTools(m) {
@@ -1229,6 +1237,10 @@ function addMapTools(m) {
       if (m._photoMode) L.popup().setLatLng(m.getCenter()).setContent("📷 사진을 볼 위치를 지도에서 눌러 주세요").openOn(m);
       else m.closePopup();
     });
+    if (vworldKey()) {
+      mk("🏙", "3D 지도로 보기 (지도 가운데)", () => { const c0 = m.getCenter(); vwOpen3D(c0.lat, c0.lng); });
+      mk("🖼", "지금 보이는 지도를 그림으로 저장", () => vwStaticImage(m));
+    }
     return d;
   };
   box.addTo(m);
@@ -1288,7 +1300,9 @@ async function vwSearch(query, center) {
   if (!list.length && !isAddr) list = (await Promise.all(["road", "parcel"].map(c => vwJsonp({ query, type: "address", category: c, size: 10 })))).flatMap(r => vwItems(r).map(i => vwNorm(i, "address")));
   const seen = new Set();
   list = list.filter(x => x.lat && x.lng && !/진출입시설/.test(x.cat) && !seen.has(x.name + x.addr) && seen.add(x.name + x.addr));
-  if (center) list.sort((a, b) => ((a.lat - center.lat) ** 2 + (a.lng - center.lng) ** 2) - ((b.lat - center.lat) ** 2 + (b.lng - center.lng) ** 2));
+  const qk = query.replace(/\s/g, "");
+  const exact = x => (x.name.replace(/\s/g, "") === qk || x.addr.replace(/\s|\(.*\)/g, "").endsWith(qk)) ? 0 : 1;
+  if (center) list.sort((a, b) => exact(a) - exact(b) || ((a.lat - center.lat) ** 2 + (a.lng - center.lng) ** 2) - ((b.lat - center.lat) ** 2 + (b.lng - center.lng) ** 2));
   return list;
 }
 
@@ -1424,3 +1438,83 @@ function planPickHit(k) {
   attachMapSearch("planMap", () => (planEnsureMap() ? planState.map : null), true);
   [["planStartText", "예: 광주송정역, 충장로 카페, 상무대로 201"], ["planEndText", "예: 광주시청, 국립아시아문화전당"]].forEach(([id, ph]) => { const el = document.getElementById(id); if (el) el.placeholder = `지도를 누르거나 정류장·장소·주소 입력 (${ph})`; });
 })();
+
+
+// =====================================================================
+// 🗺 브이월드 추가 기능: 겹쳐 보기(지적도·경계·건물·용도지역), 3D 지도,
+//    지도 그림 저장(Static Map), 누른 곳 주소(주소 API)
+// =====================================================================
+function vwOverlays() {
+  const k = vworldKey();
+  if (!k) return null;
+  const wms = (layers, styles, minZoom) => L.tileLayer.wms("https://api.vworld.kr/req/wms", {
+    layers, styles, format: "image/png", transparent: true, version: "1.3.0", uppercase: true,
+    key: k, domain: location.hostname, minZoom: minZoom || 6, maxZoom: 21, opacity: 0.85,
+    attribution: '&copy; <a href="https://www.vworld.kr" target="_blank">브이월드</a>'
+  });
+  return {
+    "📐 지적도(땅 경계·지번)": wms("lp_pa_cbnd_bubun,lp_pa_cbnd_bonbun", "lp_pa_cbnd_bubun,lp_pa_cbnd_bonbun", 16),
+    "🏢 건물(도로명주소)": wms("lt_c_spbd", "lt_c_spbd", 15),
+    "🏘 동(읍면동) 경계": wms("lt_c_ademd", "lt_c_ademd", 11),
+    "🗾 구(시군구) 경계": wms("lt_c_adsigg", "lt_c_adsigg", 8),
+    "🟩 용도지역": wms("lt_c_uq111", "lt_c_uq111", 12)
+  };
+}
+function vwOpen3D(lat, lng) {
+  const url = `map3d.html?lat=${lat.toFixed(6)}&lng=${lng.toFixed(6)}`;
+  let box = document.getElementById("vw3dBox");
+  if (box) box.remove();
+  box = document.createElement("div");
+  box.id = "vw3dBox";
+  box.style.cssText = "position:fixed;inset:0;z-index:10000;background:#000;";
+  box.innerHTML = `<iframe src="${url}" style="width:100%;height:100%;border:0;" allow="fullscreen"></iframe>
+    <button type="button" style="position:absolute;top:8px;right:8px;z-index:2;width:40px;height:40px;border:none;border-radius:50%;background:#fff;font-size:18px;box-shadow:0 1px 4px rgba(0,0,0,.4);cursor:pointer;" title="닫기">✕</button>`;
+  box.querySelector("button").onclick = () => box.remove();
+  document.body.appendChild(box);
+}
+window.addEventListener("message", e => { if (e.data === "close3d") { const b = document.getElementById("vw3dBox"); if (b) b.remove(); } });
+function vwStaticUrl(lat, lng, zoom, w, h, base, marker) {
+  const p = new URLSearchParams({ service: "image", request: "getmap", key: vworldKey(), format: "png", basemap: base || "GRAPHIC",
+    center: `${lng.toFixed(6)},${lat.toFixed(6)}`, crs: "epsg:4326", zoom: String(Math.max(6, Math.min(18, Math.round(zoom)))), size: `${Math.round(w)},${Math.round(h)}` });
+  if (marker) p.set("marker", `point:${lng.toFixed(6)} ${lat.toFixed(6)}`);
+  return "https://api.vworld.kr/req/image?" + p.toString();
+}
+function vwStaticImage(m) {
+  const c = m.getCenter(), z = m.getZoom(), sz = m.getSize();
+  const w = Math.min(1024, sz.x), h = Math.min(1024, sz.y);
+  const sat = Object.entries(m._baseTiles || {}).some(([n, l]) => /위성/.test(n) && m.hasLayer(l));
+  const url = vwStaticUrl(c.lat, c.lng, z, w, h, sat ? "PHOTO_HYBRID" : "GRAPHIC", true);
+  let box = document.getElementById("vwImgBox");
+  if (box) box.remove();
+  box = document.createElement("div");
+  box.id = "vwImgBox";
+  box.style.cssText = "position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;padding:12px;";
+  box.innerHTML = `<div style="background:#fff;border-radius:12px;padding:10px;max-width:96vw;max-height:94vh;overflow:auto;text-align:center;">
+      <div style="font-weight:700;margin-bottom:6px;">🖼 지금 보이는 지도 그림</div>
+      <img src="${url}" alt="지도 그림" style="max-width:100%;border-radius:8px;border:1px solid #ddd;" />
+      <div class="muted" style="font-size:12px;margin:6px 0;">휴대폰은 그림을 길게 눌러 저장, PC는 오른쪽 클릭 → 이미지 저장하세요.</div>
+      <a class="btn secondary small" href="${url}" target="_blank" rel="noopener">새 창에서 열기</a>
+      <button type="button" class="btn small">닫기</button></div>`;
+  box.querySelector("button").onclick = () => box.remove();
+  box.addEventListener("click", e => { if (e.target === box) box.remove(); });
+  document.body.appendChild(box);
+}
+function vwAddress(lat, lng) {
+  const k = vworldKey();
+  if (!k) return Promise.resolve("");
+  return new Promise(res => {
+    const cb = "__vwa" + Math.random().toString(36).slice(2);
+    const s = document.createElement("script");
+    const done = v => { clearTimeout(tm); try { delete window[cb]; } catch {} s.remove(); res(v); };
+    const tm = setTimeout(() => done(""), 8000);
+    window[cb] = d => {
+      const r = d && d.response, list = (r && r.status === "OK" && r.result) || [];
+      const road = list.find(x => x.type === "road"), parcel = list.find(x => x.type === "parcel");
+      done([road && `🏠 ${esc(road.text)}`, parcel && `📌 지번 ${esc(parcel.text.split(" ").slice(-2).join(" "))}`, (road || parcel) && (road || parcel).zipcode && `✉ 우편번호 ${esc((road || parcel).zipcode)}`].filter(Boolean).join("<br>"));
+    };
+    s.onerror = () => done("");
+    const q = new URLSearchParams({ service: "address", request: "getAddress", version: "2.0", crs: "epsg:4326", point: `${lng},${lat}`, format: "json", type: "both", zipcode: "true", simple: "false", key: k, callback: cb });
+    s.src = "https://api.vworld.kr/req/address?" + q.toString();
+    document.head.appendChild(s);
+  });
+}
