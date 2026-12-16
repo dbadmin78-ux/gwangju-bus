@@ -1092,6 +1092,7 @@ function attachPoi(m, listId, centerFn) {
     const g = b.dataset.barg;
     if (g === "open" || g === "close") { ctl.open = g === "open"; paintBar(); return; }
     if (g === "off") { ctl.on = false; ctl.open = false; }
+    else if (ctl.on && ctl.grp === g) { ctl.on = false; } // 같은 분류를 한 번 더 누르면 지도에서 사라져요
     else { ctl.on = true; ctl.grp = g; ctl.fitNext = g !== "all"; }
     paintBar();
     if (!ctl.on || g === "er" || !(ctl.last && ctl.last.length)) refresh(); else draw(ctl.last);
