@@ -1121,8 +1121,8 @@ function attachPoi(m, listId, centerFn) {
     if (ctl.fitNext && sel.length) {
       ctl.fitNext = false;
       const pts = sel.slice(0, 10).map(p => [p.lat, p.lng]).concat([[cc.lat, cc.lng]]);
-      m.fitBounds(pts, { padding: [30, 30], maxZoom: 17 });
-      if (ctl.grp !== "er" && m.getZoom() < 16) m.setView([cc.lat, cc.lng], 16);
+      const fz = Math.min(17, m.getBoundsZoom(L.latLngBounds(pts), false, L.point(60, 60)));
+      if (ctl.grp !== "er" && fz < 16) m.setView([cc.lat, cc.lng], 16); else m.fitBounds(pts, { padding: [30, 30], maxZoom: 17 });
       m.getContainer().scrollIntoView({ behavior: "smooth", block: "center" });
     }
     renderList(pois);
@@ -1137,6 +1137,7 @@ function attachPoi(m, listId, centerFn) {
       if (my === ctl.seq) draw(er);
       return;
     }
+    if (m.getZoom() < 16 && ctl.grp !== "all" && ctl.last && ctl.last.length) { draw(ctl.last); return; }
     if (m.getZoom() < 16) { ctl.layer.clearLayers(); ctl.shown.clear(); renderList([], "지도를 조금 더 확대하면(동네 크기) 주변 가게·식당·카페·약국·병원이 나와요."); return; }
     const b = m.getBounds(), keys = new Set();
     for (let y = Math.floor(b.getSouth() / POI_CELL); y <= Math.floor(b.getNorth() / POI_CELL); y++)
