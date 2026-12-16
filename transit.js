@@ -3803,3 +3803,78 @@ async function medSearch(c) {
   medRender();
   if (medMapOpen()) medDrawMap();
 }
+
+
+// =====================================================================
+// 🗺 동·구 이름으로 검색하면 네이버 지도처럼 그 동네 경계(영역)를 지도에 그려 줘요 (브이월드 행정경계)
+// =====================================================================
+const AREA_RE = /(동|가|읍|면|리|구|군)$/;
+function areaJsonp(params) {
+  return new Promise(res => {
+    const cb = "__area" + Date.now() + Math.floor(Math.random() * 1e5);
+    const s = document.createElement("script");
+    const qs = Object.entries({ service: "data", request: "GetFeature", key: vworldKey(), domain: location.origin, geometry: "true", attribute: "true", format: "json", crs: "EPSG:4326", size: "10", ...params })
+      .map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+    const done = d => { try { delete window[cb]; s.remove(); } catch {} res(d); };
+    window[cb] = done;
+    s.src = `https://api.vworld.kr/req/data?${qs}&callback=${cb}`;
+    s.onerror = () => done(null);
+    document.head.appendChild(s);
+    setTimeout(() => done(null), 9000);
+  });
+}
+async function areaFind(q, c) {
+  const full = String(q || "").trim();
+  const last = full.split(/\s+/).pop().replace(/\(.*\)$/, "");
+  if (!last || !AREA_RE.test(last)) return null;
+  const isGu = /(구|군)$/.test(last);
+  const [data, col] = isGu ? ["LT_C_ADSIGG_INFO", "sig_kor_nm"] : ["LT_C_ADEMD_INFO", "emd_kor_nm"];
+  const d = await areaJsonp({ data, attrFilter: `${col}:=:${last}` });
+  const fs = d && d.response && d.response.result && d.response.result.featureCollection && d.response.result.featureCollection.features || [];
+  if (!fs.length) return null;
+  const score = f => {
+    const fn = f.properties.full_nm || "";
+    if (full.includes(" ") && fn.replace(/\s/g, "").endsWith(full.replace(/\s/g, ""))) return -2;
+    if (/광주/.test(fn)) return -1;
+    const b = L.geoJSON(f).getBounds().getCenter();
+    return c ? Math.hypot(b.lat - c.lat, b.lng - c.lng) : 0;
+  };
+  return fs.slice().sort((a, b) => score(a) - score(b))[0];
+}
+function areaShow(m, f) {
+  if (m._areaLayer) { try { m.removeLayer(m._areaLayer); } catch {} }
+  const lay = L.geoJSON(f, { interactive: false, style: { color: "#1d4ed8", weight: 3, opacity: 0.9, fillColor: "#3b82f6", fillOpacity: 0.08, dashArray: "8 5" } }).addTo(m);
+  const g = L.layerGroup([lay]).addTo(m);
+  const b = lay.getBounds();
+  const nm = (f.properties.full_nm || "").replace(/^(전남광주통합특별시|광주광역시)\s*/, "");
+  L.marker(b.getCenter(), { interactive: false, icon: L.divIcon({ className: "", iconSize: [0, 0],
+    html: `<div style="transform:translate(-50%,-50%);white-space:nowrap;background:#1d4ed8;color:#fff;font-weight:800;font-size:13px;padding:4px 10px;border-radius:999px;box-shadow:0 2px 6px rgba(0,0,0,.3);">📍 ${esc(nm)}</div>` }) }).addTo(g);
+  m._areaLayer = g;
+  m.fitBounds(b, { padding: [24, 24] });
+}
+async function areaSearchOn(m, q) {
+  if (!m || !vworldKey()) return false;
+  const f = await areaFind(q, m.getCenter());
+  if (!f) return false;
+  areaShow(m, f);
+  return true;
+}
+(() => {
+  const hook = box => {
+    const form = box.querySelector("form"), inp = box.querySelector('input[type="search"]');
+    if (!form || !inp || form.dataset.area) return;
+    form.dataset.area = "1";
+    const mapOf = () => { const el = box.nextElementSibling; const st = [mapState, planState].find(s => s && s.map && s.map.getContainer() === el); return st && st.map; };
+    // 검색 버튼(엔터)으로 동·구 이름을 찾으면 경계도 같이 그려요
+    form.addEventListener("submit", () => { const q = inp.value.trim(); if (AREA_RE.test(q.split(/\s+/).pop())) areaSearchOn(mapOf(), q); });
+    // 자동완성에서 동네(🗺)를 고르면 경계를 그려요
+    box.addEventListener("click", e => {
+      const el = e.target.closest(".ac-dd [data-ac]");
+      if (!el) return;
+      setTimeout(() => { const q = inp.value.trim(); if (AREA_RE.test(q.split(/\s+/).pop())) areaSearchOn(mapOf(), q); }, 50);
+    }, true);
+  };
+  const scan = () => document.querySelectorAll('[id$="Search"]').forEach(b => { if (b.querySelector("form")) hook(b); });
+  scan();
+  new MutationObserver(scan).observe(document.querySelector("main") || document.body, { childList: true, subtree: true });
+})();
