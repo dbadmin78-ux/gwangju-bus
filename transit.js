@@ -474,6 +474,7 @@ async function geocode(q) {
 const shortCity = a => String(a.city || a.county || a.town || a.province || a.state || "").replace(/(특별자치시|특별자치도|특별시|광역시|시|군|도)$/, "");
 
 async function planRenderIntercity(warn, startInGJ) {
+  if (typeof planHistorySave === "function") planHistorySave();
   const out = $("shortestResult");
   const other = startInGJ ? planState.end : planState.start;
   out.innerHTML = `<p class="muted">광주 밖 지역이에요. KTX·고속버스 경로를 찾는 중이에요... (10~20초)</p>`;
@@ -709,7 +710,7 @@ function planShowOnMap(i) {
     else if (l.type === "egress") walkLine(ll(l.stop), E);
     else if (l.type === "xfer") walkLine(ll(l.from), ll(l.to));
     else if (l.type === "bus") {
-      const sub = isSub(l.ln), c = sub ? "#16a34a" : colors[bi++ % colors.length], nm = lineName(l.ln);
+      const sub = isSub(l.ln), c = typeof planLineColor === "function" ? planLineColor(l.ln) : (sub ? "#16a34a" : colors[bi++ % colors.length]), nm = lineName(l.ln);
       const path = l.stops.map(ll).filter(Boolean);
       L.polyline(path, { color: c, weight: sub ? 8 : 6, opacity: 0.85 }).addTo(lay).bindTooltip(nm, { sticky: true });
       path.forEach((p, x) => { if (x > 0 && x < path.length - 1) L.circleMarker(p, { radius: 3, color: c, fillColor: "#fff", fillOpacity: 1, weight: 2 }).addTo(lay); });
@@ -720,7 +721,7 @@ function planShowOnMap(i) {
     }
   });
   if (pts.length) planState.map.fitBounds(pts, { padding: [30, 30] });
-  document.querySelectorAll("[data-plan-card]").forEach(c => c.style.boxShadow = c.dataset.planCard === String(i) ? "0 0 0 2px var(--primary)" : "");
+  document.querySelectorAll("[data-plan-card]").forEach(c => { const on = c.dataset.planCard === String(i); if (c.classList.contains("nv-card")) c.classList.toggle("sel", on); else c.style.boxShadow = on ? "0 0 0 2px var(--primary)" : ""; });
   if (planState.scrollOnShow) $("planMap").scrollIntoView({ behavior: "smooth", block: "center" });
   planState.scrollOnShow = true;
 }
@@ -1055,7 +1056,7 @@ function attachPoi(m, listId, centerFn) {
     const C = { LATITUDE: ctr.lat, LONGITUDE: ctr.lng };
     const arr = pois.filter(p => p.name && (ctl.grp === "all" || p.grp === ctl.grp)).map(p => ({ p, d: distM(C, { LATITUDE: p.lat, LONGITUDE: p.lng }) })).sort((a, b) => a.d - b.d).slice(0, 40);
     const cnt = g => pois.filter(p => p.name && (g === "all" || p.grp === g)).length;
-    listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">🏪 ${c ? "내 주변" : "지도 가운데 주변"} 가게·편의시설 <span class="muted" style="font-size:12px; font-weight:400;">(OpenStreetMap 자료)</span></h3>
+    listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">🏪 ${c ? "내 주변" : "지도 가운데 주변"} 가게·편의시설 <span class="muted" style="font-size:12px; font-weight:400;">(${typeof vworldKey === "function" && vworldKey() ? "브이월드 자료" : "OpenStreetMap 자료"})</span></h3>
       <div style="display:flex; gap:4px; flex-wrap:wrap; margin-bottom:6px;">${Object.entries(POI_GROUPS).map(([g, n]) => `<button type="button" class="chip" data-poig="${g}" style="${ctl.grp === g ? "background:var(--primary);color:#fff;" : ""}">${n} ${cnt(g)}</button>`).join("")}</div>
       ${arr.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px;">${arr.map(({ p, d }) => `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
         <strong>${p.ic} ${esc(p.name)}</strong><br><span class="muted">${esc(p.cat)} · ${fmtM(d)}${p.t.opening_hours ? ` · 🕘 ${esc(String(p.t.opening_hours).slice(0, 24))}` : ""}</span></div>`).join("")}</div>`
@@ -1518,3 +1519,274 @@ function vwAddress(lat, lng) {
     document.head.appendChild(s);
   });
 }
+
+
+// =====================================================================
+// 🧭 길찾기 결과 화면 (네이버 길찾기 스타일): 정렬 탭 · 구간 막대 · 타임라인
+// =====================================================================
+const NV_KIND_COLOR = { "1": "#e5484d", "2": "#1f6feb", "3": "#2b9a3e", "4": "#e8a400", "5": "#7c3aed" };
+const NV_SUBWAY = "#009088";
+function planLineColor(ln) { return isSub(ln) ? NV_SUBWAY : (NV_KIND_COLOR[String(ln.line.LINE_KIND)] || "#1f6feb"); }
+const nvBadge = (ln, big) => `<span class="nv-badge${big ? " big" : ""}" style="background:${planLineColor(ln)};">${isSub(ln) ? "🚇 1호선" : esc(ln.line.LINE_NAME)}</span>`;
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .nv-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0 8px;}
+  .nv-od{font-size:14px;font-weight:700;} .nv-od .muted{font-weight:400;}
+  .nv-tabs{display:flex;gap:0;border-bottom:1px solid var(--border);margin-bottom:4px;overflow-x:auto;}
+  .nv-tab{border:none;background:none;padding:9px 12px;font-size:14px;color:var(--muted);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap;font-weight:600;}
+  .nv-tab.on{color:var(--text,#111);border-bottom-color:#03c75a;font-weight:800;}
+  .nv-card{border:1px solid var(--border);border-radius:14px;padding:14px 14px 10px;margin-top:10px;background:var(--card,#fff);cursor:pointer;transition:box-shadow .15s,border-color .15s;}
+  .nv-card:hover{box-shadow:0 2px 10px rgba(0,0,0,.08);}
+  .nv-card.sel{border-color:#03c75a;box-shadow:0 0 0 2px rgba(3,199,90,.22);}
+  .nv-top{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;}
+  .nv-min{font-size:27px;font-weight:800;letter-spacing:-.5px;line-height:1.1;}
+  .nv-min small{font-size:16px;font-weight:700;margin-left:1px;}
+  .nv-arr{font-size:14px;color:var(--muted);}
+  .nv-tags{margin-left:auto;display:flex;gap:4px;flex-wrap:wrap;}
+  .nv-tags span{font-size:11px;padding:2px 8px;border-radius:10px;background:#e6f9ee;color:#08883f;font-weight:800;}
+  .nv-sub{color:var(--muted);font-size:13px;margin:3px 0 10px;}
+  .nv-sub b{color:var(--text,#111);font-weight:700;}
+  .nv-bar{display:flex;height:24px;border-radius:12px;overflow:hidden;gap:2px;background:#f1f3f5;}
+  .nv-seg{display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;color:#fff;min-width:24px;white-space:nowrap;overflow:hidden;padding:0 4px;}
+  .nv-seg.walk{background:#dde1e6;color:#59606a;} .nv-seg.wait{background:#fff3bf;color:#8a6d00;}
+  .nv-rides{margin-top:10px;display:flex;flex-direction:column;gap:7px;}
+  .nv-ride{display:flex;align-items:center;gap:8px;font-size:14px;flex-wrap:wrap;}
+  .nv-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;color:#fff;font-weight:800;font-size:13px;line-height:1.4;white-space:nowrap;}
+  .nv-badge.big{font-size:14px;padding:3px 10px;}
+  .nv-rt{font-size:12.5px;color:#e03131;font-weight:700;}
+  .nv-more{display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid var(--border);font-size:13px;}
+  .nv-more button{border:none;background:none;color:var(--primary);font-weight:700;cursor:pointer;font-size:13px;padding:4px 0;}
+  .nv-tl{margin-top:6px;}
+  .nv-row{display:flex;gap:10px;}
+  .nv-rail{width:20px;display:flex;flex-direction:column;align-items:center;flex-shrink:0;}
+  .nv-dot{width:14px;height:14px;border-radius:50%;border:3px solid;background:#fff;margin-top:3px;flex-shrink:0;}
+  .nv-dot.fill{background:currentColor;}
+  .nv-line{flex:1;width:5px;border-radius:3px;margin:2px 0;min-height:18px;}
+  .nv-line.walk{width:3px;background:repeating-linear-gradient(#b8bec6 0 4px,transparent 4px 8px) !important;}
+  .nv-body{flex:1;padding-bottom:12px;font-size:14px;}
+  .nv-body .t{font-weight:700;} .nv-body .s{color:var(--muted);font-size:12.5px;margin-top:2px;}
+  .nv-stops{font-size:12.5px;color:var(--muted);line-height:1.9;margin-top:4px;}
+  .nv-note{font-size:12px;color:var(--muted);margin-top:8px;}
+  `;
+  document.head.appendChild(st);
+})();
+
+function nvSorted(kind) {
+  const all = planState.allResults || planState.results || [];
+  const real = all.filter(j => !j.walkOnly && !j.taxiOnly), extra = all.filter(j => j.walkOnly || j.taxiOnly);
+  const by = {
+    best: [...real].sort((a, b) => (a.total + a.transfers * 4 + a.walk / 150) - (b.total + b.transfers * 4 + b.walk / 150)),
+    time: [...real].sort((a, b) => a.total - b.total),
+    xfer: [...real].sort((a, b) => a.transfers - b.transfers || a.total - b.total),
+    walk: [...real].sort((a, b) => a.walk - b.walk || a.total - b.total),
+    sub: real.filter(j => j.legs.some(l => l.type === "bus" && isSub(l.ln))).sort((a, b) => a.total - b.total)
+  }[kind] || real;
+  return [...by, ...(kind === "best" || kind === "time" ? extra : [])];
+}
+function nvRender(kind) {
+  planState.nvKind = kind;
+  const list = nvSorted(kind);
+  planState.results = list;
+  const all = planState.allResults.filter(j => !j.walkOnly && !j.taxiOnly);
+  const fastest = [...all].sort((a, b) => a.total - b.total)[0];
+  const leastWalk = [...all].sort((a, b) => a.walk - b.walk)[0];
+  const fewestX = [...all].sort((a, b) => a.transfers - b.transfers || a.total - b.total)[0];
+  const box = $("nvList");
+  if (!box) return;
+  box.innerHTML = list.length ? list.map((j, i) => {
+    const tags = [];
+    if (j === fastest) tags.push("최소시간");
+    if (j === fewestX && fewestX.transfers < (fastest ? fastest.transfers : 9)) tags.push("최소환승");
+    if (j === leastWalk && j !== fastest) tags.push("최소도보");
+    return planCardHtml(j, i, tags);
+  }).join("") : `<p class="muted" style="padding:16px 4px;">이 조건에 맞는 경로가 없어요.</p>`;
+  document.querySelectorAll(".nv-tab").forEach(b => b.classList.toggle("on", b.dataset.k === kind));
+  planState.scrollOnShow = false;
+  if (list.length) planShowOnMap(0);
+  list.forEach((j, i) => planLoadRealtime(j, i));
+}
+
+function planRenderLocal(warn, straight, pre) {
+  const out = $("shortestResult");
+  if (typeof planHistorySave === "function") planHistorySave();
+  const { list: all, accessM } = pre || localRoutes(planState.start, planState.end);
+  const walkOnly = { walkOnly: true, walk: walkM(straight), total: walkMin(straight), transfers: 0, buses: 0, ride: 0, wait: 0, legs: [] };
+  const taxi = taxiJourney(straight);
+  const extras = [];
+  if (!all.length || (straight < 1500)) extras.push(walkOnly);
+  if (!all.length || straight > 2500) extras.push(taxi);
+  // 비슷한 경로 정리 (같은 버스 조합은 하나만)
+  const seen = new Set();
+  const uniq = [...all].sort((a, b) => a.total - b.total).filter(j => {
+    const k = j.legs.filter(l => l.type === "bus").map(l => lineName(l.ln)).join(">");
+    if (seen.has(k)) return false; seen.add(k); return true;
+  }).slice(0, 8);
+  planState.allResults = [...uniq, ...extras];
+  const far = accessM > 1000 ? `<div class="status-note">가까운 정류장이 없어서 <strong>${accessM / 1000}km</strong> 안의 정류장·역까지 넓혀서 찾았어요.</div>` : "";
+  const none = !all.length ? `<div class="status-note err">이용할 수 있는 버스·지하철 경로를 찾지 못했어요. 걷거나 택시를 이용해 주세요.</div>` : "";
+  out.innerHTML = warn + far + none + `
+    <div class="nv-head"><div class="nv-od">🟢 ${esc(planState.start.name)} <span class="muted">→</span> 🔴 ${esc(planState.end.name)} <span class="muted" style="font-size:12px;">· 직선 ${fmtM(straight)}</span></div></div>
+    ${all.length ? `<div class="nv-tabs">
+      <button type="button" class="nv-tab" data-k="best">추천순</button><button type="button" class="nv-tab" data-k="time">최소시간</button>
+      <button type="button" class="nv-tab" data-k="xfer">최소환승</button><button type="button" class="nv-tab" data-k="walk">최소도보</button>
+      ${uniq.some(j => j.legs.some(l => l.type === "bus" && isSub(l.ln))) ? `<button type="button" class="nv-tab" data-k="sub">🚇 지하철 포함</button>` : ""}</div>` : ""}
+    <div id="nvList"></div>
+    <p class="nv-note">* 시간은 배차간격·거리로 계산한 예상값이고, 첫 번째로 탈 버스는 실시간 도착 정보를 함께 보여 줘요.</p>`;
+  out.querySelectorAll(".nv-tab").forEach(b => b.onclick = () => nvRender(b.dataset.k));
+  nvRender(all.length ? "best" : "time");
+}
+
+function planCardHtml(j, i, tags) {
+  const arrive = new Date(Date.now() + j.total * 60000);
+  const top = `<div class="nv-top"><div class="nv-min">${Math.floor(j.total / 60) ? `${Math.floor(j.total / 60)}<small>시간</small> ` : ""}${Math.round(j.total % 60)}<small>분</small></div>
+    <div class="nv-arr">${hhmm(arrive)} 도착</div>
+    <div class="nv-tags">${(tags || []).map(t => `<span>${esc(t)}</span>`).join("")}</div></div>`;
+  const sel = typeof i === "number" ? i : 0;
+  const wrap = (inner, extraAttr = "") => `<div class="nv-card" data-plan-card="${i}" ${extraAttr} onclick="if(!event.target.closest('button,a,summary,details')) planShowOnMap(${sel})">${inner}</div>`;
+  if (j.taxiOnly) return wrap(`${top}<div class="nv-sub">🚕 <b>택시</b> · 도로 약 ${(j.road / 1000).toFixed(1)}km · 교통 상황에 따라 달라져요</div>
+    <div class="nv-bar"><div class="nv-seg" style="flex:1;background:#f59f00;">🚕 택시 ${fmtMin(j.total)}</div></div>`);
+  if (j.walkOnly) return wrap(`${top}<div class="nv-sub">🚶 <b>도보</b> ${fmtM(j.walk)}</div>
+    <div class="nv-bar"><div class="nv-seg walk" style="flex:1;">🚶 걸어서 ${fmtMin(j.total)}</div></div>`);
+  const walkMinT = Math.round(j.walk / WALK_MPM);
+  const sub = `<div class="nv-sub">도보 <b>${walkMinT}분</b> · ${j.transfers ? `환승 <b>${j.transfers}회</b>` : "<b>환승 없음</b>"} · 기다림 약 ${Math.round(j.wait)}분</div>`;
+  // 구간 막대
+  const segs = [];
+  j.legs.forEach(l => {
+    if ((l.type === "access" || l.type === "egress" || l.type === "xfer") && l.d >= 30) segs.push({ m: walkMin(l.d), cls: "walk", t: "🚶", full: `🚶 ${Math.max(1, Math.round(walkMin(l.d)))}분` });
+    else if (l.type === "bus") {
+      const nm = isSub(l.ln) ? "🚇1호선" : esc(l.ln.line.LINE_NAME);
+      segs.push({ m: l.minutes + l.wait, c: planLineColor(l.ln), t: nm, full: `${nm} ${Math.round(l.minutes)}분` });
+    }
+  });
+  const sum = segs.reduce((a, s) => a + s.m, 0) || 1;
+  const bar = `<div class="nv-bar">${segs.map(s => `<div class="nv-seg ${s.cls || ""}" style="flex:${Math.max(s.m, sum * 0.07)};${s.c ? `background:${s.c};` : ""}" title="${s.full}">${s.m >= sum * 0.28 ? s.full : s.t}</div>`).join("")}</div>`;
+  // 타는 곳 요약
+  const buses = j.legs.filter(l => l.type === "bus");
+  const firstBus = buses.find(l => !isSub(l.ln));
+  const rides = `<div class="nv-rides">${buses.map((l, k) => `<div class="nv-ride">${nvBadge(l.ln)}<span><b>${esc(l.stops[0].BUSSTOP_NAME)}</b> ${isSub(l.ln) ? "역" : ""} 승차</span>
+      <span class="muted" style="font-size:12px;">${l.stops.length - 1}${isSub(l.ln) ? "개 역" : "정류장"}</span>
+      ${l === firstBus ? `<span class="nv-rt" data-plan-rt="${i}"></span>` : ""}</div>`).join("")}</div>`;
+  // 상세 타임라인
+  const rows = [];
+  const row = (dotColor, title, body, lineColor, walkLine, fill) => rows.push({ dotColor, title, body, lineColor, walkLine, fill });
+  const pname = s => s.isSubway ? `${esc(s.BUSSTOP_NAME)}역` : esc(s.BUSSTOP_NAME);
+  const acc = j.legs.find(l => l.type === "access");
+  row("#03c75a", `출발 · ${esc(planState.start.name)}`, acc && acc.d >= 30 ? `도보 ${fmtMin(walkMin(acc.d))} · ${fmtM(walkM(acc.d))}` : "", null, true, true);
+  j.legs.forEach((l, k) => {
+    if (l.type === "bus") {
+      const c = planLineColor(l.ln), s0 = l.stops[0], s1 = l.stops[l.stops.length - 1];
+      const info = state.stationById.get(String(s0.BUSSTOP_ID)) || s0;
+      const dir = isSub(l.ln) ? `${esc(l.ln.line.dirName || "")}` : (info.NEXT_BUSSTOP ? `${esc(info.NEXT_BUSSTOP)} 방면` : (l.stops[1] ? `${esc(l.stops[1].BUSSTOP_NAME)} 방면` : ""));
+      const prevBus = k > 0 && j.legs[k - 1].type === "bus";
+      row(c, `${prevBus ? `<span style="color:#b45309;">환승</span> · ` : ""}${pname(s0)} ${nvBadge(l.ln, true)} 승차`,
+        `${dir}${info.ARS_ID && !isSub(l.ln) ? ` · 정류장 ${esc(info.ARS_ID)}` : ""} · 배차 ${esc(l.ln.line.RUN_INTERVAL || "?")}분${l === firstBus ? `<div class="nv-rt" data-plan-rt="${i}" style="margin-top:2px;"></div>` : ""}
+         <details style="margin-top:4px;"><summary class="muted" style="cursor:pointer;font-size:12.5px;">${l.stops.length - 1}${isSub(l.ln) ? "개 역" : "개 정류장"} 이동 · ${fmtMin(l.minutes)}</summary>
+         <div class="nv-stops">${l.stops.map((s, x) => x === 0 || x === l.stops.length - 1 ? `<b style="color:var(--text,#111);">${esc(s.BUSSTOP_NAME)}</b>` : esc(s.BUSSTOP_NAME)).join(" · ")}</div></details>`, c, false);
+      const nx = j.legs[k + 1];
+      const walkAfter = nx && (nx.type === "xfer" || nx.type === "egress") && nx.d >= 30;
+      row(c, `${pname(s1)} 하차`, walkAfter ? `${nx.type === "xfer" ? "환승 " : ""}도보 ${fmtMin(walkMin(nx.d))} · ${fmtM(walkM(nx.d))}${nx.type === "xfer" && nx.from.BUSSTOP_NAME === nx.to.BUSSTOP_NAME ? " (길 건너편)" : ""}` : (nx && nx.type === "bus" ? "같은 곳에서 갈아타요" : ""), walkAfter ? null : (nx && nx.type === "bus" ? "#b45309" : null), true);
+    }
+  });
+  row("#e03131", `도착 · ${esc(planState.end.name)}`, "", null, false, true);
+  const tl = `<div class="nv-tl">${rows.map((r, x) => `<div class="nv-row"><div class="nv-rail"><div class="nv-dot${r.fill ? " fill" : ""}" style="border-color:${r.dotColor};color:${r.dotColor};"></div>
+      ${x < rows.length - 1 ? `<div class="nv-line${r.walkLine && !r.lineColor ? " walk" : ""}" style="background:${r.lineColor || "transparent"};"></div>` : ""}</div>
+      <div class="nv-body"><div class="t">${r.title}</div>${r.body ? `<div class="s">${r.body}</div>` : ""}</div></div>`).join("")}</div>`;
+  const open = i === 0;
+  return wrap(`${top}${sub}${bar}${rides}
+    <div class="nv-more"><span class="muted">${buses.map(l => isSub(l.ln) ? "지하철" : `${esc(l.ln.line.LINE_NAME)}번`).join(" → ")}</span>
+      <button type="button" onclick="const c=this.closest('.nv-card');const t=c.querySelector('.nv-tl-wrap');t.hidden=!t.hidden;this.textContent=t.hidden?'상세 경로 ▾':'접기 ▴';">${open ? "접기 ▴" : "상세 경로 ▾"}</button></div>
+    <div class="nv-tl-wrap" ${open ? "" : "hidden"}>${tl}</div>`);
+}
+
+async function planLoadRealtime(j, i) {
+  const bus = j.legs && j.legs.find(l => l.type === "bus" && !isSub(l.ln));
+  const boxes = document.querySelectorAll(`[data-plan-rt="${i}"]`);
+  if (!bus || !boxes.length || state.usingMock) return;
+  const put = h => boxes.forEach(b => b.innerHTML = h);
+  if (j._rt && Date.now() - j._rtAt < 30000) { put(j._rt); return; }
+  put(`<span class="muted" style="font-weight:400;">실시간 확인 중...</span>`);
+  try {
+    const list = bisList(await callBis("arriveInfo", { BUSSTOP_ID: bus.stops[0].BUSSTOP_ID }), "ARRIVE_LIST")
+      .filter(a => String(a.LINE_ID) === String(bus.ln.line.LINE_ID) || String(a.LINE_NAME) === String(bus.ln.line.LINE_NAME))
+      .sort((a, b) => Number(a.REMAIN_MIN) - Number(b.REMAIN_MIN));
+    j._rt = list.length
+      ? `${list.slice(0, 2).map(a => (String(a.ARRIVE_FLAG) === "1" || Number(a.REMAIN_MIN) <= 1) ? "곧 도착" : `${esc(a.REMAIN_MIN)}분`).join(" · ")} <span style="font-weight:400;color:var(--muted);">(${esc(list[0].REMAIN_STOP)}정류장 전)</span>`
+      : `<span style="font-weight:400;color:var(--muted);">실시간 정보 없음</span>`;
+    j._rtAt = Date.now();
+    put(j._rt);
+  } catch { put(""); }
+}
+
+
+// =====================================================================
+// 🕘 길찾기 검색 내역: 자동 저장 · 다시 찾기 · 하나씩/전체 삭제 (이 기기에만 저장)
+// =====================================================================
+const PLAN_HIST_KEY = "gjbis_plan_history";
+function planHistLoad() { try { return JSON.parse(localStorage.getItem(PLAN_HIST_KEY) || "[]"); } catch { return []; } }
+function planHistStore(list) { try { localStorage.setItem(PLAN_HIST_KEY, JSON.stringify(list.slice(0, 30))); } catch {} }
+function planHistorySave() {
+  const s = planState.start, e = planState.end;
+  if (!s || !e) return;
+  const pt = p => ({ lat: +(+p.lat).toFixed(6), lng: +(+p.lng).toFixed(6), name: String(p.name || "").slice(0, 60) });
+  const item = { s: pt(s), e: pt(e), at: Date.now() };
+  const same = x => x.s.name === item.s.name && x.e.name === item.e.name && Math.abs(x.s.lat - item.s.lat) < 1e-4 && Math.abs(x.e.lat - item.e.lat) < 1e-4;
+  const list = planHistLoad().filter(x => !same(x));
+  list.unshift(item);
+  planHistStore(list);
+  planHistoryRender();
+}
+function planHistoryDelete(k) {
+  const list = planHistLoad();
+  list.splice(k, 1);
+  planHistStore(list);
+  planHistoryRender();
+}
+function planHistoryClear() {
+  if (!confirm("길찾기 검색 내역을 모두 지울까요? 지운 내역은 되돌릴 수 없어요.")) return;
+  planHistStore([]);
+  planHistoryRender();
+}
+function planHistoryUse(k) {
+  const x = planHistLoad()[k];
+  if (!x) return;
+  planEnsureMap();
+  planState.start = planState.end = null;
+  planSetPoint("start", { lat: x.s.lat, lng: x.s.lng }, x.s.name);
+  planSetPoint("end", { lat: x.e.lat, lng: x.e.lng }, x.e.name);
+  findShortestRoute();
+  $("shortestResult").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function planHistoryRender() {
+  const box = document.getElementById("planHistory");
+  if (!box) return;
+  const list = planHistLoad();
+  const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "방금" : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${new Date(t).getMonth() + 1}/${new Date(t).getDate()}`; };
+  const open = box.dataset.open === "1";
+  box.innerHTML = !list.length ? "" : `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin:10px 0 4px;">
+      <strong style="font-size:15px;">🕘 최근 길찾기 <span class="muted" style="font-weight:400; font-size:12px;">${list.length}개</span></strong>
+      <span><button type="button" class="btn secondary small" onclick="planHistoryClear()">🗑 전체 삭제</button></span>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:4px;">
+      ${list.slice(0, open ? 30 : 5).map((x, k) => `
+        <div style="display:flex; align-items:center; gap:6px; border:1px solid var(--border); border-radius:10px; padding:7px 10px;">
+          <button type="button" onclick="planHistoryUse(${k})" title="이 경로 다시 찾기" style="flex:1; text-align:left; border:none; background:none; cursor:pointer; font-size:14px; padding:0; color:inherit; min-width:0;">
+            <span style="color:#03c75a;">●</span> ${esc(x.s.name)} <span class="muted">→</span> <span style="color:#e03131;">●</span> ${esc(x.e.name)}
+            <span class="muted" style="font-size:12px; margin-left:4px;">${ago(x.at)}</span>
+          </button>
+          <button type="button" onclick="planHistoryDelete(${k})" title="이 내역 삭제" style="border:none; background:none; cursor:pointer; font-size:16px; color:var(--muted); padding:2px 6px;">✕</button>
+        </div>`).join("")}
+    </div>
+    ${list.length > 5 ? `<button type="button" class="btn secondary small" style="margin-top:6px;" onclick="const b=document.getElementById('planHistory'); b.dataset.open=b.dataset.open==='1'?'0':'1'; planHistoryRender();">${open ? "접기" : `더 보기 (${list.length - 5}개)`}</button>` : ""}
+    <div class="muted" style="font-size:11px; margin-top:4px;">검색 내역은 이 기기(브라우저)에만 저장돼요.</div>`;
+}
+(() => {
+  const res = document.getElementById("shortestResult");
+  if (res && !document.getElementById("planHistory")) {
+    const d = document.createElement("div");
+    d.id = "planHistory";
+    res.before(d);
+    planHistoryRender();
+  }
+})();
