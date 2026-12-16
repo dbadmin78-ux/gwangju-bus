@@ -1831,7 +1831,8 @@ function addStopMarker(layer, s, style) {
 // =====================================================================
 // 🗺 버스 위치(TAGO) 탭: 노선 진행 경로(방향 화살표) + 실시간 버스 위치 지도
 // =====================================================================
-const tagoMapState = { map: null, line: null, stops: [], timer: null, busLayer: null, buses: [] };
+const tagoMapState = { map: null, line: null, stops: [], timer: null, busLayer: null, buses: [], dir: 0, last: [] };
+const tagoDirOf = (stops, b) => { const k = stops.findIndex(s => String(s.SEQ) === String(b.SEQ)); return k >= 0 && k >= tagoSplit(stops) && tagoSplit(stops) < stops.length - 1 ? 1 : 0; };
 function tagoBearing(a, b) {
   const y = (b[1] - a[1]) * Math.cos(a[0] * Math.PI / 180), x = b[0] - a[0];
   return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360; // 북쪽 0도, 시계 방향
@@ -1858,7 +1859,9 @@ function tagoDrawRoute(line, stops) {
   const turn = tagoSplit(stops);
   const parts = [[0, turn], [turn, stops.length - 1]];
   const all = [];
+  const sel = tagoMapState.dir;
   parts.forEach(([a, b], d) => {
+    if (sel !== "all" && sel !== d) return;
     const path = pts.slice(a, b + 1).filter(Boolean);
     if (path.length < 2) return;
     all.push(...path);
@@ -1878,10 +1881,11 @@ function tagoDrawRoute(line, stops) {
   stops.forEach((s, k) => {
     const p = pts[k];
     if (!p) return;
+    if (sel !== "all" && turn < stops.length - 1 && (sel === 0 ? k > turn : k < turn)) return;
     const key = k === 0 || k === turn || k === stops.length - 1;
     const c = k <= turn ? TAGO_DIR_COLOR[0] : TAGO_DIR_COLOR[1];
     const mk = L.marker(p, { icon: busSignIcon(key ? "#111827" : c, key), zIndexOffset: key ? 300 : 0 }).addTo(lay);
-    mk.bindTooltip(`${k + 1}. ${esc(s.BUSSTOP_NAME)}${k === 0 ? " (출발)" : k === turn ? " (회차)" : k === stops.length - 1 ? " (종점)" : ""}`, { direction: "top", offset: [0, -8], className: "poi-tip", permanent: key });
+    mk.bindTooltip(`${k + 1}. ${esc(s.BUSSTOP_NAME)}${k === 0 ? " (기점)" : k === turn && turn < stops.length - 1 ? (sel === "all" ? " (회차)" : sel === 0 ? " (종점)" : " (기점)") : k === stops.length - 1 ? " (종점)" : ""}`, { direction: "top", offset: [0, -8], className: "poi-tip", permanent: key });
     mk.bindPopup(() => stopPopupHtml(state.stationById.get(String(s.BUSSTOP_ID)) || s));
     mk.on("popupopen", () => fillPopupArrivals(s.BUSSTOP_ID));
   });
@@ -1905,7 +1909,8 @@ function tagoDrawBuses(buses) {
     // 다음 정류장 쪽으로 살짝 옮겨서 '가는 중'으로 보이게
     const nx = k >= 0 ? stopLatLng(stops[k + 1]) : null;
     if (nx) ll = [ll[0] + (nx[0] - ll[0]) * 0.3, ll[1] + (nx[1] - ll[1]) * 0.3];
-    const d = k >= 0 && k >= turn ? 1 : 0;
+    const d = k >= 0 && k >= turn && turn < stops.length - 1 ? 1 : 0;
+    if (tagoMapState.dir !== "all" && tagoMapState.dir !== d) return;
     const next = k >= 0 && stops[k + 1] ? stops[k + 1].BUSSTOP_NAME : "";
     const end = d ? stops[stops.length - 1].BUSSTOP_NAME : stops[turn].BUSSTOP_NAME;
     const mk = L.marker(ll, { icon: tagoBusIcon(TAGO_DIR_COLOR[d]), zIndexOffset: 1000 }).addTo(tagoMapState.busLayer)
@@ -1930,7 +1935,9 @@ async function tagoRefreshBuses() {
   try {
     const buses = bisList(await callBis("busLocationInfo", { LINE_ID: line.LINE_ID }), "BUSLOCATION_LIST").sort((a, b) => Number(a.SEQ) - Number(b.SEQ));
     if (tagoMapState.line !== line) return;
+    tagoMapState.last = buses;
     tagoDrawBuses(buses);
+    tagoRenderList();
     const t = document.getElementById("tagoMapTime");
     if (t) t.textContent = `운행 ${buses.length}대 · ${new Date().toLocaleTimeString("ko-KR")} 기준`;
   } catch {}
@@ -1972,6 +1979,12 @@ async function tagoBisFallback(routeNo) {
       ${buses.length ? `지금 <strong>${buses.length}대</strong>가 운행 중이에요.` : "지금 운행 중인 버스가 없어요. (운행 시간이 아니거나 정보가 없음)"}
       <span class="muted" style="font-size:12px;"> · ${new Date().toLocaleTimeString("ko-KR")} 기준 (광주 BIS)</span>
     </div>
+    ${stops.length > 1 && turn < stops.length - 1 ? `
+    <div class="nv-tabs" id="tagoDirTabs" style="margin-top:10px;">
+      <button type="button" class="nv-tab" data-d="0">① ${esc(first.BUSSTOP_NAME)} → ${esc(mid.BUSSTOP_NAME)} <span class="muted" style="font-weight:400;">${buses.filter(b => tagoDirOf(stops, b) === 0).length}대</span></button>
+      <button type="button" class="nv-tab" data-d="1">② ${esc(mid.BUSSTOP_NAME)} → ${esc(last.BUSSTOP_NAME)} <span class="muted" style="font-weight:400;">${buses.filter(b => tagoDirOf(stops, b) === 1).length}대</span></button>
+      <button type="button" class="nv-tab" data-d="all">양방향 함께</button>
+    </div>` : ""}
     ${stops.length > 1 ? `
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-top:10px;">
       <strong style="font-size:16px;">🗺 노선 진행 경로와 버스 위치</strong>
@@ -1984,23 +1997,16 @@ async function tagoBisFallback(routeNo) {
     </div>
     <div id="tagoMap" style="height:460px; border-radius:10px; border:1px solid var(--border); z-index:0;"></div>
     <div id="tagoMapTime" class="muted" style="font-size:12px; margin-top:4px;"></div>` : ""}
-    <div style="margin-top:10px;">
-    ${buses.map((b, i) => {
-      const k = idxBySeq.get(String(b.SEQ));
-      const s = stops[k];
-      const nm = s ? s.BUSSTOP_NAME : (state.stationById.get(String(b.CURR_STOP_ID))?.BUSSTOP_NAME || "-");
-      const d = k !== undefined && k >= turn ? 1 : 0;
-      const end = d ? last.BUSSTOP_NAME : mid.BUSSTOP_NAME;
-      return `<div class="list-item" style="cursor:pointer;" onclick="tagoFocusBus(${i})"><div>
-        <strong><span style="color:${TAGO_DIR_COLOR[d]};">●</span> 🚌 ${i + 1}번째 버스</strong> <span class="muted" style="font-size:12px;">${esc(b.CARNO || "")}</span>
-        <div style="margin-top:4px;">지금 <strong>${esc(nm)}</strong> 근처 <span class="muted" style="font-size:12px;">(${esc(b.SEQ ?? "-")}번째 정류장 · ${esc(end)} 방면)${String(b.LOW_BUS) === "1" ? " · ♿ 저상버스" : ""}</span></div>
-      </div><span class="muted" style="font-size:12px;">🗺 지도</span></div>`;
-    }).join("")}
-    </div>
+    <div id="tagoBusList" style="margin-top:10px;"></div>
     <div class="row" style="margin-top:12px;">
       <button class="btn" onclick="tagoFindRoute()">🔄 새로고침</button>
       <button class="btn secondary" onclick="showTab('tab-easy'); easyOpenLine('${esc(lid)}')">정류장별로 자세히 보기</button>
     </div>` + note;
+  tagoMapState.line = line; tagoMapState.stops = stops; tagoMapState.last = buses;
+  if (tagoMapState.lineId !== lid) { tagoMapState.dir = 0; tagoMapState.lineId = lid; }
+  document.querySelectorAll("#tagoDirTabs .nv-tab").forEach(btn => btn.onclick = () => tagoSetDir(btn.dataset.d === "all" ? "all" : Number(btn.dataset.d)));
+  tagoMarkDirTabs();
+  tagoRenderList();
   if (stops.length > 1) {
     tagoDrawRoute(line, stops);
     tagoDrawBuses(buses);
@@ -2008,4 +2014,38 @@ async function tagoBisFallback(routeNo) {
     if (t) t.textContent = `운행 ${buses.length}대 · ${new Date().toLocaleTimeString("ko-KR")} 기준 · 버스를 누르면 지금 위치·다음 정류장이 나와요`;
     if (!state.usingMock) tagoMapState.timer = setInterval(() => { const cb = document.getElementById("tagoAuto"); if (cb && cb.checked) tagoRefreshBuses(); }, 20000);
   }
+}
+function tagoMarkDirTabs() {
+  document.querySelectorAll("#tagoDirTabs .nv-tab").forEach(b => b.classList.toggle("on", String(b.dataset.d) === String(tagoMapState.dir)));
+}
+function tagoSetDir(d) {
+  tagoMapState.dir = d;
+  tagoMarkDirTabs();
+  if (tagoMapState.line) { tagoDrawRoute(tagoMapState.line, tagoMapState.stops); tagoDrawBuses(tagoMapState.last); }
+  tagoRenderList();
+}
+function tagoRenderList() {
+  const box = document.getElementById("tagoBusList");
+  const stops = tagoMapState.stops, buses = tagoMapState.last || [];
+  if (!box || !stops.length) return;
+  const turn = tagoSplit(stops), first = stops[0], mid = stops[turn], last = stops[stops.length - 1];
+  const idx = new Map(stops.map((s, k) => [String(s.SEQ), k]));
+  const item = (b, i) => {
+    const k = idx.get(String(b.SEQ)), s = stops[k];
+    const nm = s ? s.BUSSTOP_NAME : (state.stationById.get(String(b.CURR_STOP_ID))?.BUSSTOP_NAME || "-");
+    const d = tagoDirOf(stops, b);
+    const end = d ? last.BUSSTOP_NAME : mid.BUSSTOP_NAME;
+    const left = k !== undefined ? (d ? stops.length - 1 - k : turn - k) : null;
+    return `<div class="list-item" style="cursor:pointer;" onclick="tagoFocusBus(${i})"><div>
+      <strong><span style="color:${TAGO_DIR_COLOR[d]};">●</span> 🚌 ${esc(b.CARNO || "운행 버스")}</strong>${String(b.LOW_BUS) === "1" ? ' <span class="muted" style="font-size:12px;">♿ 저상</span>' : ""}
+      <div style="margin-top:4px;">지금 <strong>${esc(nm)}</strong> 근처 <span class="muted" style="font-size:12px;">(${esc(end)} 방면${left !== null && left >= 0 ? ` · ${left}정류장 남음` : ""})</span></div>
+    </div><span class="muted" style="font-size:12px;">🗺 지도</span></div>`;
+  };
+  const groups = turn < stops.length - 1 ? [[0, `① ${first.BUSSTOP_NAME} → ${mid.BUSSTOP_NAME}`], [1, `② ${mid.BUSSTOP_NAME} → ${last.BUSSTOP_NAME}`]] : [[0, `${first.BUSSTOP_NAME} → ${last.BUSSTOP_NAME}`]];
+  const sel = tagoMapState.dir;
+  box.innerHTML = groups.filter(([d]) => sel === "all" || sel === d || groups.length === 1).map(([d, title]) => {
+    const list = buses.map((b, i) => [b, i]).filter(([b]) => tagoDirOf(stops, b) === d);
+    return `<div style="font-weight:800; margin:10px 0 4px; color:${TAGO_DIR_COLOR[d]};">${esc(title)} <span class="muted" style="font-weight:400; font-size:13px;">${list.length}대</span></div>` +
+      (list.length ? list.map(([b, i]) => item(b, i)).join("") : `<p class="muted" style="font-size:13px;">이 방향으로 운행 중인 버스가 없어요.</p>`);
+  }).join("");
 }
