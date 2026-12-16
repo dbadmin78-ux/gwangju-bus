@@ -3271,3 +3271,37 @@ function showNearbyStops() {
   const me = document.querySelector('#tab-map button[onclick="locateMe()"]');
   if (me) { const row = me.closest(".row"); me.style.display = "none"; if (row && ![...row.children].some(c => c.style.display !== "none" && c.offsetParent !== null && c !== me && c !== sel)) row.style.display = "none"; }
 })();
+
+
+// =====================================================================
+// 🚄 열차 시간표: 이미 출발한 열차는 숨기고, 필요하면 「지난 열차 보기」로 펼치기
+// =====================================================================
+(() => {
+  const box = document.getElementById("trainResult");
+  if (!box || document.getElementById("trainPastCss")) return;
+  const st = document.createElement("style");
+  st.id = "trainPastCss";
+  st.textContent = "#trainResult:not(.show-past) .train-past{display:none !important;}";
+  document.head.appendChild(st);
+  const decorate = () => {
+    const past = box.querySelectorAll(".train-past").length;
+    const all = box.querySelectorAll(".list-item").length;
+    if (!all || box.querySelector(".train-past-ctl")) return;
+    box.classList.remove("show-past");
+    const ctl = document.createElement("div");
+    ctl.className = "train-past-ctl";
+    ctl.style.cssText = "margin:8px 0;font-size:13px;";
+    if (past === all) ctl.innerHTML = `<div class="status-note">이 날짜의 열차는 모두 출발했어요. 다른 날짜를 골라 보세요.</div>`;
+    if (past) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "btn secondary small";
+      const paint = () => { b.textContent = box.classList.contains("show-past") ? `▴ 지난 열차 ${past}편 숨기기` : `▾ 이미 출발한 열차 ${past}편 보기`; };
+      paint();
+      b.onclick = () => { box.classList.toggle("show-past"); paint(); };
+      ctl.appendChild(b);
+    }
+    const first = box.firstElementChild;
+    if (first) first.after(ctl); else box.prepend(ctl);
+  };
+  new MutationObserver(() => decorate()).observe(box, { childList: true });
+})();
