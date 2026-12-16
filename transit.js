@@ -1058,16 +1058,29 @@ const poiIcon = p => convIcon(p) || L.divIcon({ className: "", iconSize: [26, 26
 // map에 주변 가게 기능 붙이기. listId 가 있으면 아래에 목록도 보여 줘요.
 function attachPoi(m, listId, centerFn) {
   const ctl = { on: true, layer: L.layerGroup().addTo(m), grp: "all", seq: 0, shown: new Map() };
-  const btn = L.control({ position: "topleft" });
-  btn.onAdd = () => {
-    const d = L.DomUtil.create("button");
-    d.style.cssText = "margin-top:6px;padding:6px 10px;border-radius:16px;border:none;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);font-size:13px;font-weight:700;cursor:pointer;";
-    const paint = () => { d.innerHTML = ctl.on ? "🏪 주변 가게 켜짐" : "🏪 주변 가게 꺼짐"; d.style.opacity = ctl.on ? 1 : 0.6; };
-    paint();
-    L.DomEvent.on(d, "click", e => { L.DomEvent.stop(e); ctl.on = !ctl.on; paint(); refresh(); });
-    return d;
-  };
-  btn.addTo(m);
+  // 지도 위쪽 편의시설 분류 바 (네이버 지도처럼 눌러서 고르기)
+  const bar = L.DomUtil.create("div", "poi-bar", m.getContainer());
+  bar.style.cssText = "position:absolute;top:8px;left:54px;right:54px;z-index:800;display:flex;gap:5px;overflow-x:auto;scrollbar-width:none;padding:2px;-webkit-overflow-scrolling:touch;";
+  L.DomEvent.disableClickPropagation(bar); L.DomEvent.disableScrollPropagation(bar);
+  ["touchstart", "pointerdown", "mousedown", "dblclick"].forEach(ev => L.DomEvent.on(bar, ev, L.DomEvent.stopPropagation));
+  const barItems = [["off", "✕ 숨기기"]].concat(Object.entries(POI_GROUPS));
+  bar.innerHTML = barItems.map(([g, n]) => `<button type="button" data-barg="${g}" style="flex:none;border:none;border-radius:16px;padding:6px 11px;background:#fff;color:#111827;box-shadow:0 1px 4px rgba(0,0,0,.3);font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;">${g === "all" ? "🏪 전체" : n}</button>`).join("");
+  const paintBar = () => bar.querySelectorAll("[data-barg]").forEach(b => {
+    const g = b.dataset.barg, on = ctl.on ? g === ctl.grp : g === "off";
+    b.style.background = on ? (POI_COLOR[g] || "#1e3a8a") : "#fff";
+    b.style.color = on ? "#fff" : "#111827";
+  });
+  bar.addEventListener("click", e => {
+    const b = e.target.closest("[data-barg]");
+    if (!b) return;
+    const g = b.dataset.barg;
+    if (g === "off") { ctl.on = !ctl.on; if (ctl.on) ctl.grp = "all"; }
+    else { ctl.on = true; ctl.grp = g; ctl.fitNext = g !== "all"; }
+    paintBar();
+    if (!ctl.on || g === "er" || !(ctl.last && ctl.last.length)) refresh(); else draw(ctl.last);
+  });
+  ctl.paintBar = paintBar;
+  setTimeout(paintBar, 0);
   const listBox = listId && document.getElementById(listId);
   const renderList = (pois, note) => {
     if (!listBox) return;
@@ -1085,7 +1098,7 @@ function attachPoi(m, listId, centerFn) {
         <strong>${p.ic} ${esc(p.name)}</strong><br><span class="muted">${esc(p.cat)} · ${fmtM(d)}${p.t.opening_hours ? ` · 🕘 ${esc(String(p.t.opening_hours).slice(0, 24))}` : ""}</span></div>`).join("")}</div>`
         : `<p class="muted" style="font-size:13px;">이 근처에 등록된 장소가 아직 적어요. 가게 이름을 눌러 네이버지도·카카오맵에서도 찾아볼 수 있어요.</p>`}
       <p class="muted" style="font-size:12px;">지도를 더 확대하면 지도 위에 가게 아이콘이 더 많이 보여요. 리뷰·메뉴는 가게를 눌러 네이버지도·카카오맵 링크로 확인하세요.</p>`;
-    listBox.querySelectorAll("[data-poig]").forEach(b => b.onclick = () => { ctl.grp = b.dataset.poig; ctl.fitNext = ctl.grp !== "all"; if (ctl.grp === "er") refresh(); else draw(ctl.last || []); });
+    listBox.querySelectorAll("[data-poig]").forEach(b => b.onclick = () => { ctl.grp = b.dataset.poig; ctl.fitNext = ctl.grp !== "all"; paintBar(); if (ctl.grp === "er") refresh(); else draw(ctl.last || []); });
     listBox.querySelectorAll("[data-poimed]").forEach(b => b.onclick = () => {
       const k = ctl.grp;
       showTab("tab-med");
