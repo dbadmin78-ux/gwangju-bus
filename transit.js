@@ -3254,3 +3254,15 @@ function showNearbyStops() {
     if (info) info.innerHTML = info.innerHTML.replace(/\s*주황색 점은 가까운 정류장이며, 누르면 실시간 도착 정보가 나와요\./, "");
   }, 0);
 }
+
+
+// =====================================================================
+// 🗺 지도·내 위치: 버스 노선 선택 칸 숨김 (노선은 「노선 자세히 > 지도에서 보기」로)
+// =====================================================================
+(() => {
+  const sel = document.getElementById("mapLineSelect");
+  if (sel) sel.style.display = "none";
+  // 위쪽 「📍 내 위치」 버튼도 숨김 (지도 안 오른쪽 아래 📍 버튼으로 찾기)
+  const me = document.querySelector('#tab-map button[onclick="locateMe()"]');
+  if (me) { const row = me.closest(".row"); me.style.display = "none"; if (row && ![...row.children].some(c => c.style.display !== "none" && c.offsetParent !== null && c !== me && c !== sel)) row.style.display = "none"; }
+})();
