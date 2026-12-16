@@ -1057,20 +1057,25 @@ const poiIcon = p => convIcon(p) || L.divIcon({ className: "", iconSize: [26, 26
 
 // map에 주변 가게 기능 붙이기. listId 가 있으면 아래에 목록도 보여 줘요.
 function attachPoi(m, listId, centerFn) {
-  const ctl = { on: true, layer: L.layerGroup().addTo(m), grp: "all", seq: 0, shown: new Map() };
+  const ctl = { on: false, layer: L.layerGroup().addTo(m), grp: "all", seq: 0, shown: new Map(), open: false };
+  if (m.zoomControl) m.zoomControl.setPosition("bottomright");
   // 지도 위쪽 편의시설 분류 바 (네이버 지도처럼 눌러서 고르기)
   const bar = L.DomUtil.create("div", "poi-bar", m.getContainer());
   bar.style.cssText = "position:absolute;top:8px;left:54px;right:54px;z-index:800;display:flex;gap:5px;overflow-x:auto;scrollbar-width:none;padding:2px;-webkit-overflow-scrolling:touch;";
   L.DomEvent.disableClickPropagation(bar); L.DomEvent.disableScrollPropagation(bar);
   ["touchstart", "pointerdown", "mousedown", "dblclick"].forEach(ev => L.DomEvent.on(bar, ev, L.DomEvent.stopPropagation));
-  const barItems = [["off", "✕ 숨기기"]].concat(Object.entries(POI_GROUPS));
-  bar.innerHTML = barItems.map(([g, n]) => `<button type="button" data-barg="${g}" style="flex:none;border:none;border-radius:16px;padding:6px 11px;background:#fff;color:#111827;box-shadow:0 1px 4px rgba(0,0,0,.3);font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;">${g === "all" ? "🏪 전체" : n}</button>`).join("");
+
   const erNote = L.DomUtil.create("div", "", m.getContainer());
   erNote.style.cssText = "position:absolute;top:46px;left:54px;right:54px;z-index:800;display:none;background:#dc2626;color:#fff;border-radius:10px;padding:6px 10px;font-size:13px;font-weight:700;box-shadow:0 1px 4px rgba(0,0,0,.3);";
   erNote.innerHTML = `🚨 위급하면 바로 <a href="tel:119" style="color:#fff;text-decoration:underline;">119</a>에 전화하세요 · 🚑 = 응급실 운영 병원`;
   const paintBar = () => {
+    // 기본은 「상세 보기」 버튼 하나만, 누르면 분류가 펼쳐져요
+    const items = ctl.open
+      ? [["close", "▴ 접기"]].concat(Object.entries(POI_GROUPS).map(([g, n]) => [g, g === "all" ? "🏪 전체" : n])).concat(ctl.on ? [["off", "✕ 끄기"]] : [])
+      : [["open", ctl.on ? `${ctl.grp === "all" ? "🏪 전체" : POI_GROUPS[ctl.grp]} · 상세 보기 ▾` : "🏪 주변 편의시설 상세 보기 ▾"]];
+    bar.innerHTML = items.map(([g, n]) => `<button type="button" data-barg="${g}" style="flex:none;border:none;border-radius:16px;padding:6px 11px;background:#fff;color:#111827;box-shadow:0 1px 4px rgba(0,0,0,.3);font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;">${n}</button>`).join("");
     bar.querySelectorAll("[data-barg]").forEach(b => {
-      const g = b.dataset.barg, on = ctl.on ? g === ctl.grp : g === "off";
+      const g = b.dataset.barg, on = (ctl.on && g === ctl.grp) || (g === "open" && ctl.on);
       b.style.background = on ? (POI_COLOR[g] || "#1e3a8a") : "#fff";
       b.style.color = on ? "#fff" : "#111827";
     });
@@ -1080,7 +1085,8 @@ function attachPoi(m, listId, centerFn) {
     const b = e.target.closest("[data-barg]");
     if (!b) return;
     const g = b.dataset.barg;
-    if (g === "off") { ctl.on = !ctl.on; if (ctl.on) ctl.grp = "all"; }
+    if (g === "open" || g === "close") { ctl.open = g === "open"; paintBar(); return; }
+    if (g === "off") { ctl.on = false; ctl.open = false; }
     else { ctl.on = true; ctl.grp = g; ctl.fitNext = g !== "all"; }
     paintBar();
     if (!ctl.on || g === "er" || !(ctl.last && ctl.last.length)) refresh(); else draw(ctl.last);
@@ -1096,8 +1102,7 @@ function attachPoi(m, listId, centerFn) {
     const C = { LATITUDE: ctr.lat, LONGITUDE: ctr.lng };
     const arr = pois.filter(p => p.name && (ctl.grp === "all" || p.grp === ctl.grp)).map(p => ({ p, d: distM(C, { LATITUDE: p.lat, LONGITUDE: p.lng }) })).sort((a, b) => a.d - b.d).slice(0, 40);
     const cnt = g => pois.filter(p => p.name && (g === "all" || p.grp === g)).length;
-    listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">🏪 ${c ? "내 주변" : "지도 가운데 주변"} 가게·편의시설 <span class="muted" style="font-size:12px; font-weight:400;">(${typeof vworldKey === "function" && vworldKey() ? "브이월드 자료" : "OpenStreetMap 자료"})</span></h3>
-      <div style="display:flex; gap:4px; flex-wrap:wrap; margin-bottom:6px;">${Object.entries(POI_GROUPS).filter(([g]) => g === "all" || g === "er" || g === ctl.grp || cnt(g) > 0).map(([g, n]) => `<button type="button" class="chip" data-poig="${g}" style="${ctl.grp === g ? "background:var(--primary);color:#fff;" : ""}">${n}${g === "er" && !cnt(g) ? "" : ` ${cnt(g)}`}</button>`).join("")}</div>
+    listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">${ctl.grp === "all" ? "🏪 가게·편의시설" : POI_GROUPS[ctl.grp]} <span style="color:var(--primary);">${cnt(ctl.grp)}곳</span> <span class="muted" style="font-size:12px; font-weight:400;">${c ? "내 위치" : "지도 가운데"} 기준 가까운 순 · ${typeof vworldKey === "function" && vworldKey() ? "브이월드 자료" : "OpenStreetMap 자료"}</span></h3>
       ${ctl.grp === "er" ? `<p style="font-size:13px; margin:2px 0 8px; color:#dc2626; font-weight:700;">🚨 위급하면 바로 119에 전화하세요. 아래는 응급실을 운영하는 병원이에요(가까운 순, 국립중앙의료원 자료).</p>` : ""}
       ${(ctl.grp === "pharm" || ctl.grp === "hosp") && typeof medSearch === "function" ? `<div style="margin:2px 0 8px;"><button type="button" class="btn small" data-poimed="1">${ctl.grp === "pharm" ? "💊 이 주변 약국" : "🏥 이 주변 병원·의원"} 영업시간·전화번호까지 자세히 보기 →</button></div>` : ""}
       ${arr.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px;">${arr.map(({ p, d }) => `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
@@ -1217,7 +1222,8 @@ function planEnsureMap() {
   planState.layer = L.layerGroup().addTo(m);
   m.on("click", e => { if (m._photoMode) return; planSetPoint(planState.pick, { lat: e.latlng.lat, lng: e.latlng.lng }); });
   planState.map = m;
-  planState.poi = attachPoi(m, null);
+  if (!document.getElementById("planPoiList")) { const d = document.createElement("div"); d.id = "planPoiList"; document.getElementById("planMap").after(d); }
+  planState.poi = attachPoi(m, "planPoiList");
   addLocateButton(m, "plan");
   planSetPickMode(planState.start ? "end" : "start");
   setTimeout(() => m.invalidateSize(), 60);
@@ -3233,7 +3239,7 @@ function convIcon(p) {
   if (document.getElementById("poiListHideCss")) return;
   const st = document.createElement("style");
   st.id = "poiListHideCss";
-  st.textContent = "#tab-map #poiList{display:none !important;}";
+  st.textContent = "";
   document.head.appendChild(st);
 })();
 
