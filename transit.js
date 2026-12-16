@@ -1826,3 +1826,186 @@ function addStopMarker(layer, s, style) {
   mk.on("popupopen", () => fillPopupArrivals(s.BUSSTOP_ID));
   return mk;
 }
+
+
+// =====================================================================
+// 🗺 버스 위치(TAGO) 탭: 노선 진행 경로(방향 화살표) + 실시간 버스 위치 지도
+// =====================================================================
+const tagoMapState = { map: null, line: null, stops: [], timer: null, busLayer: null, buses: [] };
+function tagoBearing(a, b) {
+  const y = (b[1] - a[1]) * Math.cos(a[0] * Math.PI / 180), x = b[0] - a[0];
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360; // 북쪽 0도, 시계 방향
+}
+function tagoSplit(stops) {
+  const t = stops.findIndex(s => Number(s.RETURN_FLAG) === 3);
+  return t > 0 && t < stops.length - 1 ? t : stops.length - 1;
+}
+const TAGO_DIR_COLOR = ["#1f6feb", "#f76707"];
+function tagoBusIcon(c) {
+  return L.divIcon({ className: "", iconSize: [34, 34], iconAnchor: [17, 17], popupAnchor: [0, -16],
+    html: `<div style="width:34px;height:34px;border-radius:50%;background:${c};border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;font-size:17px;">🚌</div>` });
+}
+function tagoDrawRoute(line, stops) {
+  const el = document.getElementById("tagoMap");
+  if (!el || !window.L) return;
+  if (tagoMapState.map) { try { tagoMapState.map.remove(); } catch {} tagoMapState.map = null; }
+  const m = L.map(el).setView([35.1595, 126.8526], 12);
+  addBaseLayers(m);
+  L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+  tagoMapState.map = m; tagoMapState.line = line; tagoMapState.stops = stops;
+  const lay = L.layerGroup().addTo(m);
+  const pts = stops.map(s => stopLatLng(s));
+  const turn = tagoSplit(stops);
+  const parts = [[0, turn], [turn, stops.length - 1]];
+  const all = [];
+  parts.forEach(([a, b], d) => {
+    const path = pts.slice(a, b + 1).filter(Boolean);
+    if (path.length < 2) return;
+    all.push(...path);
+    L.polyline(path, { color: "#fff", weight: 9, opacity: 0.9 }).addTo(lay);
+    L.polyline(path, { color: TAGO_DIR_COLOR[d], weight: 5, opacity: 0.95 }).addTo(lay)
+      .bindTooltip(`${d ? "②" : "①"} ${esc(stops[a].BUSSTOP_NAME)} → ${esc(stops[b].BUSSTOP_NAME)} 방향`, { sticky: true });
+    // 진행 방향 화살표 (약 5정류장마다)
+    for (let k = a + 2; k < b; k += 5) {
+      const p = pts[k], q = pts[k + 1];
+      if (!p || !q) continue;
+      const mid = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], deg = tagoBearing(p, q);
+      L.marker(mid, { interactive: false, zIndexOffset: 200, icon: L.divIcon({ className: "", iconSize: [18, 18], iconAnchor: [9, 9],
+        html: `<div style="width:18px;height:18px;border-radius:50%;background:${TAGO_DIR_COLOR[d]};color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:900;transform:rotate(${deg - 90}deg);box-shadow:0 0 0 2px #fff;">➤</div>` }) }).addTo(lay);
+    }
+  });
+  // 정류장 표지판 (기점·회차·종점은 크게)
+  stops.forEach((s, k) => {
+    const p = pts[k];
+    if (!p) return;
+    const key = k === 0 || k === turn || k === stops.length - 1;
+    const c = k <= turn ? TAGO_DIR_COLOR[0] : TAGO_DIR_COLOR[1];
+    const mk = L.marker(p, { icon: busSignIcon(key ? "#111827" : c, key), zIndexOffset: key ? 300 : 0 }).addTo(lay);
+    mk.bindTooltip(`${k + 1}. ${esc(s.BUSSTOP_NAME)}${k === 0 ? " (출발)" : k === turn ? " (회차)" : k === stops.length - 1 ? " (종점)" : ""}`, { direction: "top", offset: [0, -8], className: "poi-tip", permanent: key });
+    mk.bindPopup(() => stopPopupHtml(state.stationById.get(String(s.BUSSTOP_ID)) || s));
+    mk.on("popupopen", () => fillPopupArrivals(s.BUSSTOP_ID));
+  });
+  tagoMapState.busLayer = L.layerGroup().addTo(m);
+  if (all.length) m.fitBounds(all, { padding: [24, 24] });
+  setTimeout(() => m.invalidateSize(), 80);
+}
+function tagoDrawBuses(buses) {
+  const m = tagoMapState.map, stops = tagoMapState.stops;
+  if (!m || !tagoMapState.busLayer) return;
+  tagoMapState.busLayer.clearLayers();
+  tagoMapState.buses = [];
+  const turn = tagoSplit(stops);
+  const bySeq = new Map(stops.map((s, k) => [String(s.SEQ), k]));
+  buses.forEach((b, i) => {
+    let k = bySeq.get(String(b.SEQ));
+    if (k === undefined) k = stops.findIndex(s => String(s.BUSSTOP_ID) === String(b.CURR_STOP_ID));
+    const s = stops[k] || state.stationById.get(String(b.CURR_STOP_ID));
+    let ll = stopLatLng(s || { BUSSTOP_ID: b.CURR_STOP_ID });
+    if (!ll) return;
+    // 다음 정류장 쪽으로 살짝 옮겨서 '가는 중'으로 보이게
+    const nx = k >= 0 ? stopLatLng(stops[k + 1]) : null;
+    if (nx) ll = [ll[0] + (nx[0] - ll[0]) * 0.3, ll[1] + (nx[1] - ll[1]) * 0.3];
+    const d = k >= 0 && k >= turn ? 1 : 0;
+    const next = k >= 0 && stops[k + 1] ? stops[k + 1].BUSSTOP_NAME : "";
+    const end = d ? stops[stops.length - 1].BUSSTOP_NAME : stops[turn].BUSSTOP_NAME;
+    const mk = L.marker(ll, { icon: tagoBusIcon(TAGO_DIR_COLOR[d]), zIndexOffset: 1000 }).addTo(tagoMapState.busLayer)
+      .bindPopup(`<strong>🚌 ${esc(tagoMapState.line.LINE_NAME)}번 ${esc(b.CARNO || "")}</strong><br>
+        지금: <b>${esc(s ? s.BUSSTOP_NAME : "-")}</b> 지나는 중${next ? `<br>다음: ${esc(next)}` : ""}<br>
+        <span class="muted">${esc(end)} 방면${String(b.LOW_BUS) === "1" ? " · ♿ 저상버스" : ""}</span>`);
+    tagoMapState.buses[i] = mk;
+  });
+}
+function tagoFocusBus(i) {
+  const mk = tagoMapState.buses[i];
+  if (!mk || !tagoMapState.map) return;
+  document.getElementById("tagoMap").scrollIntoView({ behavior: "smooth", block: "center" });
+  tagoMapState.map.setView(mk.getLatLng(), 16);
+  mk.openPopup();
+}
+async function tagoRefreshBuses() {
+  const line = tagoMapState.line;
+  if (!line || !document.getElementById("tagoMap")) return;
+  const tab = document.getElementById("tab-tago");
+  if (tab && tab.classList.contains("hidden")) return;
+  try {
+    const buses = bisList(await callBis("busLocationInfo", { LINE_ID: line.LINE_ID }), "BUSLOCATION_LIST").sort((a, b) => Number(a.SEQ) - Number(b.SEQ));
+    if (tagoMapState.line !== line) return;
+    tagoDrawBuses(buses);
+    const t = document.getElementById("tagoMapTime");
+    if (t) t.textContent = `운행 ${buses.length}대 · ${new Date().toLocaleTimeString("ko-KR")} 기준`;
+  } catch {}
+}
+
+async function tagoBisFallback(routeNo) {
+  const box = $("tagoResult");
+  const norm = v => String(v ?? "").replace(/\s+/g, "").replace(/번$/, "").toLowerCase();
+  const line = state.lines.find(l => norm(l.LINE_NAME) === norm(routeNo))
+    || state.lines.find(l => norm(l.LINE_NAME).includes(norm(routeNo)));
+  $("tagoPick").classList.add("hidden");
+  clearInterval(tagoMapState.timer);
+  const note = `<details class="muted" style="font-size:12px; margin-top:8px;"><summary style="cursor:pointer;">왜 광주 BIS 정보로 보이나요?</summary>
+    인증키에 「국토교통부_(TAGO)_버스노선정보」 서비스가 아직 활용신청되지 않았어요. 공공데이터포털(data.go.kr)에서 이 서비스를 검색해 「활용신청」을 누르면 TAGO 정보로 바뀝니다. 지금 보이는 위치 정보도 실시간이라 그대로 쓰셔도 돼요.</details>`;
+  if (!line) {
+    box.innerHTML = `<div class="status-note err">「${esc(routeNo)}」번 버스를 찾지 못했어요. 번호를 다시 확인하거나 위의 예시 버튼을 눌러 보세요.</div>` + note;
+    return;
+  }
+  const lid = String(line.LINE_ID);
+  box.innerHTML = `<p class="muted">${esc(lineLabel(line))} 버스 위치를 확인하는 중...</p>`;
+  let stops = [], buses = [];
+  try {
+    stops = await getLineStops(lid);
+    buses = state.usingMock
+      ? (stops.length > 2 ? [{ CARNO: "광주77바0000(샘플)", CURR_STOP_ID: stops[1].BUSSTOP_ID, SEQ: stops[1].SEQ, LOW_BUS: "1" }] : [])
+      : bisList(await callBis("busLocationInfo", { LINE_ID: lid }), "BUSLOCATION_LIST");
+  } catch (err) {
+    box.innerHTML = errorHtml("버스 위치를 불러오지 못했어요", err);
+    return;
+  }
+  buses.sort((a, b) => Number(a.SEQ) - Number(b.SEQ));
+  const turn = tagoSplit(stops);
+  const idxBySeq = new Map(stops.map((s, k) => [String(s.SEQ), k]));
+  const first = stops[0], mid = stops[turn], last = stops[stops.length - 1];
+  box.innerHTML = `
+    <div style="font-size:24px; font-weight:800; color:var(--primary);">${esc(lineLabel(line))} 버스</div>
+    <div class="muted">${esc(line.DIR_UP_NAME)} ↔ ${esc(line.DIR_DOWN_NAME)}${line.RUN_INTERVAL ? ` · 배차 약 ${esc(line.RUN_INTERVAL)}분` : ""}${line.FIRST_RUN_TIME ? ` · 첫차 ${esc(line.FIRST_RUN_TIME)} · 막차 ${esc(line.LAST_RUN_TIME || "")}` : ""}</div>
+    <div class="status-note ${buses.length ? "ok" : ""}" style="font-size:15px;">
+      ${buses.length ? `지금 <strong>${buses.length}대</strong>가 운행 중이에요.` : "지금 운행 중인 버스가 없어요. (운행 시간이 아니거나 정보가 없음)"}
+      <span class="muted" style="font-size:12px;"> · ${new Date().toLocaleTimeString("ko-KR")} 기준 (광주 BIS)</span>
+    </div>
+    ${stops.length > 1 ? `
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-top:10px;">
+      <strong style="font-size:16px;">🗺 노선 진행 경로와 버스 위치</strong>
+      <label class="muted" style="font-size:13px;"><input type="checkbox" id="tagoAuto" checked /> 20초마다 자동 새로고침</label>
+    </div>
+    <div style="display:flex; gap:12px; flex-wrap:wrap; font-size:13px; margin:4px 0;">
+      <span><span style="display:inline-block;width:22px;height:5px;border-radius:3px;background:${TAGO_DIR_COLOR[0]};vertical-align:middle;"></span> ① ${esc(first.BUSSTOP_NAME)} → ${esc(mid.BUSSTOP_NAME)}</span>
+      ${turn < stops.length - 1 ? `<span><span style="display:inline-block;width:22px;height:5px;border-radius:3px;background:${TAGO_DIR_COLOR[1]};vertical-align:middle;"></span> ② ${esc(mid.BUSSTOP_NAME)} → ${esc(last.BUSSTOP_NAME)}</span>` : ""}
+      <span class="muted">➤ 가는 방향 · 🚌 지금 버스 위치</span>
+    </div>
+    <div id="tagoMap" style="height:460px; border-radius:10px; border:1px solid var(--border); z-index:0;"></div>
+    <div id="tagoMapTime" class="muted" style="font-size:12px; margin-top:4px;"></div>` : ""}
+    <div style="margin-top:10px;">
+    ${buses.map((b, i) => {
+      const k = idxBySeq.get(String(b.SEQ));
+      const s = stops[k];
+      const nm = s ? s.BUSSTOP_NAME : (state.stationById.get(String(b.CURR_STOP_ID))?.BUSSTOP_NAME || "-");
+      const d = k !== undefined && k >= turn ? 1 : 0;
+      const end = d ? last.BUSSTOP_NAME : mid.BUSSTOP_NAME;
+      return `<div class="list-item" style="cursor:pointer;" onclick="tagoFocusBus(${i})"><div>
+        <strong><span style="color:${TAGO_DIR_COLOR[d]};">●</span> 🚌 ${i + 1}번째 버스</strong> <span class="muted" style="font-size:12px;">${esc(b.CARNO || "")}</span>
+        <div style="margin-top:4px;">지금 <strong>${esc(nm)}</strong> 근처 <span class="muted" style="font-size:12px;">(${esc(b.SEQ ?? "-")}번째 정류장 · ${esc(end)} 방면)${String(b.LOW_BUS) === "1" ? " · ♿ 저상버스" : ""}</span></div>
+      </div><span class="muted" style="font-size:12px;">🗺 지도</span></div>`;
+    }).join("")}
+    </div>
+    <div class="row" style="margin-top:12px;">
+      <button class="btn" onclick="tagoFindRoute()">🔄 새로고침</button>
+      <button class="btn secondary" onclick="showTab('tab-easy'); easyOpenLine('${esc(lid)}')">정류장별로 자세히 보기</button>
+    </div>` + note;
+  if (stops.length > 1) {
+    tagoDrawRoute(line, stops);
+    tagoDrawBuses(buses);
+    const t = document.getElementById("tagoMapTime");
+    if (t) t.textContent = `운행 ${buses.length}대 · ${new Date().toLocaleTimeString("ko-KR")} 기준 · 버스를 누르면 지금 위치·다음 정류장이 나와요`;
+    if (!state.usingMock) tagoMapState.timer = setInterval(() => { const cb = document.getElementById("tagoAuto"); if (cb && cb.checked) tagoRefreshBuses(); }, 20000);
+  }
+}
