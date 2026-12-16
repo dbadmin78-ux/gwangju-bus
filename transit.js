@@ -1137,6 +1137,7 @@ function planEnsureMap() {
   m.on("click", e => { if (m._photoMode) return; planSetPoint(planState.pick, { lat: e.latlng.lat, lng: e.latlng.lng }); });
   planState.map = m;
   planState.poi = attachPoi(m, null);
+  addLocateButton(m, "plan");
   planSetPickMode(planState.start ? "end" : "start");
   setTimeout(() => m.invalidateSize(), 60);
   return true;
@@ -1854,6 +1855,7 @@ function tagoDrawRoute(line, stops) {
   addBaseLayers(m);
   L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
   tagoMapState.map = m; tagoMapState.line = line; tagoMapState.stops = stops;
+  addLocateButton(m, "tago");
   const lay = L.layerGroup().addTo(m);
   const pts = stops.map(s => stopLatLng(s));
   const turn = tagoSplit(stops);
@@ -2048,4 +2050,184 @@ function tagoRenderList() {
     return `<div style="font-weight:800; margin:10px 0 4px; color:${TAGO_DIR_COLOR[d]};">${esc(title)} <span class="muted" style="font-weight:400; font-size:13px;">${list.length}대</span></div>` +
       (list.length ? list.map(([b, i]) => item(b, i)).join("") : `<p class="muted" style="font-size:13px;">이 방향으로 운행 중인 버스가 없어요.</p>`);
   }).join("");
+}
+
+
+// =====================================================================
+// 📍 주변 정류장 찾기 (버스 위치 탭): 내 위치·장소·주소 주변 정류장, 지나는 버스, 실시간 도착
+// =====================================================================
+const nearState = { map: null, lay: null, center: null, list: [] };
+async function nearLinesByStop() {
+  if (nearState.byStop) return nearState.byStop;
+  try { loadStopsFromStorage(); applyLineBundle(await loadLineBundle()); } catch {}
+  const by = new Map();
+  (state.lines || []).forEach(l => (state.lineStationsCache[String(l.LINE_ID)] || []).forEach(s => {
+    const k = String(s.BUSSTOP_ID);
+    if (!by.has(k)) by.set(k, new Map());
+    by.get(k).set(String(l.LINE_ID), l);
+  }));
+  nearState.byStop = by;
+  return by;
+}
+function nearUseMyLocation() {
+  const out = $("nearResult");
+  if (!navigator.geolocation) { out.innerHTML = `<p class="error">이 브라우저는 위치 기능을 지원하지 않아요.</p>`; return; }
+  out.innerHTML = `<p class="muted">내 위치를 찾는 중이에요... 위치 권한을 물으면 「허용」을 눌러 주세요.</p>`;
+  navigator.geolocation.getCurrentPosition(
+    p => nearSearch({ lat: p.coords.latitude, lng: p.coords.longitude, name: "내 위치" }),
+    e => { out.innerHTML = `<p class="error">${e.code === 1 ? "위치 권한이 꺼져 있어요. 주소창 왼쪽 자물쇠(🔒) → 위치 → 허용으로 바꿔 주세요." : "현재 위치를 가져오지 못했어요."} 아래에 장소나 주소를 입력해도 돼요.</p>`; },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+}
+async function nearByPlace() {
+  const q = $("nearPlace").value.trim();
+  const out = $("nearResult");
+  if (!q) { out.innerHTML = `<p class="error">장소나 주소를 입력해 주세요. (예: 충장로, 광주시청, 상무대로 201)</p>`; return; }
+  out.innerHTML = `<p class="muted">「${esc(q)}」 찾는 중...</p>`;
+  const st = searchStations(q, 1)[0];
+  let hit = null;
+  if (typeof vwSearch === "function" && vworldKey()) hit = (await vwSearch(q, { lat: 35.1595, lng: 126.8526 }))[0];
+  if (!hit && st && Number(st.LATITUDE)) hit = { lat: Number(st.LATITUDE), lng: Number(st.LONGITUDE), name: st.BUSSTOP_NAME };
+  if (!hit) { out.innerHTML = `<p class="error">「${esc(q)}」을(를) 찾지 못했어요. 다른 이름이나 주소로 해 보세요.</p>`; return; }
+  nearSearch({ lat: hit.lat, lng: hit.lng, name: hit.name });
+}
+async function nearSearch(c) {
+  const out = $("nearResult");
+  const R = Number($("nearRadius").value) || 500;
+  nearState.center = c;
+  const C = { LATITUDE: c.lat, LONGITUDE: c.lng };
+  const list = (state.stations || []).filter(s => Number(s.LATITUDE))
+    .map(s => ({ s, d: distM(C, s) })).filter(x => x.d <= R).sort((a, b) => a.d - b.d).slice(0, 40);
+  nearState.list = list;
+  if (!list.length) {
+    out.innerHTML = `<div class="status-note err">「${esc(c.name)}」 반경 ${R >= 1000 ? R / 1000 + "km" : R + "m"} 안에 정류장이 없어요. 반경을 넓혀 보세요.</div>`;
+    return;
+  }
+  const by = await nearLinesByStop();
+  out.innerHTML = `
+    <div class="muted" style="font-size:13px; margin:6px 0;">📍 <b style="color:var(--text,#111);">${esc(c.name)}</b> 주변 ${R >= 1000 ? R / 1000 + "km" : R + "m"} · 정류장 <b style="color:var(--text,#111);">${list.length}곳</b> (가까운 순)</div>
+    <div id="nearMap" style="height:380px; border-radius:10px; border:1px solid var(--border); z-index:0;"></div>
+    <div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
+    ${list.map(({ s, d }, k) => {
+      const lines = [...(by.get(String(s.BUSSTOP_ID)) || new Map()).values()].sort((a, b) => String(a.LINE_NAME).localeCompare(String(b.LINE_NAME), "ko", { numeric: true }));
+      const dir = typeof bearingDeg === "function" ? `${dirName(bearingDeg(C, s))}쪽 ` : "";
+      return `<div class="nv-card" style="cursor:default; padding:10px 12px; margin-top:0;" data-near="${k}">
+        <div style="display:flex; justify-content:space-between; gap:8px; align-items:flex-start;">
+          <div style="min-width:0;">
+            <div style="font-weight:800; font-size:15px; cursor:pointer;" onclick="nearFocus(${k})">🚏 ${esc(s.BUSSTOP_NAME)}</div>
+            <div class="muted" style="font-size:12.5px;">${dir}${Math.round(d)}m · 걸어서 약 ${Math.max(1, Math.round(d * 1.3 / 67))}분${s.ARS_ID ? ` · 정류장 번호 ${esc(s.ARS_ID)}` : ""}${s.NEXT_BUSSTOP ? ` · ${esc(s.NEXT_BUSSTOP)} 방면` : ""}</div>
+          </div>
+          <button type="button" class="btn secondary small" onclick="nearArrivals(${k})">⏰ 도착 정보</button>
+        </div>
+        ${lines.length ? `<div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:6px;">${lines.map(l => `<button type="button" class="nv-badge" style="border:none; cursor:pointer; background:${NV_KIND_COLOR[String(l.LINE_KIND)] || "#1f6feb"};" title="${esc(l.LINE_NAME)}번 버스 위치 보기" onclick="nearOpenLine('${esc(l.LINE_NAME)}')">${esc(l.LINE_NAME)}</button>`).join("")}</div>` : ""}
+        <div class="near-arr" style="margin-top:4px;"></div>
+      </div>`;
+    }).join("")}
+    </div>
+    <p class="muted" style="font-size:12px;">버스 번호를 누르면 그 버스의 노선과 지금 위치를 아래에 보여 줘요.</p>`;
+  nearDrawMap();
+}
+function nearDrawMap() {
+  const el = document.getElementById("nearMap"), c = nearState.center;
+  if (!el || !window.L || !c) return;
+  if (nearState.map) { try { nearState.map.remove(); } catch {} }
+  const m = L.map(el).setView([c.lat, c.lng], 16);
+  addBaseLayers(m);
+  nearState.map = m;
+  addLocateButton(m, "near");
+  const lay = L.layerGroup().addTo(m);
+  const R = Number($("nearRadius").value) || 500;
+  L.circle([c.lat, c.lng], { radius: R, color: "#1f6feb", weight: 1.5, fillOpacity: 0.05, dashArray: "4 6" }).addTo(lay);
+  L.marker([c.lat, c.lng], { zIndexOffset: 900, icon: L.divIcon({ className: "", iconSize: [20, 20], iconAnchor: [10, 10],
+    html: `<div style="width:20px;height:20px;border-radius:50%;background:#e03131;border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);"></div>` }) })
+    .addTo(lay).bindTooltip(esc(c.name), { permanent: true, direction: "top", offset: [0, -10], className: "poi-tip" });
+  nearState.markers = nearState.list.map(({ s }) => addStopMarker(lay, s, { radius: 9 }));
+  const pts = nearState.list.map(({ s }) => [Number(s.LATITUDE), Number(s.LONGITUDE)]).concat([[c.lat, c.lng]]);
+  if (pts.length > 1) m.fitBounds(pts, { padding: [30, 30], maxZoom: 17 });
+  setTimeout(() => m.invalidateSize(), 80);
+}
+function nearFocus(k) {
+  const mk = nearState.markers && nearState.markers[k];
+  if (!mk || !nearState.map) return;
+  document.getElementById("nearMap").scrollIntoView({ behavior: "smooth", block: "center" });
+  nearState.map.setView(mk.getLatLng(), 18);
+  mk.openPopup();
+}
+async function nearArrivals(k) {
+  const x = nearState.list[k];
+  const box = document.querySelector(`[data-near="${k}"] .near-arr`);
+  if (!x || !box) return;
+  if (box.innerHTML) { box.innerHTML = ""; return; }
+  box.innerHTML = `<span class="muted" style="font-size:13px;">실시간 도착 정보 확인 중...</span>`;
+  try {
+    const list = (state.usingMock ? MOCK.arrivals : bisList(await callBis("arriveInfo", { BUSSTOP_ID: x.s.BUSSTOP_ID }), "ARRIVE_LIST"))
+      .sort((a, b) => Number(a.REMAIN_MIN) - Number(b.REMAIN_MIN));
+    box.innerHTML = list.length ? `<div style="display:flex; flex-direction:column; gap:3px; font-size:13.5px;">${list.slice(0, 12).map(a => `
+      <div><span class="nv-badge" style="background:${NV_KIND_COLOR[String(a.LINE_KIND)] || "#1f6feb"};">${esc(a.LINE_NAME)}</span>
+        <b style="color:#e03131;">${String(a.ARRIVE_FLAG) === "1" || Number(a.REMAIN_MIN) <= 1 ? "곧 도착" : `${esc(a.REMAIN_MIN)}분 후`}</b>
+        <span class="muted" style="font-size:12px;">${esc(a.REMAIN_STOP)}정류장 전${a.DIR_END ? ` · ${esc(a.DIR_END)} 방면` : ""}${String(a.LOW_BUS) === "1" ? " · ♿" : ""}</span></div>`).join("")}</div>`
+      : `<span class="muted" style="font-size:13px;">지금 이 정류장으로 오는 버스 정보가 없어요.</span>`;
+  } catch (e) { box.innerHTML = `<span class="error" style="font-size:13px;">도착 정보를 불러오지 못했어요.</span>`; }
+}
+function nearOpenLine(no) {
+  $("tagoBusNo").value = no;
+  tagoFindRoute();
+  setTimeout(() => $("tagoResult").scrollIntoView({ behavior: "smooth", block: "start" }), 300);
+}
+(() => {
+  const tab = document.getElementById("tab-tago");
+  if (!tab || document.getElementById("nearCard")) return;
+  const card = document.createElement("div");
+  card.className = "card"; card.id = "nearCard"; card.style.marginTop = "14px";
+  card.innerHTML = `<h2 style="margin-top:0; font-size:18px;">📍 주변 정류장 찾기 <span class="muted" style="font-size:13px; font-weight:400;">가까운 정류장·지나는 버스·실시간 도착</span></h2>
+    <div class="row" style="gap:6px; flex-wrap:wrap;">
+      <button class="btn" type="button" onclick="nearUseMyLocation()">📍 내 위치 주변</button>
+      <input type="text" id="nearPlace" class="grow" placeholder="또는 장소·주소 입력 (예: 충장로, 광주시청, 상무대로 201)" onkeydown="if(event.key==='Enter') nearByPlace()" style="min-width:180px;" />
+      <button class="btn secondary" type="button" onclick="nearByPlace()">🔎 찾기</button>
+      <select id="nearRadius" title="찾을 반경"><option value="300">300m</option><option value="500" selected>500m</option><option value="1000">1km</option></select>
+    </div>
+    <div id="nearResult" style="margin-top:8px;"></div>`;
+  const first = tab.querySelector(".card");
+  if (first) first.after(card); else tab.prepend(card);
+})();
+
+
+// =====================================================================
+// 📍 길찾기 지도 '내 위치' 버튼: 파란 점 + 정확도 원 + 출발지·도착지로 쓰기
+// =====================================================================
+function addLocateButton(m, kind) {
+  const st = { mk: null, acc: null };
+  const ctl = L.control({ position: "bottomright" });
+  ctl.onAdd = () => {
+    const d = L.DomUtil.create("button");
+    d.type = "button"; d.innerHTML = "📍"; d.title = "내 위치 찾기";
+    d.style.cssText = "width:44px;height:44px;border-radius:50%;border:none;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);font-size:20px;cursor:pointer;";
+    L.DomEvent.on(d, "click", e => {
+      L.DomEvent.stop(e);
+      if (!navigator.geolocation) { alert("이 브라우저는 위치 기능을 지원하지 않아요."); return; }
+      d.innerHTML = "⏳";
+      navigator.geolocation.getCurrentPosition(pos => {
+        d.innerHTML = "📍";
+        const ll = [pos.coords.latitude, pos.coords.longitude], acc = Math.min(pos.coords.accuracy || 30, 300);
+        if (st.mk) { m.removeLayer(st.mk); m.removeLayer(st.acc); }
+        st.acc = L.circle(ll, { radius: acc, color: "#1f6feb", weight: 1, fillColor: "#1f6feb", fillOpacity: 0.12 }).addTo(m);
+        st.mk = L.marker(ll, { zIndexOffset: 2000, icon: L.divIcon({ className: "", iconSize: [22, 22], iconAnchor: [11, 11],
+          html: `<div style="width:22px;height:22px;border-radius:50%;background:#1f6feb;border:4px solid #fff;box-shadow:0 0 0 2px rgba(31,111,235,.35),0 1px 4px rgba(0,0,0,.4);"></div>` }) }).addTo(m);
+        if (kind === "plan") {
+          st.mk.bindPopup(`<strong>📍 내 위치</strong><br><span class="muted">정확도 약 ${Math.round(acc)}m</span><br>
+            <button type="button" class="btn small" data-me="start" style="margin-top:4px;">🟢 출발지로</button>
+            <button type="button" class="btn secondary small" data-me="end" style="margin-top:4px;">🔴 도착지로</button>`);
+          st.mk.on("popupopen", ev => ev.popup.getElement().querySelectorAll("[data-me]").forEach(b => b.onclick = () => {
+            planSetPoint(b.dataset.me, { lat: ll[0], lng: ll[1] }, "내 위치"); m.closePopup();
+          }));
+        } else st.mk.bindPopup(`<strong>📍 내 위치</strong><br><span class="muted">정확도 약 ${Math.round(acc)}m</span>`);
+        m.setView(ll, Math.max(m.getZoom(), 16));
+        st.mk.openPopup();
+      }, err => {
+        d.innerHTML = "📍";
+        alert(err.code === 1 ? "위치 권한이 꺼져 있어요. 주소창 왼쪽 자물쇠(🔒) → 위치 → 허용으로 바꿔 주세요." : "현재 위치를 가져오지 못했어요.");
+      }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+    });
+    return d;
+  };
+  ctl.addTo(m);
 }
