@@ -4137,7 +4137,7 @@ function srchGoPlan() {
       n.innerHTML = `🟢 출발: <b>${s ? esc(s.name || "고른 곳") : "아직 없음"}</b> · 🔴 도착: <b>${en ? esc(en.name || "고른 곳") : "아직 없음"}</b>
         <button type="button" class="btn small" style="margin-left:6px;" onclick="srchGoPlan()">🧭 길찾기로 ${s && en ? "경로 보기" : "가기"}</button>`;
     }, 50);
-  });
+  }, true);
   // 메뉴(지도·길찾기 묶음)에 「지도 검색」 추가
   const g = MAIN_NAV.find(x => x.k === "map");
   if (g && !g.subs.some(s => s[0] === "tab-msearch")) { g.subs.splice(1, 0, ["tab-msearch", "🔎 지도 검색"]); g.d = "길찾기·지도 검색·내 위치"; }
