@@ -2743,11 +2743,194 @@ function medFocus(i) {
 
 
 // =====================================================================
+// ⛽ 주변 주유소 찾기 (브이월드 장소 자료) + 가격은 오피넷·네이버·카카오 링크
+// =====================================================================
+const gasState = { center: null, list: [], map: null, lay: null, marks: {}, brand: "all", lpg: false };
+const GAS_BRANDS = [
+  [/SK|에스케이/i, "SK에너지", "#e4002b"], [/GS|지에스/i, "GS칼텍스", "#00a651"], [/S-?OIL|에쓰오일|에스오일/i, "S-OIL", "#f6b400"],
+  [/현대|오일뱅크/i, "HD현대오일뱅크", "#0057b8"], [/알뜰|농협|NH|ex-?oil|이엑스/i, "알뜰·농협", "#7c3aed"]
+];
+function gasBrand(x) {
+  const s = `${x.name} ${x.cat}`;
+  const b = GAS_BRANDS.find(([re]) => re.test(s));
+  return b ? { nm: b[1], c: b[2] } : { nm: "기타", c: "#6b7280" };
+}
+function gasUseMyLocation() {
+  const out = $("gasResult");
+  if (!navigator.geolocation) { out.innerHTML = `<p class="error">이 브라우저는 위치 기능을 지원하지 않아요.</p>`; return; }
+  out.innerHTML = `<p class="muted">내 위치를 찾는 중이에요... 위치 권한을 물으면 「허용」을 눌러 주세요.</p>`;
+  navigator.geolocation.getCurrentPosition(
+    p => gasSearch({ lat: p.coords.latitude, lng: p.coords.longitude, name: "내 위치" }),
+    e => { out.innerHTML = `<p class="error">${e.code === 1 ? "위치 권한이 꺼져 있어요. 주소창 왼쪽 자물쇠(🔒) → 위치 → 허용으로 바꿔 주세요." : "현재 위치를 가져오지 못했어요."} 위 칸에 장소나 주소를 입력해도 돼요.</p>`; },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+}
+async function gasByPlace() {
+  const q = $("gasPlace").value.trim(), out = $("gasResult");
+  if (!q) { out.innerHTML = `<p class="error">장소나 주소를 입력해 주세요. (예: 광주시청, 상무대로 201)</p>`; return; }
+  out.innerHTML = `<p class="muted">「${esc(q)}」 찾는 중...</p>`;
+  let hit = null;
+  try { hit = (await vwSearch(q, { lat: 35.1595, lng: 126.8526 }))[0]; } catch {}
+  const st = !hit && searchStations(q, 1)[0];
+  if (!hit && st && Number(st.LATITUDE)) hit = { lat: Number(st.LATITUDE), lng: Number(st.LONGITUDE), name: st.BUSSTOP_NAME };
+  if (!hit) { out.innerHTML = `<p class="error">「${esc(q)}」을(를) 찾지 못했어요. 다른 이름이나 주소로 해 보세요.</p>`; return; }
+  gasSearch({ lat: hit.lat, lng: hit.lng, name: hit.name });
+}
+async function gasSearch(c) {
+  gasState.center = c;
+  const out = $("gasResult");
+  const R = Number($("gasRadius").value) || 3000;
+  out.innerHTML = `<p class="muted">「${esc(c.name)}」 주변 주유소를 찾는 중...</p>`;
+  const dLat = R / 111000, dLng = R / (111000 * Math.cos(c.lat * Math.PI / 180));
+  const bbox = `${(c.lng - dLng).toFixed(5)},${(c.lat - dLat).toFixed(5)},${(c.lng + dLng).toFixed(5)},${(c.lat + dLat).toFixed(5)}`;
+  const qs = ["주유소", "셀프주유소"].concat(gasState.lpg ? ["충전소", "LPG"] : []);
+  const parts = await Promise.all(qs.flatMap(q => [1, 2].map(page => vwJsonp({ query: q, type: "place", size: 100, page, bbox }, 12000))));
+  if (parts.every(p => p === null)) { out.innerHTML = `<p class="error">주유소 정보를 불러오지 못했어요. 잠시 후 다시 해 보세요.</p>`; return; }
+  const seen = new Set(), C = { LATITUDE: c.lat, LONGITUDE: c.lng };
+  gasState.list = parts.flatMap(r => vwItems(r).map(i => vwNorm(i, "place")))
+    .filter(x => x.lat && x.name && /주유|충전|LPG|가스/i.test(`${x.name} ${x.cat}`) && !/전기|수소|세차장$|부품|정비/.test(x.name + x.cat) && !seen.has(x.id) && seen.add(x.id))
+    .map(x => ({ ...x, d: distM(C, { LATITUDE: x.lat, LONGITUDE: x.lng }), b: gasBrand(x), self: /셀프/.test(x.name), lpg: /충전소|LPG|가스/i.test(x.name + x.cat) && !/주유/.test(x.name) }))
+    .filter(x => x.d <= R * 1.05)
+    .sort((a, b) => a.d - b.d);
+  gasState.brand = "all";
+  gasRender();
+  if (gasMapOpen()) gasDrawMap();
+}
+function gasFiltered() {
+  const selfOnly = $("gasSelf") && $("gasSelf").checked;
+  return gasState.list.map((x, i) => [x, i]).filter(([x]) => (gasState.brand === "all" || x.b.nm === gasState.brand) && (!selfOnly || x.self));
+}
+function gasLinks(x) {
+  const q = encodeURIComponent(x.name);
+  return `<a class="btn small" style="text-decoration:none; display:inline-flex; align-items:center;" href="https://m.map.naver.com/search2/search.naver?query=${q}" target="_blank" rel="noopener">💰 가격 보기(네이버)</a>
+    <a class="btn small secondary" style="text-decoration:none; display:inline-flex; align-items:center;" href="https://map.kakao.com/link/search/${q}" target="_blank" rel="noopener">카카오맵</a>`;
+}
+function gasRender() {
+  const out = $("gasResult"), c = gasState.center;
+  if (!c) return;
+  const brands = [...new Set(gasState.list.map(x => x.b.nm))];
+  const rows = gasFiltered();
+  out.innerHTML = `
+    <div class="status-note ok" style="font-size:15px;">「${esc(c.name)}」 주변 주유소 <strong>${gasState.list.length}곳</strong>
+      <span class="muted" style="font-size:12px;"> · 가까운 순 · 셀프 ${gasState.list.filter(x => x.self).length}곳</span></div>
+    ${brands.length > 1 ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin:8px 0;">
+      ${["all", ...brands].map(k => {
+        const col = k === "all" ? "#1e3a8a" : (gasState.list.find(x => x.b.nm === k) || {}).b.c;
+        const on = gasState.brand === k;
+        return `<button type="button" data-gasb="${esc(k)}" style="border-radius:16px; padding:5px 12px; border:1px solid ${on ? col : "var(--border)"}; background:${on ? col : "transparent"}; color:${on ? "#fff" : "inherit"}; cursor:pointer; font-size:13px; font-weight:700;">${k === "all" ? "전체" : esc(k)} ${k === "all" ? gasState.list.length : gasState.list.filter(x => x.b.nm === k).length}</button>`;
+      }).join("")}</div>` : ""}
+    ${rows.length ? rows.map(([x, i]) => `<div class="list-item" style="align-items:flex-start;"><div style="flex:1; min-width:0;">
+        <strong style="font-size:15.5px;">⛽ ${esc(x.name)}</strong>
+        <span style="font-size:11px; font-weight:800; color:#fff; background:${x.b.c}; border-radius:6px; padding:1px 6px; margin-left:4px;">${esc(x.b.nm)}</span>
+        ${x.self ? `<span style="font-size:11px; font-weight:800; color:#1e3a8a; border:1px solid #1e3a8a; border-radius:6px; padding:0 5px; margin-left:2px;">셀프</span>` : ""}
+        ${x.lpg ? `<span style="font-size:11px; font-weight:800; color:#b45309; border:1px solid #b45309; border-radius:6px; padding:0 5px; margin-left:2px;">LPG</span>` : ""}
+        <div style="font-size:13.5px; margin-top:3px;">${fmtM(x.d)} <span class="muted">· ${esc(x.addr || "")}</span></div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+          ${gasLinks(x)}
+          <button type="button" class="btn small secondary" onclick="gasRoute(${i})">🧭 길찾기</button>
+          <button type="button" class="btn small secondary" onclick="gasFocus(${i})">🗺 지도</button>
+        </div></div></div>`).join("") : `<p class="muted">조건에 맞는 주유소가 없어요. 반경을 넓혀 보세요.</p>`}
+    <p class="muted" style="font-size:12px; margin-top:8px;">※ 리터당 가격은 「💰 가격 보기」를 누르면 네이버지도에서 바로 확인할 수 있어요. 전국 최저가 비교는 <a href="https://www.opinet.co.kr" target="_blank" rel="noopener">오피넷(한국석유공사)</a>에서도 볼 수 있어요.</p>`;
+  out.querySelectorAll("[data-gasb]").forEach(b => b.onclick = () => { gasState.brand = b.dataset.gasb; gasRender(); if (gasMapOpen()) gasDrawMap(); });
+}
+function gasRoute(i) {
+  const x = gasState.list[i];
+  if (!x) return;
+  showTab("tab-shortest");
+  planEnsureMap();
+  if (gasState.center && gasState.center.name === "내 위치") planSetPoint("start", { lat: gasState.center.lat, lng: gasState.center.lng }, "내 위치");
+  planSetPoint("end", { lat: x.lat, lng: x.lng }, x.name);
+  setTimeout(() => $("planMap").scrollIntoView({ behavior: "smooth", block: "center" }), 150);
+}
+function gasMapOpen() { const w = document.getElementById("gasMapWrap"); return !!(w && !w.classList.contains("hidden")); }
+function gasToggleMap(force) {
+  const w = $("gasMapWrap"), b = $("gasMapBtn");
+  const open = force === undefined ? w.classList.contains("hidden") : force;
+  w.classList.toggle("hidden", !open);
+  b.textContent = open ? "🗺 지도 닫기" : "🗺 지도로 보기";
+  if (open) { gasDrawMap(); if (force === undefined) w.scrollIntoView({ behavior: "smooth", block: "start" }); }
+}
+function gasDrawMap() {
+  const el = document.getElementById("gasMap");
+  if (!el || !window.L) return;
+  if (!gasState.map) {
+    const m = L.map(el).setView([35.1595, 126.8526], 14);
+    addBaseLayers(m);
+    L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+    addLocateButton(m, "gas");
+    gasState.map = m; gasState.lay = L.layerGroup().addTo(m);
+  }
+  setTimeout(() => gasState.map.invalidateSize(), 60);
+  const lay = gasState.lay; lay.clearLayers(); gasState.marks = {};
+  const c = gasState.center;
+  if (!c) return;
+  const pts = [[c.lat, c.lng]];
+  L.marker([c.lat, c.lng], { zIndexOffset: 900, icon: L.divIcon({ className: "", iconSize: [22, 22], iconAnchor: [11, 11],
+    html: `<div style="width:22px;height:22px;border-radius:50%;background:#1f6feb;border:4px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);"></div>` }) }).addTo(lay).bindTooltip(esc(c.name), { direction: "top" });
+  gasFiltered().forEach(([x, i]) => {
+    pts.push([x.lat, x.lng]);
+    gasState.marks[i] = L.marker([x.lat, x.lng], { icon: L.divIcon({ className: "", iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -14],
+      html: `<div style="width:30px;height:30px;border-radius:50%;background:${x.b.c};border:3px solid #fff;box-shadow:0 2px 5px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font-size:15px;">⛽</div>` }) })
+      .addTo(lay).bindTooltip(esc(x.name), { direction: "top", offset: [0, -14], className: "poi-tip" })
+      .bindPopup(`<strong>⛽ ${esc(x.name)}</strong><br><span class="muted">${esc(x.b.nm)}${x.self ? " · 셀프" : ""} · ${fmtM(x.d)}</span><br><span class="muted">${esc(x.addr || "")}</span>
+        <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:6px;">${gasLinks(x)}<button type="button" class="btn small secondary" onclick="gasRoute(${i})">🧭 길찾기</button></div>`);
+  });
+  if (pts.length > 1) gasState.map.fitBounds(pts.slice(0, 30), { padding: [24, 24], maxZoom: 16 });
+  else gasState.map.setView(pts[0], 15);
+}
+function gasFocus(i) {
+  gasToggleMap(true);
+  setTimeout(() => { const mk = gasState.marks[i]; if (mk) { gasState.map.setView(mk.getLatLng(), 17); mk.openPopup(); } }, 150);
+  $("gasMapWrap").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+(() => {
+  const before = document.getElementById("tab-map");
+  if (!before || document.getElementById("tab-gas")) return;
+  const sec = document.createElement("section");
+  sec.id = "tab-gas"; sec.className = "tab-panel hidden";
+  sec.innerHTML = `<div class="card" id="gasCard">
+    <h2 style="margin-top:0; font-size:18px;">⛽ 주변 주유소 찾기</h2>
+    <p class="muted" style="margin-top:0;">내 위치나 장소 주변 주유소를 가까운 순으로 보여 줘요. 브랜드·셀프 여부로 골라 볼 수 있고, 「💰 가격 보기」로 리터당 가격을 바로 확인할 수 있어요.</p>
+    <div class="row" style="gap:6px; flex-wrap:wrap;">
+      <button class="btn" type="button" onclick="gasUseMyLocation()">📍 내 위치 주변</button>
+      <input id="gasPlace" class="grow" placeholder="장소·주소 (예: 광주시청, 상무대로 201)" style="min-width:180px;" />
+      <button class="btn secondary" type="button" onclick="gasByPlace()">검색</button>
+    </div>
+    <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-top:8px; font-size:13px;" class="muted">
+      <label>반경 <select id="gasRadius"><option value="1000">1km</option><option value="2000">2km</option><option value="3000" selected>3km</option><option value="5000">5km</option></select></label>
+      <label><input type="checkbox" id="gasSelf" /> 셀프 주유소만</label>
+      <label><input type="checkbox" id="gasLpg" /> LPG 충전소도 함께</label>
+    </div>
+    <div id="gasResult" style="margin-top:10px;"></div>
+    <div class="row" style="margin-top:10px;"><button class="btn secondary" type="button" id="gasMapBtn" onclick="gasToggleMap()">🗺 지도로 보기</button></div>
+    <div id="gasMapWrap" class="hidden" style="margin-top:8px;">
+      <div id="gasMap" style="height:420px; border-radius:10px; border:1px solid var(--border); z-index:0;"></div>
+      <div class="muted" style="font-size:12px; margin-top:4px;">색깔 = 브랜드 (빨강 SK · 초록 GS · 노랑 S-OIL · 파랑 현대 · 보라 알뜰·농협) · 파란 점 = 검색 위치</div>
+    </div></div>`;
+  before.after(sec);
+  sec.querySelector("#gasPlace").addEventListener("keydown", e => { if (e.key === "Enter") gasByPlace(); });
+  sec.querySelector("#gasSelf").addEventListener("change", () => { gasRender(); if (gasMapOpen()) gasDrawMap(); });
+  sec.querySelector("#gasLpg").addEventListener("change", e => { gasState.lpg = e.target.checked; if (gasState.center) gasSearch(gasState.center); });
+  sec.querySelector("#gasRadius").addEventListener("change", () => { if (gasState.center) gasSearch(gasState.center); });
+  const tabs = document.querySelector("header .tabs");
+  const b = document.createElement("button");
+  b.className = "tab-btn"; b.dataset.tab = "tab-gas"; b.textContent = "⛽ 주변 주유소";
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn[data-tab]").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+    b.classList.add("active");
+    sec.classList.remove("hidden");
+    if (gasState.map) setTimeout(() => gasState.map.invalidateSize(), 60);
+  });
+  if (tabs) tabs.appendChild(b);
+})();
+
+
+// =====================================================================
 // 🧭 메뉴 다시 구성: 광주 시내버스 · 지도·길찾기 · 열차 · 고속·시외버스
 // =====================================================================
 const MAIN_NAV = [
   { k: "bus", ic: "🚌", t: "광주 시내버스", d: "도착·위치·정류장", subs: [["tab-easy", "🔍 버스·정류장 검색"], ["tab-tago", "📍 버스 위치·주변 정류장"], ["tab-station", "⏱ 정류장 도착 정보"], ["tab-route", "📋 노선 자세히"], ["tab-xfer", "🔁 환승 검색"]] },
-  { k: "map", ic: "🗺", t: "지도·길찾기", d: "길찾기·내 위치", subs: [["tab-shortest", "🧭 길찾기"], ["tab-map", "📍 지도·내 위치"]] },
+  { k: "map", ic: "🗺", t: "지도·길찾기", d: "길찾기·내 위치·주유소", subs: [["tab-shortest", "🧭 길찾기"], ["tab-map", "📍 지도·내 위치"], ["tab-gas", "⛽ 주변 주유소"]] },
   { k: "train", ic: "🚄", t: "열차", d: "KTX·SRT·무궁화", subs: [["tab-train", "🚄 열차 시간표"]] },
   { k: "exp", ic: "🚍", t: "고속·시외버스", d: "시간표·실시간 도착", subs: [["tab-expbus", "🚍 고속·시외버스"]] },
   { k: "med", ic: "💊", t: "약국·병원", d: "주변 약국·병의원", subs: [["tab-med", "💊 주변 약국·병원"]] }
@@ -2766,13 +2949,13 @@ const MAIN_NAV = [
     #mainNav .mn .t{font-size:15px;font-weight:800;display:block;white-space:nowrap;}
     #mainNav .mn .d{font-size:11px;opacity:.8;display:block;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
     #mainNav .mn.on{background:#fff;color:#1e3a8a;box-shadow:0 4px 14px rgba(0,0,0,.18);}
-    #subNav{display:flex;gap:6px;margin-top:10px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none;}
+    #subNav{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;}
     #subNav::-webkit-scrollbar{display:none;}
     #subNav .sn{border:1px solid rgba(255,255,255,.35);background:transparent;color:#fff;border-radius:20px;padding:7px 14px;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap;}
     #subNav .sn.on{background:#fff;color:#1e3a8a;border-color:#fff;font-weight:800;}
     #subNav:empty{display:none;}
     body.locked #mainNav, body.locked #subNav{display:none !important;}
-    @media (max-width:560px){#mainNav{gap:6px;} #mainNav .mn{padding:10px 2px 8px;} #mainNav .mn .i{font-size:22px;} #mainNav .mn .t{font-size:11px;letter-spacing:-.6px;white-space:normal;word-break:keep-all;} #mainNav .mn .d{display:none;}}
+    @media (max-width:560px){#mainNav{gap:6px;} #mainNav .mn{padding:10px 2px 8px;} #mainNav .mn .i{font-size:22px;} #mainNav .mn .t{font-size:11px;letter-spacing:-.6px;white-space:normal;word-break:keep-all;} #mainNav .mn .d{display:none;} #subNav{gap:5px;} #subNav .sn{padding:6px 10px;font-size:13px;}}
   `;
   document.head.appendChild(st);
   const nav = document.createElement("div");
