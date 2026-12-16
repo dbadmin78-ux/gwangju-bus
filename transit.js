@@ -3465,3 +3465,93 @@ function acAttachPlan(id, which) {
 }
 acAttachPlan("planStartText", "start");
 acAttachPlan("planEndText", "end");
+
+
+// =====================================================================
+// 🔎 버스 번호·정류장 이름 자동완성 (실제 광주 BIS 노선·정류장 자료)
+// =====================================================================
+function busAcList(q, opt) {
+  const raw = String(q || "").trim();
+  if (!raw) return [];
+  const out = [];
+  if (opt.lines) {
+    const n = normalizeBusNum(raw.replace(/번$/, ""));
+    const rank = s => (s === n ? 0 : s.startsWith(n) ? 1 : 2);
+    (state.lines || []).filter(l => normalizeBusNum(l.LINE_NAME).includes(n) || (n.length >= 2 && `${l.DIR_UP_NAME}${l.DIR_DOWN_NAME}`.includes(raw)))
+      .sort((a, b) => rank(normalizeBusNum(a.LINE_NAME)) - rank(normalizeBusNum(b.LINE_NAME)) || normalizeBusNum(a.LINE_NAME).localeCompare(normalizeBusNum(b.LINE_NAME), "ko", { numeric: true }))
+      .slice(0, opt.stops ? 5 : 10).forEach(l => out.push({ kind: "line", l }));
+  }
+  if (opt.stops) {
+    const k = raw.replace(/\s+/g, "").toLowerCase();
+    searchStations(raw, 60).filter(s => String(s.BUSSTOP_NAME || "").replace(/\s+/g, "").toLowerCase().includes(k) || String(s.ARS_ID) === raw)
+      .slice(0, opt.lines ? 7 : 10).forEach(s => out.push({ kind: "stop", s }));
+  }
+  return out;
+}
+function busAcAttach(id, opt) {
+  const inp = document.getElementById(id);
+  if (!inp || inp.dataset.bac) return;
+  inp.dataset.bac = "1";
+  inp.removeAttribute("list");
+  inp.setAttribute("autocomplete", "off");
+  const wrap = inp.parentElement;
+  if (getComputedStyle(wrap).position === "static") wrap.style.position = "relative";
+  const dd = document.createElement("div");
+  dd.className = "ac-dd";
+  dd.style.cssText = "position:absolute;z-index:2000;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.15);max-height:340px;overflow:auto;display:none;color:var(--text);text-align:left;";
+  inp.after(dd);
+  let list = [], idx = -1;
+  const hl = (s, q) => { s = String(s || ""); const i = q ? s.indexOf(q) : -1; return i < 0 ? esc(s) : esc(s.slice(0, i)) + `<b style="color:var(--primary);">${esc(q)}</b>` + esc(s.slice(i + q.length)); };
+  const close = () => { dd.style.display = "none"; idx = -1; };
+  const paint = () => {
+    const q = inp.value.trim().replace(/번$/, "");
+    dd.style.top = (inp.offsetTop + inp.offsetHeight + 4) + "px"; dd.style.left = inp.offsetLeft + "px"; dd.style.width = Math.max(inp.offsetWidth, 260) + "px";
+    if (!list.length) { dd.innerHTML = `<div class="muted" style="padding:10px 12px;font-size:13px;">「${esc(inp.value.trim())}」와(과) 맞는 ${opt.lines && opt.stops ? "버스·정류장" : opt.lines ? "버스 번호" : "정류장"}이 없어요.</div>`; dd.style.display = "block"; return; }
+    let lastKind = "";
+    dd.innerHTML = list.map((x, k) => {
+      const head = opt.lines && opt.stops && x.kind !== lastKind ? `<div style="padding:5px 12px;font-size:12px;font-weight:800;color:var(--muted, #6b7280);background:#f8fafc;">${x.kind === "line" ? "🚌 버스" : "🚏 정류장"}</div>` : "";
+      lastKind = x.kind;
+      const sel = k === idx ? "background:#eff6ff;" : "";
+      if (x.kind === "line") {
+        const l = x.l, c = (typeof NV_KIND_COLOR !== "undefined" && NV_KIND_COLOR[String(l.LINE_KIND)]) || "#1f6feb";
+        return head + `<div data-bac="${k}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f1f5f9;${sel}">
+          <span style="display:inline-block;min-width:44px;text-align:center;background:${c};color:#fff;border-radius:6px;padding:1px 6px;font-weight:800;font-size:14px;">${hl(l.LINE_NAME, q)}</span>
+          <span style="font-size:12px;color:${c};font-weight:700;"> ${esc(kindShort(l.LINE_KIND))}</span>
+          <div class="muted" style="font-size:12px;margin-top:2px;">${esc(l.DIR_UP_NAME)} ↔ ${esc(l.DIR_DOWN_NAME)}${l.RUN_INTERVAL ? ` · 배차 ${esc(l.RUN_INTERVAL)}분` : ""}</div></div>`;
+      }
+      const s = x.s;
+      return head + `<div data-bac="${k}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f1f5f9;${sel}">
+        <div style="font-size:14px;font-weight:700;">🚏 ${hl(s.BUSSTOP_NAME, inp.value.trim())}</div>
+        <div class="muted" style="font-size:12px;">정류장 번호 ${esc(s.ARS_ID || "-")}${s.NEXT_BUSSTOP ? ` · ${esc(s.NEXT_BUSSTOP)} 방면` : ""}</div></div>`;
+    }).join("");
+    dd.style.display = "block";
+  };
+  const pick = x => {
+    close();
+    if (x.kind === "line") { inp.value = x.l.LINE_NAME; opt.onLine && opt.onLine(x.l); }
+    else { inp.value = x.s.BUSSTOP_NAME; opt.onStop && opt.onStop(x.s); }
+  };
+  inp.addEventListener("input", () => { list = busAcList(inp.value, opt); idx = -1; if (inp.value.trim()) paint(); else close(); });
+  inp.addEventListener("focus", () => { if (inp.value.trim()) { list = busAcList(inp.value, opt); paint(); } });
+  inp.addEventListener("keydown", e => {
+    if (dd.style.display === "none" || !list.length) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); idx = Math.min(list.length - 1, idx + 1); paint(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); idx = Math.max(0, idx - 1); paint(); }
+    else if (e.key === "Enter" && idx >= 0) { e.preventDefault(); e.stopImmediatePropagation(); pick(list[idx]); }
+    else if (e.key === "Escape") close();
+  }, true);
+  dd.addEventListener("mousedown", e => e.preventDefault());
+  dd.addEventListener("click", e => { const el = e.target.closest("[data-bac]"); if (el) pick(list[+el.dataset.bac]); });
+  inp.addEventListener("blur", () => setTimeout(close, 150));
+}
+busAcAttach("easyQuery", { lines: true, stops: true, onLine: l => { clearTimeout(debounceTimers.easy); easyOpenLine(l.LINE_ID); }, onStop: s => { clearTimeout(debounceTimers.easy); easyOpenStop(s.BUSSTOP_ID); } });
+busAcAttach("stationQuery", { stops: true, onStop: s => {
+  clearTimeout(debounceTimers.station);
+  const others = searchStations(s.BUSSTOP_NAME).filter(x => String(x.BUSSTOP_ID) !== String(s.BUSSTOP_ID));
+  fillStationSelect("stationIdSelect", [s, ...others]);
+  $("stationIdSelect").value = String(s.BUSSTOP_ID);
+  $("stationMatchInfo").textContent = `「${s.BUSSTOP_NAME}」 (정류장 번호 ${s.ARS_ID || "-"}) 도착 정보예요.`;
+  loadArriveInfo(String(s.BUSSTOP_ID));
+} });
+busAcAttach("routeQuery", { lines: true, onLine: l => { renderLines(); selectLine(l); } });
+busAcAttach("tagoBusNo", { lines: true, onLine: () => tagoFindRoute() });
