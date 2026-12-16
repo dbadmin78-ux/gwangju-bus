@@ -1103,7 +1103,7 @@ function attachPoi(m, listId, centerFn) {
     else if (ctl.on && ctl.grp === g) { ctl.on = false; } // 같은 분류를 한 번 더 누르면 지도에서 사라져요
     else { ctl.on = true; ctl.grp = g; ctl.fitNext = g !== "all"; }
     paintBar();
-    if (!ctl.on || g === "er" || !(ctl.last && ctl.last.length)) refresh(); else draw(ctl.last);
+    if (!ctl.on || ["er", "hosp", "pharm"].includes(g) || !(ctl.last && ctl.last.length)) refresh(); else draw(ctl.last);
   });
   ctl.paintBar = paintBar;
   setTimeout(paintBar, 0);
@@ -1168,11 +1168,12 @@ function attachPoi(m, listId, centerFn) {
   const refresh = async () => {
     const my = ++ctl.seq;
     if (!ctl.on) { draw([]); return; }
-    if (ctl.grp === "er" && m.getZoom() < 16) {
-      renderList([], "24시간 응급진료 병원을 찾는 중이에요...");
+    if (["er", "hosp", "pharm"].includes(ctl.grp) && m.getZoom() < 16) {
+      // 병·의원·약국·응급진료는 지도를 축소해도 국립중앙의료원 자료로 바로 보여 줘요
+      renderList([], ctl.grp === "er" ? "24시간 응급진료 병원을 찾는 중이에요..." : `${POI_GROUPS[ctl.grp]} 정보를 불러오는 중이에요...`);
       const ctr = (centerFn && centerFn()) || m.getCenter();
-      const er = await erFetch(ctr.lat, ctr.lng);
-      if (my === ctl.seq) draw(er);
+      const list = ctl.grp === "er" ? await erFetch(ctr.lat, ctr.lng) : await nmcPoiFetch(ctl.grp, ctr.lat, ctr.lng);
+      if (my === ctl.seq) draw(list);
       return;
     }
     if (m.getZoom() < 16 && ctl.grp !== "all" && ctl.last && ctl.last.length) { draw(ctl.last); return; }
