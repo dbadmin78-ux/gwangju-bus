@@ -3305,3 +3305,91 @@ function showNearbyStops() {
   };
   new MutationObserver(() => decorate()).observe(box, { childList: true });
 })();
+
+
+// =====================================================================
+// 🔎 지도 검색창 자동완성: 입력하는 동안 실제 장소·주소 후보를 보여 줘요 (브이월드 검색 API)
+// =====================================================================
+async function acSearch(q, c) {
+  const bbox = c ? `${(c.lng - 0.3).toFixed(4)},${(c.lat - 0.3).toFixed(4)},${(c.lng + 0.3).toFixed(4)},${(c.lat + 0.3).toFixed(4)}` : VW_NEAR_BOX;
+  const jobs = [
+    vwJsonp({ query: q, type: "place", size: 7, bbox }, 6000).then(r => vwItems(r).map(i => ({ ...vwNorm(i, "place"), kind: "place" }))),
+    vwJsonp({ query: q, type: "address", category: "road", size: 5 }, 6000).then(r => vwItems(r).map(i => ({ ...vwNorm(i, "address"), kind: "addr" }))),
+    vwJsonp({ query: q, type: "district", category: "L4", size: 3 }, 6000).then(r => vwItems(r).map(i => ({ id: "d" + i.id, name: i.title, addr: "", cat: "행정구역", lat: Number(i.point && i.point.y), lng: Number(i.point && i.point.x), kind: "area" })))
+  ];
+  if (/\d/.test(q)) jobs.push(vwJsonp({ query: q, type: "address", category: "parcel", size: 4 }, 6000).then(r => vwItems(r).map(i => ({ ...vwNorm(i, "address"), kind: "addr" }))));
+  const parts = await Promise.all(jobs.map(j => j.catch(() => [])));
+  const seen = new Set(), qk = q.replace(/\s/g, "");
+  const out = parts.flat().filter(x => x && x.lat && x.lng && x.name && (x.kind === "place" || !c || (Math.abs(x.lat - c.lat) < 0.5 && Math.abs(x.lng - c.lng) < 0.6)) && !/진출입시설/.test(x.cat || "") && !seen.has(x.name + x.addr) && seen.add(x.name + x.addr));
+  const score = x => (x.name.replace(/\s/g, "").startsWith(qk) ? 0 : x.name.replace(/\s/g, "").includes(qk) ? 1 : 2) + (x.kind === "area" ? -0.5 : 0);
+  return out.sort((a, b) => score(a) - score(b)).slice(0, 10);
+}
+function acAttach(box) {
+  const inp = box.querySelector('input[type="search"]'), form = box.querySelector("form");
+  if (!inp || inp.dataset.ac) return;
+  inp.dataset.ac = "1";
+  inp.setAttribute("autocomplete", "off");
+  form.style.position = "relative";
+  const dd = document.createElement("div");
+  dd.className = "ac-dd";
+  dd.style.cssText = "position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:2000;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.15);max-height:320px;overflow:auto;display:none;";
+  form.appendChild(dd);
+  let seq = 0, tmr = null, list = [], idx = -1;
+  const hl = (s, q) => { const i = s.indexOf(q); return i < 0 ? esc(s) : esc(s.slice(0, i)) + `<b style="color:var(--primary);">${esc(q)}</b>` + esc(s.slice(i + q.length)); };
+  const close = () => { dd.style.display = "none"; idx = -1; };
+  const paint = q => {
+    if (!list.length) { dd.innerHTML = `<div class="muted" style="padding:10px 12px;font-size:13px;">「${esc(q)}」로 시작하는 장소·주소가 없어요.</div>`; dd.style.display = "block"; return; }
+    dd.innerHTML = list.map((x, k) => `<div data-ac="${k}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f1f5f9;font-size:14px;${k === idx ? "background:#eff6ff;" : ""}">
+      <div>${x.kind === "addr" ? "🏠" : x.kind === "area" ? "🗺" : "📍"} ${hl(x.name, q)}</div>
+      <div class="muted" style="font-size:12px;">${esc(x.kind === "area" ? "동네" : (x.cat || "").split(" > ").slice(-1)[0] || "주소")}${x.addr && x.addr !== x.name ? ` · ${esc(x.addr)}` : ""}</div></div>`).join("");
+    dd.style.display = "block";
+  };
+  const pick = x => {
+    close();
+    inp.value = x.name;
+    const res = box.querySelector(".vwres");
+    if (res) res.innerHTML = "";
+    // 지도에서 바로 보여 주기
+    const mapEl = box.nextElementSibling;
+    const st = [mapState, planState].find(s => s && s.map && s.map.getContainer() === mapEl);
+    const m = st && st.map;
+    if (!m) { form.requestSubmit(); return; }
+    if (acAttach.layer) { try { acAttach.layer.remove(); } catch {} }
+    acAttach.layer = L.marker([x.lat, x.lng]).addTo(m).bindPopup(`<strong>${x.kind === "addr" ? "🏠" : "📍"} ${esc(x.name)}</strong>${x.addr && x.addr !== x.name ? `<br>${esc(x.addr)}` : ""}<br><a href="${roadviewUrl(x.lat, x.lng)}" target="_blank" rel="noopener">📷 거리 사진(로드뷰)</a>${st === planState ? `<div style="margin-top:6px;"><button type="button" class="btn small" data-acpt="start">🟢 출발지로</button> <button type="button" class="btn secondary small" data-acpt="end">🔴 도착지로</button></div>` : ""}`);
+    acAttach.layer.on("popupopen", ev => ev.popup.getElement().querySelectorAll("[data-acpt]").forEach(b => b.onclick = () => { planSetPoint(b.dataset.acpt, { lat: x.lat, lng: x.lng }, x.name); m.closePopup(); }));
+    m.setView([x.lat, x.lng], x.kind === "area" ? 15 : Math.max(m.getZoom(), 17));
+    acAttach.layer.openPopup();
+    m.getContainer().scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+  inp.addEventListener("input", () => {
+    clearTimeout(tmr);
+    const q = inp.value.trim();
+    if (q.length < 2 || !vworldKey()) { close(); return; }
+    tmr = setTimeout(async () => {
+      const my = ++seq;
+      dd.innerHTML = `<div class="muted" style="padding:10px 12px;font-size:13px;">찾는 중...</div>`; dd.style.display = "block";
+      const mapEl = box.nextElementSibling;
+      const st = [mapState, planState].find(s => s && s.map && s.map.getContainer() === mapEl);
+      const c = st && st.map ? st.map.getCenter() : { lat: 35.1595, lng: 126.8526 };
+      const r = await acSearch(q, { lat: c.lat, lng: c.lng });
+      if (my !== seq || inp.value.trim() !== q) return;
+      list = r; idx = -1; paint(q);
+    }, 300);
+  });
+  inp.addEventListener("keydown", e => {
+    if (dd.style.display === "none" || !list.length) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); idx = Math.min(list.length - 1, idx + 1); paint(inp.value.trim()); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); idx = Math.max(0, idx - 1); paint(inp.value.trim()); }
+    else if (e.key === "Enter" && idx >= 0) { e.preventDefault(); pick(list[idx]); }
+    else if (e.key === "Escape") close();
+  });
+  dd.addEventListener("mousedown", e => e.preventDefault());
+  dd.addEventListener("click", e => { const el = e.target.closest("[data-ac]"); if (el) pick(list[+el.dataset.ac]); });
+  inp.addEventListener("blur", () => setTimeout(close, 150));
+  form.addEventListener("submit", close);
+}
+(() => {
+  const scan = () => document.querySelectorAll('[id$="Search"] form input[type="search"]').forEach(i => acAttach(i.closest('[id$="Search"]')));
+  scan();
+  new MutationObserver(scan).observe(document.querySelector("main") || document.body, { childList: true, subtree: true });
+})();
