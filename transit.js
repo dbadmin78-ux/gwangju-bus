@@ -715,8 +715,10 @@ function planShowOnMap(i) {
       L.polyline(path, { color: c, weight: sub ? 8 : 6, opacity: 0.85 }).addTo(lay).bindTooltip(nm, { sticky: true });
       path.forEach((p, x) => { if (x > 0 && x < path.length - 1) L.circleMarker(p, { radius: 3, color: c, fillColor: "#fff", fillOpacity: 1, weight: 2 }).addTo(lay); });
       const a = path[0], b = path[path.length - 1];
-      if (a) L.marker(a, { icon: L.divIcon({ className: "", html: `<div style="background:${c};color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;">${sub ? "🚇" : "🚏"} ${esc(nm)} 타기</div>`, iconAnchor: [0, 22] }) }).addTo(lay).bindPopup(`<strong>${esc(l.stops[0].BUSSTOP_NAME)}</strong><br>${esc(nm)} 타는 곳`);
-      if (b) L.marker(b, { icon: L.divIcon({ className: "", html: `<div style="background:#111827;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;white-space:nowrap;">🔔 내리기</div>`, iconAnchor: [0, 22] }) }).addTo(lay).bindPopup(`<strong>${esc(l.stops[l.stops.length - 1].BUSSTOP_NAME)}</strong><br>${esc(nm)} 내리는 곳`);
+      if (a && !sub && typeof busSignIcon === "function") L.marker(a, { icon: busSignIcon(c, true), zIndexOffset: 300 }).addTo(lay);
+      if (b && !sub && typeof busSignIcon === "function") L.marker(b, { icon: busSignIcon("#374151", false), zIndexOffset: 300 }).addTo(lay);
+      if (a) L.marker(a, { icon: L.divIcon({ className: "", html: `<div style="background:${c};color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;">${sub ? "🚇" : "🚏"} ${esc(nm)} 타기</div>`, iconAnchor: [-14, 36] }) }).addTo(lay).bindPopup(`<strong>${esc(l.stops[0].BUSSTOP_NAME)}</strong><br>${esc(nm)} 타는 곳`);
+      if (b) L.marker(b, { icon: L.divIcon({ className: "", html: `<div style="background:#111827;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;white-space:nowrap;">🔔 내리기</div>`, iconAnchor: [-10, 30] }) }).addTo(lay).bindPopup(`<strong>${esc(l.stops[l.stops.length - 1].BUSSTOP_NAME)}</strong><br>${esc(nm)} 내리는 곳`);
       pts.push(...path);
     }
   });
@@ -1790,3 +1792,37 @@ function planHistoryRender() {
     planHistoryRender();
   }
 })();
+
+
+// =====================================================================
+// 🚏 지도 위 버스정류장 표시: 동그라미 → 버스 정류장 표지판 아이콘
+// =====================================================================
+function busSignSvg(c, w, h) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 24 34" style="display:block;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.45));">
+    <rect x="10.8" y="15" width="2.4" height="18" rx="1" fill="#4b5563"/>
+    <ellipse cx="12" cy="33" rx="4" ry="1" fill="rgba(0,0,0,.25)"/>
+    <rect x="1.5" y="1" width="21" height="17" rx="3.5" fill="${c}" stroke="#fff" stroke-width="1.6"/>
+    <rect x="6" y="4" width="12" height="10" rx="2.2" fill="#fff"/>
+    <rect x="7.4" y="5.4" width="9.2" height="4" rx=".8" fill="${c}"/>
+    <rect x="7.4" y="10.3" width="2.2" height="1.4" rx=".5" fill="${c}"/>
+    <rect x="14.4" y="10.3" width="2.2" height="1.4" rx=".5" fill="${c}"/>
+    <rect x="7.2" y="14" width="2" height="1.6" rx=".5" fill="#fff"/>
+    <rect x="14.8" y="14" width="2" height="1.6" rx=".5" fill="#fff"/>
+  </svg>`;
+}
+function busSignIcon(c, big) {
+  const w = big ? 30 : 20, h = Math.round(w * 34 / 24);
+  return L.divIcon({ className: "", html: busSignSvg(c, w, h), iconSize: [w, h], iconAnchor: [w / 2, h - 1], popupAnchor: [0, -h + 4], tooltipAnchor: [w / 2, -h / 2] });
+}
+function addStopMarker(layer, s, style) {
+  const ll = stopLatLng(s);
+  if (!ll) return null;
+  const big = ((style && style.radius) || 6) >= 7;
+  const fc = style && style.fillColor && !/^#fff(fff)?$/i.test(style.fillColor) ? style.fillColor : null;
+  const c = big ? "#1f6feb" : (fc || (style && style.color) || "#1f6feb");
+  const mk = L.marker(ll, { icon: busSignIcon(c, big), zIndexOffset: big ? 400 : 0, riseOnHover: true }).addTo(layer);
+  if (s.BUSSTOP_NAME) mk.bindTooltip(esc(s.BUSSTOP_NAME), { direction: "top", offset: [0, -6], className: "poi-tip" });
+  mk.bindPopup(() => stopPopupHtml(s));
+  mk.on("popupopen", () => fillPopupArrivals(s.BUSSTOP_ID));
+  return mk;
+}
