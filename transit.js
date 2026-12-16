@@ -936,8 +936,15 @@ function addBaseLayers(m) {
   kb.onAdd = () => {
     const d = L.DomUtil.create("button");
     d.style.cssText = "margin-bottom:4px;padding:4px 8px;border-radius:12px;border:none;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);font-size:12px;cursor:pointer;";
-    d.innerHTML = vworldKey() ? "🔑 지도 키" : "🔑 정밀 지도 켜기";
-    L.DomEvent.on(d, "click", e => { L.DomEvent.stop(e); vworldAskKey(); });
+    d.innerHTML = "🗺 정밀 지도 켜기";
+    L.DomEvent.on(d, "click", e => {
+      L.DomEvent.stop(e);
+      const want = "🗺 정밀 지도";
+      if (!t[want]) { vworldAskKey(); return; }
+      Object.entries(t).forEach(([nm, l]) => { if (nm !== want && m.hasLayer(l)) m.removeLayer(l); });
+      if (!m.hasLayer(t[want])) t[want].addTo(m);
+      try { localStorage.setItem("gjbis_basemap2", want); } catch {}
+    });
     return d;
   };
   kb.addTo(m);
