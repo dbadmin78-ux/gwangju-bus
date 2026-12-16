@@ -1635,7 +1635,7 @@ function vwAddress(lat, lng) {
 const NV_KIND_COLOR = { "1": "#e5484d", "2": "#1f6feb", "3": "#2b9a3e", "4": "#e8a400", "5": "#7c3aed" };
 const NV_SUBWAY = "#009088";
 function planLineColor(ln) { return isSub(ln) ? NV_SUBWAY : (NV_KIND_COLOR[String(ln.line.LINE_KIND)] || "#1f6feb"); }
-const nvBadge = (ln, big) => `<span class="nv-badge${big ? " big" : ""}" style="background:${planLineColor(ln)};">${isSub(ln) ? "🚇 1호선" : esc(ln.line.LINE_NAME)}</span>`;
+const nvBadge = (ln, big) => `<span class="nv-badge${big ? " big" : ""}" style="background:${planLineColor(ln)};">${isSub(ln) ? "🚇 1호선" : `🚌 ${esc(ln.line.LINE_NAME)}번`}</span>`;
 (() => {
   const st = document.createElement("style");
   st.textContent = `
@@ -1772,7 +1772,7 @@ function planCardHtml(j, i, tags) {
     if ((l.type === "access" || l.type === "egress" || l.type === "xfer") && l.d >= 30) segs.push({ m: walkMin(l.d), cls: "walk", t: `🚶${Math.max(1, Math.round(walkMin(l.d)))}분`, full: `🚶 도보 ${Math.max(1, Math.round(walkMin(l.d)))}분` });
     else if (l.type === "bus") {
       const nm = isSub(l.ln) ? "🚇1호선" : esc(l.ln.line.LINE_NAME);
-      segs.push({ m: l.minutes + l.wait, c: planLineColor(l.ln), t: nm, full: `${nm} ${Math.round(l.minutes)}분` });
+      segs.push({ m: l.minutes + l.wait, c: planLineColor(l.ln), cls: "bus", t: `${Math.round(l.minutes)}분`, full: `${isSub(l.ln) ? "🚇" : "🚌"} ${Math.round(l.minutes)}분` });
     }
   });
   const sum = segs.reduce((a, s) => a + s.m, 0) || 1;
@@ -1782,8 +1782,8 @@ function planCardHtml(j, i, tags) {
   const firstBus = buses.find(l => !isSub(l.ln));
   const walkBefore = l => { const k = j.legs.indexOf(l), p = j.legs[k - 1]; return p && (p.type === "access" || p.type === "xfer") && p.d >= 30 ? `<span class="muted" style="font-size:12px;white-space:nowrap;">🚶 ${Math.max(1, Math.round(walkMin(p.d)))}분 →</span>` : ""; };
   const eg = j.legs.find(l => l.type === "egress" && l.d >= 30);
-  const rides = `<div class="nv-rides">${buses.map((l, k) => `<div class="nv-ride">${walkBefore(l)}${nvBadge(l.ln)}<span><b>${esc(l.stops[0].BUSSTOP_NAME)}</b>${isSub(l.ln) && !/역$/.test(l.stops[0].BUSSTOP_NAME) ? "역" : ""} 승차</span>
-      <span class="muted" style="font-size:12px;">${l.stops.length - 1}${isSub(l.ln) ? "개 역" : "정류장"}</span>
+  const rides = `<div class="nv-rides">${buses.map((l, k) => `<div class="nv-ride">${walkBefore(l)}${nvBadge(l.ln)}<span class="nv-time">⏱ ${Math.max(1, Math.round(l.minutes))}분</span><span><b>${esc(l.stops[0].BUSSTOP_NAME)}</b>${isSub(l.ln) && !/역$/.test(l.stops[0].BUSSTOP_NAME) ? "역" : ""} 승차</span>
+      <span class="nv-cnt">· ${l.stops.length - 1}${isSub(l.ln) ? "개 역" : "정류장"} 이동</span>
       ${l === firstBus ? `<span class="nv-rt" data-plan-rt="${i}"></span>` : ""}</div>`).join("")}${eg ? `<div class="nv-ride"><span class="muted" style="font-size:12.5px;">하차 후 🚶 도보 ${Math.max(1, Math.round(walkMin(eg.d)))}분 (${fmtM(walkM(eg.d))}) → 🔴 도착</span></div>` : ""}</div>`;
   // 상세 타임라인
   const rows = [];
@@ -4043,3 +4043,43 @@ async function findShortestRoute() {
   catch (err) { road.innerHTML = `<div class="status-note err">${ROAD_MODES[mode].nm} 경로를 찾지 못했어요. 잠시 후 다시 해 보세요. (${esc(err.message || "")})</div>`; }
 }
 setTimeout(planModeBar, 0);
+
+
+// =====================================================================
+// 🧭 길찾기 입력칸 두 줄(출발 / 도착) + 대중교통 카드: 버스 번호와 시간 구분
+// =====================================================================
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .plan-od2{display:grid !important;grid-template-columns:1fr 44px;gap:0 8px;border:1.5px solid var(--border);border-radius:14px;padding:4px 8px 4px 12px;background:#fff;}
+  .plan-od2 > div:not(.plan-swap){grid-column:1;display:flex;align-items:center;gap:8px;min-height:50px;}
+  .plan-od2 > div:first-child{border-bottom:1px solid var(--border);}
+  .plan-od2 .lbl{margin:0 !important;flex:0 0 auto;font-size:14px;font-weight:800;white-space:nowrap;}
+  .plan-od2 input{flex:1;min-width:0;border:none !important;box-shadow:none !important;outline:none;font-size:16px;padding:10px 4px;background:transparent;}
+  .plan-od2 .plan-swap{grid-column:2;grid-row:1 / span 2;display:flex;align-items:center;justify-content:center;}
+  .plan-od2 .plan-swap button{width:40px;height:40px;border-radius:50%;border:1px solid var(--border);background:#f8f9fa;font-size:19px;cursor:pointer;}
+  .nv-ride{row-gap:4px;}
+  .nv-badge{font-size:14px;padding:3px 9px;border-radius:7px;}
+  .nv-time{display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:7px;border:1.5px solid #343a40;color:#111827;background:#fff;font-weight:800;font-size:13px;white-space:nowrap;}
+  .nv-cnt{font-size:12px;color:var(--muted);white-space:nowrap;}
+  .nv-seg.bus{font-size:12px;}
+  `;
+  document.head.appendChild(st);
+  const fix = () => {
+    const a = document.getElementById("planStartText"), b = document.getElementById("planEndText");
+    if (!a || !b) return;
+    const g = a.closest(".grid-2");
+    if (!g || g.classList.contains("plan-od2")) return;
+    g.classList.add("plan-od2");
+    const la = a.parentElement.querySelector(".lbl"), lb = b.parentElement.querySelector(".lbl");
+    if (la) la.textContent = "🟢 출발";
+    if (lb) lb.textContent = "🔴 도착";
+    a.placeholder = "출발지 입력 (예: 광주송정역)";
+    b.placeholder = "도착지 입력 (예: 국립아시아문화전당)";
+    const sw = document.createElement("div");
+    sw.className = "plan-swap";
+    sw.innerHTML = `<button type="button" title="출발·도착 바꾸기" onclick="planSwap()">⇅</button>`;
+    g.appendChild(sw);
+  };
+  fix(); setTimeout(fix, 500); setTimeout(fix, 2000);
+})();
