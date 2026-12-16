@@ -383,7 +383,7 @@ function taxiJourney(d) {
   return { taxiOnly: true, legs: [], walk: 0, ride: taxiMin(d), wait: 0, transfers: 0, buses: 0, total: taxiMin(d), road: d * 1.35 };
 }
 
-async function findShortestRoute() {
+async function findShortestRouteTransit() {
   const out = $("shortestResult");
   if (!planState.start || !planState.end) { out.innerHTML = `<p class="error">지도에서 ${!planState.start ? "🟢 출발지" : "🔴 도착지"}를 먼저 눌러 주세요.</p>`; return; }
   const straight = distM(llOf(planState.start), llOf(planState.end));
@@ -1694,10 +1694,11 @@ function nvSorted(kind) {
 }
 function nvRender(kind) {
   planState.nvKind = kind;
-  const list = nvSorted(kind);
+  const sorted = nvSorted(kind);
+  const list = [...sorted.filter(j => !j.offHours), ...sorted.filter(j => j.offHours)];
   planState.results = list;
   const all = planState.allResults.filter(j => !j.walkOnly && !j.taxiOnly);
-  const fastest = [...all].sort((a, b) => a.total - b.total)[0];
+  const fastest = [...all].filter(j => !j.offHours).sort((a, b) => a.total - b.total)[0];
   const leastWalk = [...all].sort((a, b) => a.walk - b.walk)[0];
   const fewestX = [...all].sort((a, b) => a.transfers - b.transfers || a.total - b.total)[0];
   const box = $("nvList");
@@ -1707,6 +1708,7 @@ function nvRender(kind) {
     if (j === fastest) tags.push("최소시간");
     if (j === fewestX && fewestX.transfers < (fastest ? fastest.transfers : 9)) tags.push("최소환승");
     if (j === leastWalk && j !== fastest) tags.push("최소도보");
+    if (j.offHours) tags.splice(0, tags.length, `🌙 ${j.offHours}`);
     return planCardHtml(j, i, tags);
   }).join("") : `<p class="muted" style="padding:16px 4px;">이 조건에 맞는 경로가 없어요.</p>`;
   document.querySelectorAll(".nv-tab").forEach(b => b.classList.toggle("on", b.dataset.k === kind));
@@ -1730,9 +1732,15 @@ function planRenderLocal(warn, straight, pre) {
     const k = j.legs.filter(l => l.type === "bus").map(l => lineName(l.ln)).join(">");
     if (seen.has(k)) return false; seen.add(k); return true;
   }).slice(0, 8);
+  // 지금 안 다니는 버스·지하철 경로는 표시하고 뒤로 보내요
+  uniq.forEach(j => { j.offHours = planOffHours(j); });
+  const runNow = uniq.filter(j => !j.offHours);
+  if (uniq.length && !runNow.length && !extras.some(x => x.taxiOnly)) extras.push(taxi);
   planState.allResults = [...uniq, ...extras];
+  planState.noRunNow = uniq.length > 0 && !runNow.length;
   const far = accessM > 1000 ? `<div class="status-note">가까운 정류장이 없어서 <strong>${accessM / 1000}km</strong> 안의 정류장·역까지 넓혀서 찾았어요.</div>` : "";
-  const none = !all.length ? `<div class="status-note err">이용할 수 있는 버스·지하철 경로를 찾지 못했어요. 걷거나 택시를 이용해 주세요.</div>` : "";
+  const none = !all.length ? `<div class="status-note err">이용할 수 있는 버스·지하철 경로를 찾지 못했어요. 걷거나 택시를 이용해 주세요.</div>`
+    : planState.noRunNow ? `<div class="status-note err">🌙 지금은 버스·지하철 운행 시간이 아니에요. 택시·자동차를 이용하거나, 아래 첫차 경로를 참고하세요.</div>` : "";
   out.innerHTML = warn + far + none + `
     <div class="nv-head"><div class="nv-od">🟢 ${esc(planState.start.name)} <span class="muted">→</span> 🔴 ${esc(planState.end.name)} <span class="muted" style="font-size:12px;">· 직선 ${fmtM(straight)}</span></div></div>
     ${all.length ? `<div class="nv-tabs">
@@ -1761,7 +1769,7 @@ function planCardHtml(j, i, tags) {
   // 구간 막대
   const segs = [];
   j.legs.forEach(l => {
-    if ((l.type === "access" || l.type === "egress" || l.type === "xfer") && l.d >= 30) segs.push({ m: walkMin(l.d), cls: "walk", t: "🚶", full: `🚶 ${Math.max(1, Math.round(walkMin(l.d)))}분` });
+    if ((l.type === "access" || l.type === "egress" || l.type === "xfer") && l.d >= 30) segs.push({ m: walkMin(l.d), cls: "walk", t: `🚶${Math.max(1, Math.round(walkMin(l.d)))}분`, full: `🚶 도보 ${Math.max(1, Math.round(walkMin(l.d)))}분` });
     else if (l.type === "bus") {
       const nm = isSub(l.ln) ? "🚇1호선" : esc(l.ln.line.LINE_NAME);
       segs.push({ m: l.minutes + l.wait, c: planLineColor(l.ln), t: nm, full: `${nm} ${Math.round(l.minutes)}분` });
@@ -1772,13 +1780,15 @@ function planCardHtml(j, i, tags) {
   // 타는 곳 요약
   const buses = j.legs.filter(l => l.type === "bus");
   const firstBus = buses.find(l => !isSub(l.ln));
-  const rides = `<div class="nv-rides">${buses.map((l, k) => `<div class="nv-ride">${nvBadge(l.ln)}<span><b>${esc(l.stops[0].BUSSTOP_NAME)}</b> ${isSub(l.ln) ? "역" : ""} 승차</span>
+  const walkBefore = l => { const k = j.legs.indexOf(l), p = j.legs[k - 1]; return p && (p.type === "access" || p.type === "xfer") && p.d >= 30 ? `<span class="muted" style="font-size:12px;white-space:nowrap;">🚶 ${Math.max(1, Math.round(walkMin(p.d)))}분 →</span>` : ""; };
+  const eg = j.legs.find(l => l.type === "egress" && l.d >= 30);
+  const rides = `<div class="nv-rides">${buses.map((l, k) => `<div class="nv-ride">${walkBefore(l)}${nvBadge(l.ln)}<span><b>${esc(l.stops[0].BUSSTOP_NAME)}</b>${isSub(l.ln) && !/역$/.test(l.stops[0].BUSSTOP_NAME) ? "역" : ""} 승차</span>
       <span class="muted" style="font-size:12px;">${l.stops.length - 1}${isSub(l.ln) ? "개 역" : "정류장"}</span>
-      ${l === firstBus ? `<span class="nv-rt" data-plan-rt="${i}"></span>` : ""}</div>`).join("")}</div>`;
+      ${l === firstBus ? `<span class="nv-rt" data-plan-rt="${i}"></span>` : ""}</div>`).join("")}${eg ? `<div class="nv-ride"><span class="muted" style="font-size:12.5px;">하차 후 🚶 도보 ${Math.max(1, Math.round(walkMin(eg.d)))}분 (${fmtM(walkM(eg.d))}) → 🔴 도착</span></div>` : ""}</div>`;
   // 상세 타임라인
   const rows = [];
   const row = (dotColor, title, body, lineColor, walkLine, fill) => rows.push({ dotColor, title, body, lineColor, walkLine, fill });
-  const pname = s => s.isSubway ? `${esc(s.BUSSTOP_NAME)}역` : esc(s.BUSSTOP_NAME);
+  const pname = s => s.isSubway && !/역$/.test(s.BUSSTOP_NAME) ? `${esc(s.BUSSTOP_NAME)}역` : esc(s.BUSSTOP_NAME);
   const acc = j.legs.find(l => l.type === "access");
   row("#03c75a", `출발 · ${esc(planState.start.name)}`, acc && acc.d >= 30 ? `도보 ${fmtMin(walkMin(acc.d))} · ${fmtM(walkM(acc.d))}` : "", null, true, true);
   j.legs.forEach((l, k) => {
@@ -3878,3 +3888,158 @@ async function areaSearchOn(m, q) {
   scan();
   new MutationObserver(scan).observe(document.querySelector("main") || document.body, { childList: true, subtree: true });
 })();
+
+
+// =====================================================================
+// 🧭 길찾기 2.0: 네이버처럼 「대중교통 · 자동차 · 도보 · 자전거」 나눠 보기
+//   - 대중교통: 운행 시간(첫차·막차) 반영, 지금 안 다니는 버스·지하철은 뒤로 보내고 표시
+//   - 자동차·도보·자전거: 실제 도로를 따라 계산 (OpenStreetMap 경로 서버)
+// =====================================================================
+const ROAD_MODES = {
+  car: { p: "routed-car", ic: "🚗", nm: "자동차", c: "#2563eb" },
+  foot: { p: "routed-foot", ic: "🚶", nm: "도보", c: "#16a34a" },
+  bike: { p: "routed-bike", ic: "🚲", nm: "자전거", c: "#f59f00" }
+};
+const SUBWAY_HOURS = [5 * 60 + 30, 24 * 60]; // 광주 도시철도 1호선 대략 05:30 ~ 24:00
+const roadCache = new Map();
+async function roadFetch(mode, s, e) {
+  const key = `${mode}:${s.lat.toFixed(5)},${s.lng.toFixed(5)}:${e.lat.toFixed(5)},${e.lng.toFixed(5)}`;
+  if (roadCache.has(key)) return roadCache.get(key);
+  const p = (async () => {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 12000);
+    try {
+      const r = await fetch(`https://routing.openstreetmap.de/${ROAD_MODES[mode].p}/route/v1/driving/${s.lng},${s.lat};${e.lng},${e.lat}?overview=full&geometries=geojson&steps=true&alternatives=true`, { signal: ctl.signal });
+      const j = await r.json();
+      if (j.code !== "Ok" || !j.routes || !j.routes.length) throw new Error(j.message || "경로 없음");
+      return j.routes;
+    } finally { clearTimeout(t); }
+  })();
+  roadCache.set(key, p);
+  p.catch(() => roadCache.delete(key));
+  return p;
+}
+const hmToMin = v => { const m = String(v || "").match(/(\d{1,2}):?(\d{2})/); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+// 이 경로의 버스·지하철이 지금 다니는지 확인 (안 다니면 이유를 글로 돌려줘요)
+function planOffHours(j) {
+  const d = new Date();
+  let t = d.getHours() * 60 + d.getMinutes();
+  for (const l of j.legs || []) {
+    if (l.type === "bus") {
+      t += l.wait || 0;
+      const tt = t % 1440;
+      if (isSub(l.ln)) {
+        if (tt < SUBWAY_HOURS[0] || tt >= SUBWAY_HOURS[1]) return `지하철 운행 종료 (첫차 05:30쯤)`;
+      } else {
+        const f = hmToMin(l.ln.line.FIRST_RUN_TIME), la = hmToMin(l.ln.line.LAST_RUN_TIME);
+        // 막차는 기점 출발 시각이라 중간 정류장은 1시간 정도 늦게까지 지나가요
+        if (f != null && la != null && (tt < f || tt > la + 60)) return `${l.ln.line.LINE_NAME}번 운행 종료 (첫차 ${l.ln.line.FIRST_RUN_TIME})`;
+      }
+      t += l.minutes || 0;
+    } else t += walkMin(l.d || 0);
+  }
+  return "";
+}
+// 택시 시간은 실제 도로 경로(자동차)가 있으면 그걸로
+function taxiJourney(d) {
+  const car = planState.carRoute;
+  if (car && planState.start && planState.end && car.key === planRoadKey()) {
+    const min = Math.round(car.duration / 60 * 1.15 + 2);
+    return { taxiOnly: true, legs: [], walk: 0, ride: min, wait: 0, transfers: 0, buses: 0, total: min, road: car.distance };
+  }
+  return { taxiOnly: true, legs: [], walk: 0, ride: taxiMin(d), wait: 0, transfers: 0, buses: 0, total: taxiMin(d), road: d * 1.35 };
+}
+const planRoadKey = () => `${planState.start.lat},${planState.start.lng}:${planState.end.lat},${planState.end.lng}`;
+function planModeBar() {
+  const res = document.getElementById("shortestResult");
+  if (!res) return;
+  let bar = document.getElementById("planModes");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "planModes";
+    bar.style.cssText = "display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:12px 0 8px;";
+    res.before(bar);
+    const road = document.createElement("div");
+    road.id = "roadResult";
+    res.after(road);
+  }
+  const mode = planState.mode || "transit";
+  const items = [["transit", "🚌", "대중교통"], ["car", "🚗", "자동차"], ["foot", "🚶", "도보"], ["bike", "🚲", "자전거"]];
+  bar.innerHTML = items.map(([k, ic, nm]) => {
+    const on = k === mode, sum = planState.modeSum && planState.modeSum[k];
+    return `<button type="button" data-mode="${k}" style="border:1.5px solid ${on ? "#1d4ed8" : "var(--border)"};background:${on ? "#1d4ed8" : "#fff"};color:${on ? "#fff" : "#111827"};border-radius:12px;padding:8px 4px;min-height:54px;cursor:pointer;font-weight:800;font-size:14px;line-height:1.25;">
+      <div style="font-size:19px;">${ic}</div>${nm}${sum ? `<div style="font-size:12px;font-weight:700;opacity:.9;">${sum}</div>` : ""}</button>`;
+  }).join("");
+  bar.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { planState.mode = b.dataset.mode; findShortestRoute(); });
+}
+const KO_TURN = { left: "좌회전", right: "우회전", "slight left": "왼쪽 방향", "slight right": "오른쪽 방향", "sharp left": "크게 좌회전", "sharp right": "크게 우회전", straight: "직진", uturn: "유턴" };
+function roadStepText(s) {
+  const m = s.maneuver || {}, road = s.name ? `「${s.name}」` : "";
+  if (m.type === "depart") return `출발 ${road ? road + " 방향" : ""}`;
+  if (m.type === "arrive") return "도착";
+  if (m.type === "roundabout" || m.type === "rotary") return `회전교차로에서 ${m.exit || ""}번째 출구 ${road}`;
+  const turn = KO_TURN[m.modifier] || "진행";
+  return `${turn} ${road}`.trim();
+}
+function roadRender(mode, routes) {
+  const box = document.getElementById("roadResult"), M = ROAD_MODES[mode];
+  planState.roadRoutes = routes;
+  const card = (r, i) => {
+    const min = Math.round(r.duration / 60 * (mode === "car" ? 1.15 : 1)) + (mode === "car" ? 2 : 0);
+    const arr = new Date(Date.now() + min * 60000);
+    const steps = (r.legs[0].steps || []).filter(s => s.distance > 15 || s.maneuver.type === "arrive");
+    return `<div class="nv-card" data-road="${i}" style="cursor:pointer;">
+      <div class="nv-top"><div class="nv-min">${Math.floor(min / 60) ? `${Math.floor(min / 60)}<small>시간</small> ` : ""}${min % 60}<small>분</small></div>
+        <div class="nv-arr">${hhmm(arr)} 도착</div><div class="nv-tags">${i === 0 ? `<span>${mode === "car" ? "추천" : "최단"}</span>` : `<span>다른 길 ${i}</span>`}</div></div>
+      <div class="nv-sub">${M.ic} <b>${M.nm}</b> · 거리 <b>${(r.distance / 1000).toFixed(1)}km</b>${mode === "car" ? " · 실시간 교통은 반영되지 않은 예상 시간이에요" : mode === "foot" ? " · 걷는 속도 시속 약 4~5km 기준" : " · 시속 약 15km 기준"}</div>
+      <div class="nv-bar"><div class="nv-seg" style="flex:1;background:${M.c};">${M.ic} ${M.nm} ${fmtMin(min)}</div></div>
+      ${steps.length ? `<details ${i === 0 ? "open" : ""} style="margin-top:8px;"><summary class="muted" style="cursor:pointer;font-size:13px;">길 안내 ${steps.length}단계</summary>
+        <ol style="margin:6px 0 0 18px;padding:0;font-size:13.5px;line-height:1.7;">${steps.map(s => `<li>${esc(roadStepText(s))} <span class="muted">${s.distance >= 1 && s.maneuver.type !== "arrive" ? fmtM(s.distance) : ""}</span></li>`).join("")}</ol></details>` : ""}
+    </div>`;
+  };
+  box.innerHTML = `<div class="nv-head"><div class="nv-od">🟢 ${esc(planState.start.name)} <span class="muted">→</span> 🔴 ${esc(planState.end.name)}</div></div>
+    ${routes.slice(0, 3).map(card).join("")}
+    <p class="nv-note">* 경로는 OpenStreetMap 도로 자료로 계산했어요.${mode === "car" ? " 출퇴근 시간에는 더 걸릴 수 있어요." : ""}</p>`;
+  box.querySelectorAll("[data-road]").forEach(c => c.onclick = e => { if (!e.target.closest("summary,details")) roadShowOnMap(Number(c.dataset.road)); });
+  roadShowOnMap(0);
+}
+function roadShowOnMap(i) {
+  const r = planState.roadRoutes && planState.roadRoutes[i];
+  if (!r || !planEnsureMap()) return;
+  const lay = planState.layer; lay.clearLayers();
+  const M = ROAD_MODES[planState.mode];
+  const ll = r.geometry.coordinates.map(([x, y]) => [y, x]);
+  L.polyline(ll, { color: "#fff", weight: 9, opacity: 0.9 }).addTo(lay);
+  L.polyline(ll, { color: M.c, weight: 6, opacity: 0.95, dashArray: planState.mode === "foot" ? "2 8" : null, lineCap: "round" }).addTo(lay);
+  planState.map.fitBounds(L.latLngBounds(ll), { padding: [30, 30] });
+  document.querySelectorAll("#roadResult [data-road]").forEach(c => c.style.outline = Number(c.dataset.road) === i ? "2px solid #1d4ed8" : "none");
+}
+async function findShortestRoute() {
+  planModeBar();
+  const res = document.getElementById("shortestResult"), road = document.getElementById("roadResult");
+  const mode = planState.mode || "transit";
+  if (!planState.start || !planState.end) return findShortestRouteTransit();
+  const s = planState.start, e = planState.end, key = planRoadKey();
+  if (planState.modeKey !== key) { planState.modeKey = key; planState.modeSum = {}; planState.carRoute = null; }
+  // 각 이동수단 예상 시간을 탭에 미리 보여 줘요
+  ["car", "foot", "bike"].forEach(m => roadFetch(m, s, e).then(rs => {
+    if (planState.modeKey !== key) return;
+    const min = Math.round(rs[0].duration / 60 * (m === "car" ? 1.15 : 1)) + (m === "car" ? 2 : 0);
+    planState.modeSum[m] = fmtMin(min);
+    if (m === "car") planState.carRoute = { key, duration: rs[0].duration, distance: rs[0].distance };
+    planModeBar();
+  }).catch(() => {}));
+  if (mode === "transit") {
+    road.innerHTML = ""; res.style.display = "";
+    try { const rs = await Promise.race([roadFetch("car", s, e), sleepMs(2500).then(() => null)]); if (rs) planState.carRoute = { key, duration: rs[0].duration, distance: rs[0].distance }; } catch {}
+    await findShortestRouteTransit();
+    const best = (planState.results || []).find(j => !j.walkOnly && !j.taxiOnly && !j.offHours);
+    if (best) { planState.modeSum.transit = fmtMin(best.total); planModeBar(); }
+    return;
+  }
+  res.style.display = "none";
+  if (typeof planHistorySave === "function") planHistorySave();
+  road.innerHTML = `<p class="muted">${ROAD_MODES[mode].ic} ${ROAD_MODES[mode].nm} 경로를 찾는 중이에요...</p>`;
+  try { roadRender(mode, await roadFetch(mode, s, e)); }
+  catch (err) { road.innerHTML = `<div class="status-note err">${ROAD_MODES[mode].nm} 경로를 찾지 못했어요. 잠시 후 다시 해 보세요. (${esc(err.message || "")})</div>`; }
+}
+setTimeout(planModeBar, 0);
