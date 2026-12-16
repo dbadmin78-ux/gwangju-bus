@@ -1116,10 +1116,10 @@ function attachPoi(m, listId, centerFn) {
     const C = { LATITUDE: ctr.lat, LONGITUDE: ctr.lng };
     const arr = pois.filter(p => p.name && (ctl.grp === "all" || p.grp === ctl.grp)).map(p => ({ p, d: distM(C, { LATITUDE: p.lat, LONGITUDE: p.lng }) })).sort((a, b) => a.d - b.d).slice(0, 40);
     const cnt = g => pois.filter(p => p.name && (g === "all" || p.grp === g)).length;
-    listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">${ctl.grp === "all" ? "🏪 가게·편의시설" : POI_GROUPS[ctl.grp]} <span style="color:var(--primary);">${cnt(ctl.grp)}곳</span> <span class="muted" style="font-size:12px; font-weight:400;">${c ? "내 위치" : "지도 가운데"} 기준 가까운 순 · ${typeof vworldKey === "function" && vworldKey() ? "브이월드 자료" : "OpenStreetMap 자료"}</span></h3>
-      ${ctl.grp === "er" ? `<p style="font-size:13px; margin:2px 0 8px; color:#dc2626; font-weight:700;">🚨 위급하면 바로 119에 전화하세요. 아래는 응급진료를 하는 병원(응급의료기관)이에요. 가까운 순, 국립중앙의료원 자료.</p>` : ""}
+    listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">${ctl.grp === "all" ? "🏪 가게·편의시설" : POI_GROUPS[ctl.grp]} <span style="color:var(--primary);">${cnt(ctl.grp)}곳</span> <span class="muted" style="font-size:12px; font-weight:400;">${c ? "내 위치" : "지도 가운데"} 기준 가까운 순 · ${["er", "hosp", "pharm"].includes(ctl.grp) ? "국립중앙의료원 자료" : typeof vworldKey === "function" && vworldKey() ? "브이월드 자료" : "OpenStreetMap 자료"}</span></h3>
+      ${ctl.grp === "er" ? `<p style="font-size:13px; margin:2px 0 8px; color:#dc2626; font-weight:700;">🚨 위급하면 바로 119에 전화하세요. 아래는 24시간 응급실을 운영하는 광주 병원(응급의료기관)이에요. 가까운 순이에요.</p>` : ""}
       ${(ctl.grp === "pharm" || ctl.grp === "hosp") && typeof medSearch === "function" ? `<div style="margin:2px 0 8px;"><button type="button" class="btn small" data-poimed="1">${ctl.grp === "pharm" ? "💊 이 주변 약국" : "🏥 이 주변 병원·의원"} 영업시간·전화번호까지 자세히 보기 →</button></div>` : ""}
-      ${arr.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px;">${arr.map(({ p, d }) => `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
+      ${arr.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px;">${arr.map(({ p, d }) => p.med ? poiMedRow(p, d) : `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
         <strong>${p.ic} ${esc(p.name)}</strong><br><span class="muted">${esc(p.cat)} · ${fmtM(d)}${p.t.opening_hours ? ` · 🕘 ${esc(String(p.t.opening_hours).slice(0, 24))}` : ""}</span></div>`).join("")}</div>`
         : `<p class="muted" style="font-size:13px;">이 근처에 등록된 장소가 아직 적어요. 가게 이름을 눌러 네이버지도·카카오맵에서도 찾아볼 수 있어요.</p>`}
       <p class="muted" style="font-size:12px;">지도를 더 확대하면 지도 위에 가게 아이콘이 더 많이 보여요. 리뷰·메뉴는 가게를 눌러 네이버지도·카카오맵 링크로 확인하세요.</p>`;
@@ -1169,7 +1169,7 @@ function attachPoi(m, listId, centerFn) {
     const my = ++ctl.seq;
     if (!ctl.on) { draw([]); return; }
     if (ctl.grp === "er" && m.getZoom() < 16) {
-      renderList([], "응급진료 병원을 찾는 중이에요...");
+      renderList([], "24시간 응급진료 병원을 찾는 중이에요...");
       const ctr = (centerFn && centerFn()) || m.getCenter();
       const er = await erFetch(ctr.lat, ctr.lng);
       if (my === ctl.seq) draw(er);
@@ -1186,12 +1186,13 @@ function attachPoi(m, listId, centerFn) {
     if (my !== ctl.seq) return;
     if (parts.every(v => v === null)) { renderList([], "가게 정보 서버가 바빠요. 잠시 후 지도를 조금 움직이면 다시 불러와요."); return; }
     let all = parts.flat().filter(Boolean);
-    if (ctl.grp === "er") {
-      renderList([], "응급진료 병원을 찾는 중이에요...");
+    if (ctl.grp === "er" || ctl.grp === "hosp" || ctl.grp === "pharm") {
+      renderList([], ctl.grp === "er" ? "24시간 응급진료 병원을 찾는 중이에요..." : `${POI_GROUPS[ctl.grp]} 정보를 불러오는 중이에요...`);
       const ctr = (centerFn && centerFn()) || m.getCenter();
-      const er = await erFetch(ctr.lat, ctr.lng);
+      const extra = ctl.grp === "er" ? await erFetch(ctr.lat, ctr.lng) : await nmcPoiFetch(ctl.grp, ctr.lat, ctr.lng);
       if (my !== ctl.seq) return;
-      all = all.concat(er);
+      // 병·의원·약국은 국립중앙의료원 자료(영업시간·전화 포함)로 바꿔서 보여 줘요
+      if (extra.length) all = all.filter(p => p.grp !== ctl.grp).concat(extra);
     }
     draw(all);
   };
@@ -3725,4 +3726,79 @@ function poiSetPlan(which, lat, lng, encName) {
   if (which === "end" && !planState.start && me) planSetPoint("start", { lat: me.lat, lng: me.lng }, "내 위치");
   if (planState.start && planState.end) findShortestRoute();
   setTimeout(() => { const el = document.getElementById(planState.start && planState.end ? "shortestResult" : "planMap"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }, 200);
+}
+
+
+// =====================================================================
+// 🏥 병·의원·약국·응급진료: 시간과 상관없이 보이도록 「지역 목록」 API로 바꾸기
+//    (위치 API는 지금 문 연 곳만 돌려줘서 밤에는 0곳이 나와요)
+// =====================================================================
+const NMC_GU = [["동구", 35.146, 126.923], ["서구", 35.152, 126.870], ["남구", 35.133, 126.902], ["북구", 35.174, 126.912], ["광산구", 35.140, 126.794]];
+const nmcReqCache = new Map();
+function nmcReq(path, params) {
+  const key = path + JSON.stringify(params);
+  if (!nmcReqCache.has(key)) {
+    const p = fetchApi(path, { ...params, pageNo: 1, numOfRows: 2000 }).then(t => medItems(t).filter(x => Number(x.wgs84Lat) && Number(x.wgs84Lon)))
+      .catch(e => { nmcReqCache.delete(key); throw e; });
+    nmcReqCache.set(key, p);
+  }
+  return nmcReqCache.get(key);
+}
+function nmcGuNear(lat, lng, n) {
+  return NMC_GU.map(g => [g[0], (g[1] - lat) ** 2 + ((g[2] - lng) * 0.82) ** 2]).sort((a, b) => a[1] - b[1]).slice(0, n).map(g => g[0]);
+}
+function nmcNorm(x, kind, lat, lng) {
+  const d = medTodayIdx(), s = x[`dutyTime${d}s`] || "", e = x[`dutyTime${d}c`] || "";
+  const la = Number(x.wgs84Lat), lo = Number(x.wgs84Lon);
+  const dist = distM({ LATITUDE: lat, LONGITUDE: lng }, { LATITUDE: la, LONGITUDE: lo });
+  return { ...x, kind, dutyDivName: x.dutyDivNam || (kind === "pharm" ? "약국" : "병원"), latitude: la, longitude: lo, startTime: s, endTime: e, distance: (dist / 1000).toFixed(2), er: x.dutyEryn === "1" };
+}
+// kind: pharm | hosp | er  → 가까운 순 목록
+async function nmcNearby(kind, lat, lng) {
+  const H = "/B552657/HsptlAsembySearchService/getHsptlMdcncListInfoInqire", P = "/B552657/ErmctInsttInfoInqireService/getParmacyListInfoInqire";
+  let jobs;
+  if (kind === "er") jobs = NMC_GU.flatMap(([g]) => ["A", "B"].map(z => nmcReq(H, { Q0: "전남광주통합특별시", Q1: g, QZ: z })));
+  else if (kind === "hosp") jobs = nmcGuNear(lat, lng, 2).map(g => nmcReq(H, { Q0: "전남광주통합특별시", Q1: g }));
+  else jobs = nmcGuNear(lat, lng, 2).flatMap(g => ["광주광역시", "전남광주통합특별시"].map(q0 => nmcReq(P, { Q0: q0, Q1: g })));
+  const parts = await Promise.all(jobs.map(j => j.catch(() => null)));
+  if (parts.every(p => p === null)) throw new Error("국립중앙의료원 정보를 불러오지 못했어요");
+  const seen = new Set();
+  return parts.flat().filter(x => x && !seen.has(x.hpid) && seen.add(x.hpid) && (kind !== "er" || x.dutyEryn === "1"))
+    .map(x => nmcNorm(x, kind, lat, lng)).sort((a, b) => a.distance - b.distance);
+}
+function nmcToPoi(x) {
+  const open = medOpenNow(x.startTime, x.endTime);
+  const ic = x.kind === "er" ? "🚑" : x.kind === "pharm" ? "💊" : /치과/.test(x.dutyDivName) ? "🦷" : /한의원|한방/.test(x.dutyDivName) ? "🌿" : "🏥";
+  const hours = x.kind === "er" ? "응급실 24시간 운영" : x.startTime ? `오늘 ${medHm(x.startTime)}~${medHm(x.endTime)}${open === true ? " (영업 중)" : open === false ? " (영업 종료)" : ""}` : "오늘 휴무·시간 정보 없음";
+  return { id: "n" + x.hpid, lat: x.latitude, lng: x.longitude, name: x.dutyName, ic, grp: x.kind, cat: x.kind === "er" ? `24시간 응급실 · ${x.dutyEmclsName || x.dutyDivName}` : x.dutyDivName,
+    t: { phone: x.dutyTel1, "addr:full": x.dutyAddr, opening_hours: hours }, med: { open: x.kind === "er" ? true : open, hours, plain: x.startTime ? `오늘 ${medHm(x.startTime)}~${medHm(x.endTime)}` : "오늘 휴무·시간 정보 없음", er: x.kind === "er" } };
+}
+async function erFetch(lat, lng) { try { return (await nmcNearby("er", lat, lng)).map(nmcToPoi); } catch { return []; } }
+async function nmcPoiFetch(kind, lat, lng) { try { return (await nmcNearby(kind, lat, lng)).slice(0, 150).map(nmcToPoi); } catch { return []; } }
+// 목록 한 줄을 네이버 지도처럼: 영업 상태 · 오늘 시간 · 전화 · 도착지로
+function poiMedRow(p, d) {
+  const m = p.med, st = m.er ? `<b style="color:#dc2626;">● 24시간 응급실</b>` : m.open === true ? `<b style="color:#16a34a;">● 영업 중</b>` : m.open === false ? `<b style="color:#868e96;">● 영업 종료</b>` : "";
+  const enc = encodeURIComponent(p.name).replace(/'/g, "%27");
+  return `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:10px; padding:8px 10px; font-size:13px; line-height:1.5;">
+    <strong style="font-size:14.5px;">${p.ic} ${esc(p.name)}</strong> <span class="muted" style="font-size:12px;">${esc(p.cat)}</span>
+    <div>${st} <span class="muted">${esc(m.er ? "" : m.plain)}${m.er ? "" : " · "}${fmtM(d)}</span></div>
+    <div class="muted" style="font-size:12px;">${esc(p.t["addr:full"] || "")}</div>
+    <div style="display:flex; gap:6px; margin-top:6px;" onclick="event.stopPropagation()">
+      ${p.t.phone ? `<a class="btn small secondary" style="text-decoration:none; display:inline-flex; align-items:center; min-height:34px;" href="tel:${esc(p.t.phone)}">📞 전화</a>` : ""}
+      <button type="button" class="btn small" style="background:#e03131; border-color:#e03131; color:#fff; min-height:34px;" onclick="poiSetPlan('end', ${p.lat}, ${p.lng}, '${enc}')">🔴 도착지로</button>
+    </div></div>`;
+}
+// 약국·병원 메뉴도 밤에 0곳이 나오지 않게 같은 방식으로
+async function medSearch(c) {
+  medState.center = c;
+  const K = MED_API[medState.kind], out = $("medResult");
+  out.innerHTML = `<p class="muted">「${esc(c.name)}」 주변 ${K.nm}을(를) 찾는 중...</p>`;
+  try {
+    medState.list = (await nmcNearby(medState.kind, c.lat, c.lng)).slice(0, 60);
+  } catch (e) {
+    out.innerHTML = errorHtml(`${K.nm} 정보를 불러오지 못했어요`, e);
+    return;
+  }
+  medRender();
+  if (medMapOpen()) medDrawMap();
 }
