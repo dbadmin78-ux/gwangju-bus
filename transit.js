@@ -908,13 +908,13 @@ const vworldKey = () => { try { return VWORLD_KEY || localStorage.getItem("gjbis
 const BASE_TILES = () => {
   const k = vworldKey(), t = {};
   if (k) {
-    const vw = (layer, ext) => L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${k}/${layer}/{z}/{y}/{x}.${ext}`, { maxZoom: 19, minZoom: 6, attribution: '&copy; <a href="https://www.vworld.kr" target="_blank">브이월드(국토교통부)</a>' });
+    const vw = (layer, ext) => L.tileLayer(`https://api.vworld.kr/req/wmts/1.0.0/${k}/${layer}/{z}/{y}/{x}.${ext}`, { maxNativeZoom: 19, maxZoom: 21, minZoom: 6, attribution: '&copy; <a href="https://www.vworld.kr" target="_blank">브이월드(국토교통부)</a>' });
     t["🗺 정밀 지도"] = vw("Base", "png");
     t["🛰 위성 + 이름"] = L.layerGroup([vw("Satellite", "jpeg"), vw("Hybrid", "png")]);
     t["🌙 어두운 지도"] = vw("midnight", "png");
   }
-  t["🗺 기본 지도"] = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' });
-  if (!k) t["🛰 위성 사진"] = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Tiles &copy; Esri" });
+  t["🗺 기본 지도"] = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxNativeZoom: 19, maxZoom: 21, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' });
+  if (!k) t["🛰 위성 사진"] = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxNativeZoom: 19, maxZoom: 21, attribution: "Tiles &copy; Esri" });
   return t;
 };
 function vworldAskKey() {
@@ -929,7 +929,9 @@ function addBaseLayers(m) {
   let pick = names[0];
   try { const s = localStorage.getItem("gjbis_basemap2"); if (s && t[s]) pick = s; } catch {}
   t[pick].addTo(m);
+  m.setMaxZoom(21); m._baseTiles = t;
   L.control.layers(t, null, { position: "topright", collapsed: true }).addTo(m);
+  addMapTools(m);
   m.on("baselayerchange", e => { try { localStorage.setItem("gjbis_basemap2", e.name); } catch {} });
   // 정밀 지도 키 버튼 / 키 오류 안내
   const kb = L.control({ position: "bottomleft" });
@@ -1024,6 +1026,7 @@ function poiPopup(p) {
     <span class="muted">${esc(p.cat)}${cz ? ` · ${esc(cz)}` : ""}${t.brand && t.brand !== p.name ? ` · ${esc(t.brand)}` : ""}</span>
     ${t.opening_hours ? `<br>🕘 ${esc(t.opening_hours)}` : ""}${t.phone || t["contact:phone"] ? `<br>📞 <a href="tel:${esc(t.phone || t["contact:phone"])}">${esc(t.phone || t["contact:phone"])}</a>` : ""}
     ${addr ? `<br>📍 ${esc(addr)}` : ""}${t.website ? `<br>🔗 <a href="${esc(t.website)}" target="_blank" rel="noopener">홈페이지</a>` : ""}
+    <br><a href="${roadviewUrl(p.lat, p.lng)}" target="_blank" rel="noopener">📷 거리 사진(로드뷰)</a>
     <br><a href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener">네이버지도</a> · <a href="https://map.kakao.com/link/search/${q}" target="_blank" rel="noopener">카카오맵</a>에서 리뷰·메뉴 보기</div>`;
 }
 const poiIcon = p => L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13],
@@ -1127,7 +1130,7 @@ function planEnsureMap() {
   addBaseLayers(m);
   L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
   planState.layer = L.layerGroup().addTo(m);
-  m.on("click", e => planSetPoint(planState.pick, { lat: e.latlng.lat, lng: e.latlng.lng }));
+  m.on("click", e => { if (m._photoMode) return; planSetPoint(planState.pick, { lat: e.latlng.lat, lng: e.latlng.lng }); });
   planState.map = m;
   planState.poi = attachPoi(m, null);
   planSetPickMode(planState.start ? "end" : "start");
@@ -1164,4 +1167,84 @@ function planEnsureMap() {
     };
     ["xferA", "xferB"].forEach(id => $(id).addEventListener("focus", fill));
   }
+})();
+
+
+// =====================================================================
+// 🔍 지도 크게 보기 · 더 확대(최대 21단계) · 📷 실제 거리 사진(로드뷰)
+// =====================================================================
+const roadviewUrl = (lat, lng) => `https://map.kakao.com/link/roadview/${lat.toFixed(6)},${lng.toFixed(6)}`;
+const streetviewUrl = (lat, lng) => `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat.toFixed(6)},${lng.toFixed(6)}`;
+function mapSwitchBase(m, name) {
+  const t = m._baseTiles || {};
+  if (!t[name]) return false;
+  Object.entries(t).forEach(([nm, l]) => { if (nm !== name && m.hasLayer(l)) m.removeLayer(l); });
+  if (!m.hasLayer(t[name])) t[name].addTo(m);
+  return true;
+}
+function mapPhotoPopup(m, ll) {
+  const { lat, lng } = ll;
+  const html = `<div style="min-width:190px; line-height:1.9;"><strong>📷 이 위치 실제 모습</strong><br>
+    <a href="${roadviewUrl(lat, lng)}" target="_blank" rel="noopener">📷 거리 사진 보기 (카카오 로드뷰)</a><br>
+    <a href="${streetviewUrl(lat, lng)}" target="_blank" rel="noopener">📷 거리 사진 보기 (구글 스트리트뷰)</a><br>
+    <a href="#" data-sat="1">🛰 위성 사진으로 크게 보기</a>
+    <div class="muted" style="font-size:11px; line-height:1.4;">거리 사진은 새 창(카카오맵/구글)에서 열려요. 큰길 위를 고르면 사진이 있을 확률이 높아요.</div></div>`;
+  const pop = L.popup({ maxWidth: 260 }).setLatLng(ll).setContent(html).openOn(m);
+  setTimeout(() => {
+    const a = pop.getElement() && pop.getElement().querySelector("[data-sat]");
+    if (a) a.onclick = ev => { ev.preventDefault(); if (!mapSwitchBase(m, "🛰 위성 + 이름")) mapSwitchBase(m, "🛰 위성 사진"); m.setView(ll, Math.max(m.getZoom(), 19)); };
+  }, 0);
+}
+function addMapTools(m) {
+  const box = L.control({ position: "topleft" });
+  const btnCss = "display:block;width:34px;height:34px;margin-top:6px;border:none;border-radius:8px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);font-size:17px;cursor:pointer;line-height:34px;padding:0;";
+  box.onAdd = () => {
+    const d = L.DomUtil.create("div");
+    const mk = (ic, title, fn) => { const b = L.DomUtil.create("button", "", d); b.type = "button"; b.innerHTML = ic; b.title = title; b.style.cssText = btnCss; L.DomEvent.on(b, "click", e => { L.DomEvent.stop(e); fn(b); }); return b; };
+    const c = m.getContainer();
+    // ⛶ 전체 화면
+    const full = mk("⛶", "지도 전체 화면", b => {
+      const on = !c.classList.contains("map-full");
+      c.classList.toggle("map-full", on);
+      document.body.classList.toggle("map-full-body", on);
+      b.innerHTML = on ? "✕" : "⛶"; b.title = on ? "전체 화면 닫기" : "지도 전체 화면";
+      setTimeout(() => m.invalidateSize(), 80);
+    });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && c.classList.contains("map-full")) full.click(); });
+    // ↕ 지도 크게/작게
+    mk("↕", "지도 크게/작게", b => {
+      if (c.classList.contains("map-full")) return;
+      if (!c.dataset.h0) c.dataset.h0 = c.style.height || "";
+      const big = c.dataset.big !== "1";
+      c.dataset.big = big ? "1" : "0";
+      c.style.height = big ? "78vh" : c.dataset.h0;
+      b.style.background = big ? "#dbeafe" : "#fff";
+      setTimeout(() => { m.invalidateSize(); c.scrollIntoView({ behavior: "smooth", block: "start" }); }, 80);
+    });
+    // 📷 거리 사진
+    mk("📷", "실제 거리 사진 보기: 누른 뒤 지도에서 위치를 고르세요", b => {
+      m._photoMode = !m._photoMode;
+      b.style.background = m._photoMode ? "#fde68a" : "#fff";
+      c.style.cursor = m._photoMode ? "crosshair" : "";
+      if (m._photoMode) L.popup().setLatLng(m.getCenter()).setContent("📷 사진을 볼 위치를 지도에서 눌러 주세요").openOn(m);
+      else m.closePopup();
+    });
+    return d;
+  };
+  box.addTo(m);
+  m.on("click", e => {
+    if (!m._photoMode) return;
+    setTimeout(() => { m._photoMode = false; }, 0);
+    m.getContainer().style.cursor = "";
+    box.getContainer().querySelectorAll("button")[2].style.background = "#fff";
+    mapPhotoPopup(m, e.latlng);
+  });
+  // 오른쪽 클릭 / 길게 누르기 → 바로 사진 메뉴
+  m.on("contextmenu", e => mapPhotoPopup(m, e.latlng));
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.map-full{position:fixed !important;inset:0 !important;width:100vw !important;height:100vh !important;height:100dvh !important;margin:0 !important;border-radius:0 !important;z-index:9998 !important;}
+    body.map-full-body{overflow:hidden;}`;
+  document.head.appendChild(st);
 })();
