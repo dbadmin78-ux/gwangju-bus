@@ -2996,10 +2996,51 @@ function gasFocus(i) {
 
 
 // =====================================================================
+// 🚏 가까운 정류소: 광주 시내버스 하위 메뉴로 분리 / 지도 화면의 버스 새로고침·20초 갱신 제거
+// =====================================================================
+(() => {
+  // 지도·내 위치 화면 정리
+  const mapTab = document.getElementById("tab-map");
+  if (mapTab) {
+    mapTab.querySelectorAll('button[onclick="refreshMapBuses()"]').forEach(b => b.remove());
+    const auto = document.getElementById("mapAutoRefresh");
+    if (auto) { auto.checked = false; const lb = auto.closest("label"); if (lb) lb.style.display = "none"; }
+    const me = mapTab.querySelector('button[onclick="locateMe()"]');
+    if (me) me.textContent = "📍 내 위치";
+    const ns = document.getElementById("nearbyStops");
+    if (ns) ns.style.display = "none";
+  }
+  // 가까운 정류소 화면 만들기 (주변 정류장 찾기 카드를 옮겨 와요)
+  const card = document.getElementById("nearCard");
+  const after = document.getElementById("tab-tago");
+  if (!card || !after || document.getElementById("tab-nearstop")) return;
+  const sec = document.createElement("section");
+  sec.id = "tab-nearstop"; sec.className = "tab-panel hidden";
+  after.after(sec);
+  card.style.marginTop = "0";
+  sec.appendChild(card);
+  const tabs = document.querySelector("header .tabs");
+  const b = document.createElement("button");
+  b.className = "tab-btn"; b.dataset.tab = "tab-nearstop"; b.textContent = "🚏 가까운 정류소";
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn[data-tab]").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+    b.classList.add("active");
+    sec.classList.remove("hidden");
+    if (nearState.map) setTimeout(() => nearState.map.invalidateSize(), 60);
+    // 처음 열면 내 위치 주변 정류소를 바로 찾아요
+    const out = document.getElementById("nearResult");
+    if (out && !out.innerHTML.trim() && !nearState.autoTried) { nearState.autoTried = true; nearUseMyLocation(); }
+  });
+  if (tabs) tabs.appendChild(b);
+})();
+
+
+// =====================================================================
 // 🧭 메뉴 다시 구성: 광주 시내버스 · 지도·길찾기 · 열차 · 고속·시외버스
 // =====================================================================
 const MAIN_NAV = [
-  { k: "bus", ic: "🚌", t: "광주 시내버스", d: "도착·위치·정류장", subs: [["tab-easy", "🔍 버스·정류장 검색"], ["tab-tago", "📍 버스 위치·주변 정류장"], ["tab-station", "⏱ 정류장 도착 정보"], ["tab-route", "📋 노선 자세히"], ["tab-xfer", "🔁 환승 검색"]] },
+  { k: "bus", ic: "🚌", t: "광주 시내버스", d: "도착·위치·정류장", subs: [["tab-easy", "🔍 버스·정류장 검색"], ["tab-tago", "📍 버스 위치"], ["tab-nearstop", "🚏 가까운 정류소"], ["tab-station", "⏱ 정류장 도착 정보"], ["tab-route", "📋 노선 자세히"], ["tab-xfer", "🔁 환승 검색"]] },
   { k: "map", ic: "🗺", t: "지도·길찾기", d: "길찾기·내 위치·주유소", subs: [["tab-shortest", "🧭 길찾기"], ["tab-map", "📍 지도·내 위치"], ["tab-gas", "⛽ 주변 주유소"]] },
   { k: "train", ic: "🚄", t: "열차", d: "KTX·SRT·무궁화", subs: [["tab-train", "🚄 열차 시간표"]] },
   { k: "exp", ic: "🚍", t: "고속·시외버스", d: "시간표·실시간 도착", subs: [["tab-expbus", "🚍 고속·시외버스"]] },
