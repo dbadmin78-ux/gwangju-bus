@@ -2234,11 +2234,84 @@ function addLocateButton(m, kind) {
 
 
 // =====================================================================
+// 🔁 환승 검색을 길찾기에서 분리 → 별도 화면(tab-xfer) + 전용 지도
+// =====================================================================
+const xferMapState = { map: null, lay: null };
+(() => {
+  const card = document.getElementById("xferCard");
+  const before = document.getElementById("tab-shortest");
+  if (!card || !before || document.getElementById("tab-xfer")) return;
+  const sec = document.createElement("section");
+  sec.id = "tab-xfer"; sec.className = "tab-panel hidden";
+  before.after(sec);
+  card.style.marginTop = "0";
+  sec.appendChild(card);
+  const m = document.createElement("div");
+  m.id = "xferMap";
+  m.style.cssText = "height:420px; margin-top:12px; border-radius:10px; border:1px solid var(--border); z-index:0;";
+  card.appendChild(m);
+  const tabs = document.querySelector("header .tabs");
+  const b = document.createElement("button");
+  b.className = "tab-btn"; b.dataset.tab = "tab-xfer"; b.textContent = "🔁 환승 검색";
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn[data-tab]").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+    b.classList.add("active");
+    sec.classList.remove("hidden");
+    setTimeout(() => { if (xferEnsureMap()) xferMapState.map.invalidateSize(); }, 60);
+  });
+  if (tabs) tabs.appendChild(b);
+})();
+function xferEnsureMap() {
+  if (xferMapState.map) return true;
+  const el = document.getElementById("xferMap");
+  if (!el || !window.L) return false;
+  const m = L.map(el).setView([35.1595, 126.8526], 12);
+  addBaseLayers(m);
+  L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+  addLocateButton(m, "xfer");
+  xferMapState.map = m;
+  xferMapState.lay = L.layerGroup().addTo(m);
+  return true;
+}
+function xferShow(k) {
+  const x = planState.xferList && planState.xferList[k];
+  if (!x || !xferEnsureMap()) return;
+  const lay = xferMapState.lay; lay.clearLayers();
+  const a = stopLatLng(x.sa), b = stopLatLng(x.sb);
+  const pts = [];
+  [[x.la, planLineColor(x.la)], [x.lb, x.la === x.lb ? "#f97316" : planLineColor(x.lb) === planLineColor(x.la) ? "#f97316" : planLineColor(x.lb)]].forEach(([ln, c]) => {
+    const path = ln.seq.map(si => stopLatLng(planState.net.stops[si])).filter(Boolean);
+    pts.push(...path);
+    L.polyline(path, { color: "#fff", weight: 8, opacity: 0.85 }).addTo(lay);
+    L.polyline(path, { color: c, weight: 5, opacity: 0.9 }).addTo(lay).bindTooltip(lineName(ln), { sticky: true });
+  });
+  if (a) L.marker(a, { icon: busSignIcon("#b45309", true), zIndexOffset: 800 }).addTo(lay)
+    .bindTooltip(`🔁 ${esc(x.sa.BUSSTOP_NAME)}에서 갈아타기`, { permanent: true, direction: "top", offset: [0, -30], className: "poi-tip" });
+  if (b && x.sb !== x.sa) {
+    L.marker(b, { icon: busSignIcon("#374151", false), zIndexOffset: 700 }).addTo(lay);
+    L.polyline([a, b], { color: "#6b7280", weight: 4, dashArray: "6 8" }).addTo(lay);
+  }
+  xferMapState.map.setView(a || b, 17);
+  document.getElementById("xferMap").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function xferUseAsStart(k) {
+  const x = planState.xferList && planState.xferList[k];
+  if (!x) return;
+  const p = stopLatLng(x.sa);
+  showTab("tab-shortest");
+  planEnsureMap();
+  planSetPoint("start", { lat: p[0], lng: p[1] }, `${x.sa.BUSSTOP_NAME} 정류장`);
+  setTimeout(() => $("planMap").scrollIntoView({ behavior: "smooth", block: "center" }), 150);
+}
+
+
+// =====================================================================
 // 🧭 메뉴 다시 구성: 광주 시내버스 · 지도·길찾기 · 열차 · 고속·시외버스
 // =====================================================================
 const MAIN_NAV = [
   { k: "bus", ic: "🚌", t: "광주 시내버스", d: "도착·위치·정류장", subs: [["tab-easy", "🔍 버스·정류장 검색"], ["tab-tago", "📍 버스 위치·주변 정류장"], ["tab-station", "⏱ 정류장 도착 정보"], ["tab-route", "📋 노선 자세히"]] },
-  { k: "map", ic: "🗺", t: "지도·길찾기", d: "길찾기·장소 검색", subs: [["tab-shortest", "🧭 길찾기"], ["tab-map", "🗺 지도 검색·내 위치"]] },
+  { k: "map", ic: "🗺", t: "지도·길찾기", d: "길찾기·내 위치·환승", subs: [["tab-shortest", "🧭 길찾기"], ["tab-map", "📍 지도·내 위치"], ["tab-xfer", "🔁 환승 검색"]] },
   { k: "train", ic: "🚄", t: "열차", d: "KTX·SRT·무궁화", subs: [["tab-train", "🚄 열차 시간표"]] },
   { k: "exp", ic: "🚍", t: "고속·시외버스", d: "시간표·실시간 도착", subs: [["tab-expbus", "🚍 고속·시외버스"]] }
 ];
