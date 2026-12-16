@@ -3555,3 +3555,60 @@ busAcAttach("stationQuery", { stops: true, onStop: s => {
 } });
 busAcAttach("routeQuery", { lines: true, onLine: l => { renderLines(); selectLine(l); } });
 busAcAttach("tagoBusNo", { lines: true, onLine: () => tagoFindRoute() });
+
+
+// =====================================================================
+// 🕘 최근 길찾기: 체크박스로 골라서 삭제
+// =====================================================================
+function phs() { return window.__phsSet || (window.__phsSet = new Set()); }
+function planHistoryToggle(at, on) { at = Number(at); if (on) phs().add(at); else phs().delete(at); planHistoryRender(); }
+function planHistoryToggleAll(on) {
+  const box = document.getElementById("planHistory");
+  const shown = planHistLoad().slice(0, box && box.dataset.open === "1" ? 30 : 5);
+  shown.forEach(x => on ? phs().add(x.at) : phs().delete(x.at));
+  planHistoryRender();
+}
+function planHistoryDeleteSelected() {
+  const n = phs().size;
+  if (!n) return;
+  if (!confirm(`고른 길찾기 내역 ${n}개를 지울까요? 지운 내역은 되돌릴 수 없어요.`)) return;
+  planHistStore(planHistLoad().filter(x => !phs().has(x.at)));
+  phs().clear();
+  planHistoryRender();
+}
+function planHistoryRender() {
+  const box = document.getElementById("planHistory");
+  if (!box) return;
+  const list = planHistLoad();
+  [...phs()].forEach(at => { if (!list.some(x => x.at === at)) phs().delete(at); });
+  const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "방금" : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${new Date(t).getMonth() + 1}/${new Date(t).getDate()}`; };
+  const open = box.dataset.open === "1";
+  const shown = list.slice(0, open ? 30 : 5);
+  const allOn = shown.length && shown.every(x => phs().has(x.at));
+  const n = phs().size;
+  box.innerHTML = !list.length ? "" : `
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin:10px 0 4px;">
+      <label style="font-size:15px; font-weight:800; display:flex; align-items:center; gap:6px; cursor:pointer;">
+        <input type="checkbox" ${allOn ? "checked" : ""} onchange="planHistoryToggleAll(this.checked)" style="width:18px;height:18px;" title="보이는 내역 모두 선택" />
+        🕘 최근 길찾기 <span class="muted" style="font-weight:400; font-size:12px;">${list.length}개</span>
+      </label>
+      <span style="display:flex; gap:6px;">
+        <button type="button" class="btn small" ${n ? "" : "disabled style=\"opacity:.45;cursor:default;\""} onclick="planHistoryDeleteSelected()">🗑 선택 삭제${n ? ` (${n})` : ""}</button>
+        <button type="button" class="btn secondary small" onclick="planHistoryClear()">전체 삭제</button>
+      </span>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:4px;">
+      ${shown.map((x, k) => `
+        <label style="display:flex; align-items:center; gap:8px; border:1px solid ${phs().has(x.at) ? "var(--primary)" : "var(--border)"}; background:${phs().has(x.at) ? "rgba(31,111,235,.06)" : "transparent"}; border-radius:10px; padding:7px 10px; cursor:pointer;">
+          <input type="checkbox" ${phs().has(x.at) ? "checked" : ""} onchange="planHistoryToggle(${x.at}, this.checked)" style="width:18px;height:18px;flex:none;" />
+          <span style="flex:1; min-width:0; font-size:14px;">
+            <span style="color:#03c75a;">●</span> ${esc(x.s.name)} <span class="muted">→</span> <span style="color:#e03131;">●</span> ${esc(x.e.name)}
+            <span class="muted" style="font-size:12px; margin-left:4px;">${ago(x.at)}</span>
+          </span>
+          <button type="button" class="btn secondary small" onclick="event.preventDefault(); planHistoryUse(${k})" title="이 경로 다시 찾기" style="flex:none;">다시 찾기</button>
+        </label>`).join("")}
+    </div>
+    ${list.length > 5 ? `<button type="button" class="btn secondary small" style="margin-top:6px;" onclick="const b=document.getElementById('planHistory'); b.dataset.open=b.dataset.open==='1'?'0':'1'; planHistoryRender();">${open ? "접기" : `더 보기 (${list.length - 5}개)`}</button>` : ""}
+    <div class="muted" style="font-size:11px; margin-top:4px;">체크한 내역만 「선택 삭제」로 지울 수 있어요. 검색 내역은 이 기기(브라우저)에만 저장돼요.</div>`;
+}
+planHistoryRender();
