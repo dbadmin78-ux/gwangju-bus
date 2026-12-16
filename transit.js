@@ -3372,7 +3372,7 @@ function acAttach(box) {
     if (res) res.innerHTML = "";
     // 지도에서 바로 보여 주기
     const mapEl = box.nextElementSibling;
-    const st = [mapState, planState].find(s => s && s.map && s.map.getContainer() === mapEl);
+    const st = [mapState, planState, window.srchState].find(s => s && s.map && s.map.getContainer() === mapEl);
     const m = st && st.map;
     if (!m) { form.requestSubmit(); return; }
     if (acAttach.layer) { try { acAttach.layer.remove(); } catch {} }
@@ -3390,7 +3390,7 @@ function acAttach(box) {
       const my = ++seq;
       dd.innerHTML = `<div class="muted" style="padding:10px 12px;font-size:13px;">찾는 중...</div>`; dd.style.display = "block";
       const mapEl = box.nextElementSibling;
-      const st = [mapState, planState].find(s => s && s.map && s.map.getContainer() === mapEl);
+      const st = [mapState, planState, window.srchState].find(s => s && s.map && s.map.getContainer() === mapEl);
       const c = st && st.map ? st.map.getCenter() : { lat: 35.1595, lng: 126.8526 };
       const r = await acSearch(q, { lat: c.lat, lng: c.lng });
       if (my !== seq || inp.value.trim() !== q) return;
@@ -3874,7 +3874,7 @@ async function areaSearchOn(m, q) {
     const form = box.querySelector("form"), inp = box.querySelector('input[type="search"]');
     if (!form || !inp || form.dataset.area) return;
     form.dataset.area = "1";
-    const mapOf = () => { const el = box.nextElementSibling; const st = [mapState, planState].find(s => s && s.map && s.map.getContainer() === el); return st && st.map; };
+    const mapOf = () => { const el = box.nextElementSibling; const st = [mapState, planState, window.srchState].find(s => s && s.map && s.map.getContainer() === el); return st && st.map; };
     // 검색 버튼(엔터)으로 동·구 이름을 찾으면 경계도 같이 그려요
     form.addEventListener("submit", () => { const q = inp.value.trim(); if (AREA_RE.test(q.split(/\s+/).pop())) areaSearchOn(mapOf(), q); });
     // 자동완성에서 동네(🗺)를 고르면 경계를 그려요
@@ -4082,4 +4082,85 @@ setTimeout(planModeBar, 0);
     g.appendChild(sw);
   };
   fix(); setTimeout(fix, 500); setTimeout(fix, 2000);
+})();
+
+
+// =====================================================================
+// 🔎 지도 검색 메뉴 (길찾기에서 분리): 장소·가게·주소·동네 검색 전용 지도
+// =====================================================================
+window.srchState = { map: null };
+function srchEnsureMap() {
+  const S = window.srchState;
+  if (S.map) { setTimeout(() => S.map.invalidateSize(), 60); return true; }
+  if (!window.L) return false;
+  const m = L.map("srchMap").setView([35.1595, 126.8526], 13);
+  addBaseLayers(m);
+  L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+  S.map = m;
+  S.poi = attachPoi(m, "srchPoiList");
+  addLocateButton(m, "plan");
+  setTimeout(() => m.invalidateSize(), 60);
+  return true;
+}
+function srchGoPlan() {
+  const b = document.querySelector('.tab-btn[data-tab="tab-shortest"]');
+  if (b) b.click();
+  if (planState.start && planState.end) setTimeout(() => findShortestRoute(), 300);
+}
+(() => {
+  // 길찾기 화면의 장소 검색창은 없애요 (출발지·도착지 칸에서 바로 검색돼요)
+  const old = document.getElementById("planMapSearch");
+  if (old) old.remove();
+  if (document.getElementById("tab-msearch")) return;
+  const sec = document.createElement("section");
+  sec.id = "tab-msearch";
+  sec.className = "tab-panel hidden";
+  sec.innerHTML = `<div class="card">
+    <h2 style="margin-top:0;font-size:20px;">🔎 지도 검색 <span class="muted" style="font-size:13px;font-weight:400;">(장소·가게·주소·동네)</span></h2>
+    <p class="muted" style="margin:0 0 4px;font-size:13px;">예: 충장로 카페, 광주송정역, 상무대로 201, 치평동 · 결과에서 🟢출발지 / 🔴도착지를 누르면 길찾기에 넣어져요.</p>
+    <div id="srchPlanNote" class="status-note" style="display:none;margin-top:8px;font-size:14px;"></div>
+    <div id="srchMap" style="height:min(62vh,520px);margin-top:10px;border-radius:12px;border:1px solid var(--border);z-index:0;"></div>
+    <div id="srchPoiList"></div>
+  </div>`;
+  const after = document.getElementById("tab-map") || document.querySelector("main .tab-panel:last-of-type");
+  after.after(sec);
+  attachMapSearch("srchMap", () => (srchEnsureMap() ? window.srchState.map : null), true);
+  // 검색 결과에서 출발지·도착지를 고르면 안내와 「길찾기로」 버튼
+  const box = document.getElementById("srchMapSearch");
+  if (box) box.addEventListener("click", e => {
+    const pt = e.target.closest("[data-pt]");
+    if (!pt) return;
+    setTimeout(() => {
+      const n = document.getElementById("srchPlanNote");
+      const s = planState.start, en = planState.end;
+      n.style.display = "";
+      n.innerHTML = `🟢 출발: <b>${s ? esc(s.name || "고른 곳") : "아직 없음"}</b> · 🔴 도착: <b>${en ? esc(en.name || "고른 곳") : "아직 없음"}</b>
+        <button type="button" class="btn small" style="margin-left:6px;" onclick="srchGoPlan()">🧭 길찾기로 ${s && en ? "경로 보기" : "가기"}</button>`;
+    }, 50);
+  });
+  // 메뉴(지도·길찾기 묶음)에 「지도 검색」 추가
+  const g = MAIN_NAV.find(x => x.k === "map");
+  if (g && !g.subs.some(s => s[0] === "tab-msearch")) { g.subs.splice(1, 0, ["tab-msearch", "🔎 지도 검색"]); g.d = "길찾기·지도 검색·내 위치"; }
+  const tabs = document.querySelector("header .tabs");
+  const b = document.createElement("button");
+  b.className = "tab-btn"; b.dataset.tab = "tab-msearch"; b.textContent = "🔎 지도 검색";
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn[data-tab]").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+    b.classList.add("active");
+    sec.classList.remove("hidden");
+    srchEnsureMap();
+    document.querySelectorAll("#mainNav .mn").forEach(x => x.classList.toggle("on", x.dataset.g === "map"));
+    document.querySelectorAll("#subNav .sn").forEach(x => x.classList.toggle("on", x.dataset.tab === "tab-msearch"));
+    try { localStorage.setItem("gjbis_nav_tab", "tab-msearch"); } catch {}
+  });
+  if (tabs) tabs.appendChild(b);
+  // 메뉴 다시 그리기 (지금 지도·길찾기 묶음이 열려 있으면 하위 메뉴에 바로 보이게)
+  const d = document.querySelector('#mainNav .mn[data-g="map"] .d');
+  if (d && g) d.textContent = g.d;
+  const sub = document.getElementById("subNav");
+  const act = document.querySelector(".tab-btn.active");
+  if (sub && act && g && g.subs.some(s => s[0] === act.dataset.tab)) {
+    sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === act.dataset.tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+  }
 })();
