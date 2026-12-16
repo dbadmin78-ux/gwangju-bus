@@ -976,7 +976,7 @@ const POI_CAT = {
   "amenity:cafe": ["☕", "카페", "cafe"], "amenity:ice_cream": ["🍦", "아이스크림", "cafe"], "shop:bakery": ["🥐", "빵집", "cafe"],
   "amenity:bar": ["🍺", "술집", "food"], "amenity:pub": ["🍺", "술집", "food"],
   "shop:convenience": ["🏪", "편의점", "shop"], "shop:supermarket": ["🛒", "마트", "shop"], "shop:department_store": ["🏬", "백화점", "shop"], "shop:mall": ["🏬", "쇼핑몰", "shop"],
-  "amenity:pharmacy": ["💊", "약국", "med"], "amenity:hospital": ["🏥", "병원", "med"], "amenity:clinic": ["🏥", "의원", "med"], "amenity:doctors": ["🏥", "의원", "med"], "amenity:dentist": ["🦷", "치과", "med"],
+  "amenity:pharmacy": ["💊", "약국", "pharm"], "amenity:hospital": ["🏥", "병원", "hosp"], "amenity:clinic": ["🏥", "의원", "hosp"], "amenity:doctors": ["🏥", "의원", "hosp"], "amenity:dentist": ["🦷", "치과", "hosp"],
   "amenity:bank": ["🏦", "은행", "bank"], "amenity:atm": ["🏧", "ATM", "bank"], "amenity:post_office": ["📮", "우체국", "bank"],
   "amenity:fuel": ["⛽", "주유소", "etc"], "amenity:cinema": ["🎬", "영화관", "etc"], "amenity:library": ["📚", "도서관", "etc"], "amenity:toilets": ["🚻", "화장실", "etc"],
   "tourism:hotel": ["🏨", "호텔", "etc"], "tourism:motel": ["🏨", "모텔", "etc"], "tourism:guest_house": ["🏨", "숙소", "etc"], "tourism:attraction": ["📸", "명소", "etc"], "tourism:museum": ["🏛", "박물관", "etc"],
@@ -985,7 +985,7 @@ const POI_CAT = {
   "shop:optician": ["👓", "안경점", "shop"], "shop:books": ["📚", "서점", "shop"], "shop:florist": ["💐", "꽃집", "shop"], "shop:laundry": ["🧺", "세탁소", "shop"], "shop:dry_cleaning": ["🧺", "세탁소", "shop"],
   "shop:butcher": ["🥩", "정육점", "shop"], "shop:greengrocer": ["🥬", "과일·채소", "shop"], "shop:car_repair": ["🔧", "정비소", "etc"], "shop:electronics": ["🔌", "전자제품", "shop"]
 };
-const POI_GROUPS = { all: "전체", food: "🍽 음식점", cafe: "☕ 카페·빵", shop: "🏪 가게·편의점", med: "💊 약국·병원", bank: "🏦 은행", etc: "📍 기타" };
+const POI_GROUPS = { all: "전체", food: "🍽 음식점", cafe: "☕ 카페·빵", shop: "🏪 가게·편의점", pharm: "💊 약국", hosp: "🏥 병원·의원", bank: "🏦 은행", etc: "📍 기타" };
 const CUISINE = { korean: "한식", chinese: "중식", japanese: "일식", chicken: "치킨", pizza: "피자", burger: "버거", coffee_shop: "커피", noodle: "국수", sushi: "초밥", barbecue: "고기구이", western: "양식", italian: "이탈리안", ramen: "라멘", seafood: "해산물" };
 function poiInfo(t) {
   for (const k of ["amenity", "shop", "tourism", "leisure"]) if (t[k]) {
@@ -1034,7 +1034,7 @@ function poiPopup(p) {
     <br><a href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener">네이버지도</a> · <a href="https://map.kakao.com/link/search/${q}" target="_blank" rel="noopener">카카오맵</a>에서 리뷰·메뉴 보기</div>`;
 }
 const poiIcon = p => L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13],
-  html: `<div style="width:26px;height:26px;border-radius:50%;background:#fff;border:2px solid ${p.grp === "food" ? "#ef4444" : p.grp === "cafe" ? "#a16207" : p.grp === "med" ? "#16a34a" : p.grp === "bank" ? "#2563eb" : p.grp === "shop" ? "#7c3aed" : "#6b7280"};box-shadow:0 1px 3px rgba(0,0,0,.3);display:flex;align-items:center;justify-content:center;font-size:14px;">${p.ic}</div>` });
+  html: `<div style="width:26px;height:26px;border-radius:50%;background:#fff;border:2px solid ${p.grp === "food" ? "#ef4444" : p.grp === "cafe" ? "#a16207" : p.grp === "pharm" ? "#16a34a" : p.grp === "hosp" ? "#e5484d" : p.grp === "bank" ? "#2563eb" : p.grp === "shop" ? "#7c3aed" : "#6b7280"};box-shadow:0 1px 3px rgba(0,0,0,.3);display:flex;align-items:center;justify-content:center;font-size:14px;">${p.ic}</div>` });
 
 // map에 주변 가게 기능 붙이기. listId 가 있으면 아래에 목록도 보여 줘요.
 function attachPoi(m, listId, centerFn) {
@@ -1060,11 +1060,19 @@ function attachPoi(m, listId, centerFn) {
     const cnt = g => pois.filter(p => p.name && (g === "all" || p.grp === g)).length;
     listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">🏪 ${c ? "내 주변" : "지도 가운데 주변"} 가게·편의시설 <span class="muted" style="font-size:12px; font-weight:400;">(${typeof vworldKey === "function" && vworldKey() ? "브이월드 자료" : "OpenStreetMap 자료"})</span></h3>
       <div style="display:flex; gap:4px; flex-wrap:wrap; margin-bottom:6px;">${Object.entries(POI_GROUPS).map(([g, n]) => `<button type="button" class="chip" data-poig="${g}" style="${ctl.grp === g ? "background:var(--primary);color:#fff;" : ""}">${n} ${cnt(g)}</button>`).join("")}</div>
+      ${(ctl.grp === "pharm" || ctl.grp === "hosp") && typeof medSearch === "function" ? `<div style="margin:2px 0 8px;"><button type="button" class="btn small" data-poimed="1">${ctl.grp === "pharm" ? "💊 이 주변 약국" : "🏥 이 주변 병원·의원"} 영업시간·전화번호까지 자세히 보기 →</button></div>` : ""}
       ${arr.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px;">${arr.map(({ p, d }) => `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
         <strong>${p.ic} ${esc(p.name)}</strong><br><span class="muted">${esc(p.cat)} · ${fmtM(d)}${p.t.opening_hours ? ` · 🕘 ${esc(String(p.t.opening_hours).slice(0, 24))}` : ""}</span></div>`).join("")}</div>`
         : `<p class="muted" style="font-size:13px;">이 근처에 등록된 장소가 아직 적어요. 가게 이름을 눌러 네이버지도·카카오맵에서도 찾아볼 수 있어요.</p>`}
       <p class="muted" style="font-size:12px;">지도를 더 확대하면 지도 위에 가게 아이콘이 더 많이 보여요. 리뷰·메뉴는 가게를 눌러 네이버지도·카카오맵 링크로 확인하세요.</p>`;
     listBox.querySelectorAll("[data-poig]").forEach(b => b.onclick = () => { ctl.grp = b.dataset.poig; draw(ctl.last || []); });
+    listBox.querySelectorAll("[data-poimed]").forEach(b => b.onclick = () => {
+      const k = ctl.grp;
+      showTab("tab-med");
+      medState.kind = k; medState.cat = "all";
+      document.querySelectorAll("#medKind .nv-tab").forEach(x => x.classList.toggle("on", x.dataset.k === k));
+      medSearch({ lat: ctr.lat, lng: ctr.lng, name: c ? "내 위치" : "지도 가운데" });
+    });
     listBox.querySelectorAll("[data-poiid]").forEach(b => b.onclick = () => { const mk = ctl.shown.get(b.dataset.poiid); if (mk) { m.setView(mk.getLatLng(), Math.max(m.getZoom(), 18)); mk.openPopup(); (m.getContainer()).scrollIntoView({ behavior: "smooth", block: "center" }); } });
   };
   const draw = pois => {
@@ -1084,7 +1092,7 @@ function attachPoi(m, listId, centerFn) {
   const refresh = async () => {
     const my = ++ctl.seq;
     if (!ctl.on) { draw([]); return; }
-    if (m.getZoom() < 16) { ctl.layer.clearLayers(); ctl.shown.clear(); renderList([], "지도를 조금 더 확대하면(동네 크기) 주변 가게·식당·카페·약국이 나와요."); return; }
+    if (m.getZoom() < 16) { ctl.layer.clearLayers(); ctl.shown.clear(); renderList([], "지도를 조금 더 확대하면(동네 크기) 주변 가게·식당·카페·약국·병원이 나와요."); return; }
     const b = m.getBounds(), keys = new Set();
     for (let y = Math.floor(b.getSouth() / POI_CELL); y <= Math.floor(b.getNorth() / POI_CELL); y++)
       for (let x = Math.floor(b.getWest() / POI_CELL); x <= Math.floor(b.getEast() / POI_CELL); x++) keys.add(`${y}:${x}`);
@@ -1315,7 +1323,7 @@ const VW_POI_QUERIES = ["식당", "한식", "음식점", "치킨", "카페", "�
 const VW_CLASS = [
   [/비알코올음료|카페|커피/, "☕", "카페", "cafe"], [/빵|베이커리|제과|도넛/, "🥐", "빵집", "cafe"],
   [/편의점/, "🏪", "편의점", "shop"], [/슈퍼|마트|채소|과일|정육/, "🛒", "마트", "shop"],
-  [/약국|의약품/, "💊", "약국", "med"], [/치과/, "🦷", "치과", "med"], [/병원|의원|한의원/, "🏥", "병원", "med"],
+  [/약국|의약품/, "💊", "약국", "pharm"], [/치과/, "🦷", "치과", "hosp"], [/한의원/, "🌿", "한의원", "hosp"], [/병원|의원/, "🏥", "병원", "hosp"],
   [/은행|저축|신협|새마을금고|우체국/, "🏦", "은행", "bank"], [/미용|헤어|네일/, "💇", "미용실", "shop"],
   [/주유소|충전소/, "⛽", "주유소", "etc"], [/호텔|모텔|여관|숙박|펜션/, "🏨", "숙박", "etc"],
   [/치킨/, "🍗", "치킨", "food"], [/주점|호프|술집|이자카야/, "🍺", "술집", "food"],
