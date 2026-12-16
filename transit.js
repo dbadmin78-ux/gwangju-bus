@@ -1052,7 +1052,7 @@ function poiPopup(p) {
     <br><a href="${roadviewUrl(p.lat, p.lng)}" target="_blank" rel="noopener">📷 거리 사진(로드뷰)</a>
     <br><a href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener">네이버지도</a> · <a href="https://map.kakao.com/link/search/${q}" target="_blank" rel="noopener">카카오맵</a>에서 리뷰·메뉴 보기</div>`;
 }
-const poiIcon = p => L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13],
+const poiIcon = p => convIcon(p) || L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13],
   html: `<div style="width:26px;height:26px;border-radius:50%;background:#fff;border:2px solid ${POI_COLOR[p.grp] || "#6b7280"};box-shadow:0 1px 3px rgba(0,0,0,.3);display:flex;align-items:center;justify-content:center;font-size:14px;">${p.ic}</div>` });
 
 // map에 주변 가게 기능 붙이기. listId 가 있으면 아래에 목록도 보여 줘요.
@@ -3188,3 +3188,20 @@ async function lineFocusNearMe(lid, stops, line) {
   const fix = () => [mapState, planState, tagoMapState, nearState, xferMapState, medState, gasState].forEach(o => { try { if (o && o.map) o.map.invalidateSize(); } catch {} });
   window.addEventListener("orientationchange", () => setTimeout(fix, 300));
 })();
+
+
+// =====================================================================
+// 🏪 편의점은 브랜드별 색 배지(이름 표시)로 구분
+// =====================================================================
+const CONV_BRANDS = [
+  [/GS25|지에스25|지에스리테일/i, "GS25", "#1d74d4", "#fff"], [/^CU|씨유|\bCU\b/i, "CU", "#7b2d8e", "#fff"],
+  [/세븐|7-?eleven/i, "세븐", "#00843d", "#fff"], [/이마트24|emart24/i, "이마트24", "#f2b705", "#222"],
+  [/미니스톱|ministop/i, "미니스톱", "#003da5", "#fff"]
+];
+function convIcon(p) {
+  if (!p || p.grp !== "conv") return null;
+  const b = CONV_BRANDS.find(([re]) => re.test(p.name || ""));
+  const [t, bg, fg] = b ? [b[1], b[2], b[3]] : ["편의점", "#0ea5e9", "#fff"];
+  return L.divIcon({ className: "", iconSize: [64, 22], iconAnchor: [32, 11], popupAnchor: [0, -10],
+    html: `<div style="width:max-content;margin:0 auto;height:18px;padding:0 6px;border-radius:9px;background:${bg};color:${fg};border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4);font:800 11px/18px -apple-system,'Noto Sans KR',sans-serif;white-space:nowrap;">🏪 ${t}</div>` });
+}
