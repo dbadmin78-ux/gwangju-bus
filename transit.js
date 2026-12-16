@@ -1065,11 +1065,17 @@ function attachPoi(m, listId, centerFn) {
   ["touchstart", "pointerdown", "mousedown", "dblclick"].forEach(ev => L.DomEvent.on(bar, ev, L.DomEvent.stopPropagation));
   const barItems = [["off", "✕ 숨기기"]].concat(Object.entries(POI_GROUPS));
   bar.innerHTML = barItems.map(([g, n]) => `<button type="button" data-barg="${g}" style="flex:none;border:none;border-radius:16px;padding:6px 11px;background:#fff;color:#111827;box-shadow:0 1px 4px rgba(0,0,0,.3);font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;">${g === "all" ? "🏪 전체" : n}</button>`).join("");
-  const paintBar = () => bar.querySelectorAll("[data-barg]").forEach(b => {
-    const g = b.dataset.barg, on = ctl.on ? g === ctl.grp : g === "off";
-    b.style.background = on ? (POI_COLOR[g] || "#1e3a8a") : "#fff";
-    b.style.color = on ? "#fff" : "#111827";
-  });
+  const erNote = L.DomUtil.create("div", "", m.getContainer());
+  erNote.style.cssText = "position:absolute;top:46px;left:54px;right:54px;z-index:800;display:none;background:#dc2626;color:#fff;border-radius:10px;padding:6px 10px;font-size:13px;font-weight:700;box-shadow:0 1px 4px rgba(0,0,0,.3);";
+  erNote.innerHTML = `🚨 위급하면 바로 <a href="tel:119" style="color:#fff;text-decoration:underline;">119</a>에 전화하세요 · 🚑 = 응급실 운영 병원`;
+  const paintBar = () => {
+    bar.querySelectorAll("[data-barg]").forEach(b => {
+      const g = b.dataset.barg, on = ctl.on ? g === ctl.grp : g === "off";
+      b.style.background = on ? (POI_COLOR[g] || "#1e3a8a") : "#fff";
+      b.style.color = on ? "#fff" : "#111827";
+    });
+    erNote.style.display = ctl.on && ctl.grp === "er" ? "block" : "none";
+  };
   bar.addEventListener("click", e => {
     const b = e.target.closest("[data-barg]");
     if (!b) return;
@@ -3218,3 +3224,15 @@ function convIcon(p) {
   return L.divIcon({ className: "", iconSize: [64, 22], iconAnchor: [32, 11], popupAnchor: [0, -10],
     html: `<div style="width:max-content;margin:0 auto;height:18px;padding:0 6px;border-radius:9px;background:${bg};color:${fg};border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4);font:800 11px/18px -apple-system,'Noto Sans KR',sans-serif;white-space:nowrap;">🏪 ${t}</div>` });
 }
+
+
+// =====================================================================
+// 🗺 지도·내 위치: 주변 가게·편의시설은 지도 위쪽 분류 바로만 보여 줘요 (지도 아래 목록 숨김)
+// =====================================================================
+(() => {
+  if (document.getElementById("poiListHideCss")) return;
+  const st = document.createElement("style");
+  st.id = "poiListHideCss";
+  st.textContent = "#tab-map #poiList{display:none !important;}";
+  document.head.appendChild(st);
+})();
