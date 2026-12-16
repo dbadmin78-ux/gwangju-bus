@@ -2231,3 +2231,73 @@ function addLocateButton(m, kind) {
   };
   ctl.addTo(m);
 }
+
+
+// =====================================================================
+// 🧭 메뉴 다시 구성: 광주 시내버스 · 지도·길찾기 · 열차 · 고속·시외버스
+// =====================================================================
+const MAIN_NAV = [
+  { k: "bus", ic: "🚌", t: "광주 시내버스", d: "도착·위치·정류장", subs: [["tab-easy", "🔍 버스·정류장 검색"], ["tab-tago", "📍 버스 위치·주변 정류장"], ["tab-station", "⏱ 정류장 도착 정보"], ["tab-route", "📋 노선 자세히"]] },
+  { k: "map", ic: "🗺", t: "지도·길찾기", d: "길찾기·장소 검색", subs: [["tab-shortest", "🧭 길찾기"], ["tab-map", "🗺 지도 검색·내 위치"]] },
+  { k: "train", ic: "🚄", t: "열차", d: "KTX·SRT·무궁화", subs: [["tab-train", "🚄 열차 시간표"]] },
+  { k: "exp", ic: "🚍", t: "고속·시외버스", d: "시간표·실시간 도착", subs: [["tab-expbus", "🚍 고속·시외버스"]] }
+];
+(() => {
+  const tabs = document.querySelector("header .tabs");
+  if (!tabs || document.getElementById("mainNav")) return;
+  const st = document.createElement("style");
+  st.textContent = `
+    header .tabs{display:none !important;}
+    #mainNav{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:16px;}
+    #mainNav .mn{border:none;border-radius:14px;padding:12px 6px 10px;background:rgba(255,255,255,.14);color:#fff;cursor:pointer;text-align:center;transition:background .15s,transform .1s;line-height:1.25;}
+    #mainNav .mn:hover{background:rgba(255,255,255,.24);}
+    #mainNav .mn:active{transform:scale(.97);}
+    #mainNav .mn .i{font-size:26px;display:block;margin-bottom:3px;}
+    #mainNav .mn .t{font-size:15px;font-weight:800;display:block;white-space:nowrap;}
+    #mainNav .mn .d{font-size:11px;opacity:.8;display:block;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+    #mainNav .mn.on{background:#fff;color:#1e3a8a;box-shadow:0 4px 14px rgba(0,0,0,.18);}
+    #subNav{display:flex;gap:6px;margin-top:10px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none;}
+    #subNav::-webkit-scrollbar{display:none;}
+    #subNav .sn{border:1px solid rgba(255,255,255,.35);background:transparent;color:#fff;border-radius:20px;padding:7px 14px;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap;}
+    #subNav .sn.on{background:#fff;color:#1e3a8a;border-color:#fff;font-weight:800;}
+    #subNav:empty{display:none;}
+    body.locked #mainNav, body.locked #subNav{display:none !important;}
+    @media (max-width:560px){#mainNav{gap:6px;} #mainNav .mn{padding:10px 2px 8px;} #mainNav .mn .i{font-size:22px;} #mainNav .mn .t{font-size:12px;letter-spacing:-.5px;} #mainNav .mn .d{display:none;}}
+  `;
+  document.head.appendChild(st);
+  const nav = document.createElement("div");
+  nav.id = "mainNav";
+  nav.innerHTML = MAIN_NAV.map(g => `<button type="button" class="mn" data-g="${g.k}"><span class="i">${g.ic}</span><span class="t">${g.t}</span><span class="d">${g.d}</span></button>`).join("");
+  const sub = document.createElement("div");
+  sub.id = "subNav";
+  tabs.after(nav);
+  nav.after(sub);
+  const lastSub = {};
+  try { Object.assign(lastSub, JSON.parse(localStorage.getItem("gjbis_nav_last") || "{}")); } catch {}
+  const groupOf = tab => MAIN_NAV.find(g => g.subs.some(s => s[0] === tab));
+  const paint = tab => {
+    const g = groupOf(tab);
+    if (!g) return;
+    nav.querySelectorAll(".mn").forEach(b => b.classList.toggle("on", b.dataset.g === g.k));
+    sub.innerHTML = g.subs.length > 1 ? g.subs.map(([id, label]) => `<button type="button" class="sn${id === tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("") : "";
+    lastSub[g.k] = tab;
+    try { localStorage.setItem("gjbis_nav_last", JSON.stringify(lastSub)); localStorage.setItem("gjbis_nav_tab", tab); } catch {}
+  };
+  const go = tab => {
+    const btn = document.querySelector(`.tab-btn[data-tab="${tab}"]`);
+    if (btn) btn.click(); else paint(tab);
+  };
+  nav.addEventListener("click", e => {
+    const b = e.target.closest(".mn");
+    if (!b) return;
+    const g = MAIN_NAV.find(x => x.k === b.dataset.g);
+    go(lastSub[g.k] && g.subs.some(s => s[0] === lastSub[g.k]) ? lastSub[g.k] : g.subs[0][0]);
+  });
+  sub.addEventListener("click", e => { const b = e.target.closest(".sn"); if (b) go(b.dataset.tab); });
+  // 원래 탭 버튼이 눌리면(다른 기능에서 showTab 호출 포함) 새 메뉴도 같이 바뀌어요
+  document.querySelectorAll(".tab-btn[data-tab]").forEach(btn => btn.addEventListener("click", () => paint(btn.dataset.tab)));
+  let start = "tab-easy";
+  try { const s = localStorage.getItem("gjbis_nav_tab"); if (s && groupOf(s) && document.getElementById(s)) start = s; } catch {}
+  const cur = document.querySelector(".tab-btn.active");
+  if (cur && cur.dataset.tab !== start) go(start); else paint(cur ? cur.dataset.tab : start);
+})();
