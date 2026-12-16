@@ -985,7 +985,7 @@ const POI_CAT = {
   "shop:optician": ["👓", "안경점", "shop"], "shop:books": ["📚", "서점", "shop"], "shop:florist": ["💐", "꽃집", "shop"], "shop:laundry": ["🧺", "세탁소", "shop"], "shop:dry_cleaning": ["🧺", "세탁소", "shop"],
   "shop:butcher": ["🥩", "정육점", "mart"], "shop:greengrocer": ["🥬", "과일·채소", "mart"], "shop:car_repair": ["🔧", "정비소", "etc"], "shop:electronics": ["🔌", "전자제품", "shop"]
 };
-const POI_GROUPS = { all: "전체", food: "🍽 음식점", cafe: "☕ 카페·빵", conv: "🏪 편의점", mart: "🛒 마트", gas: "⛽ 주유소", hotel: "🏨 호텔", motel: "🛏 모텔·숙박", hair: "💇 미용실", bank: "🏦 은행·ATM", pharm: "💊 약국", hosp: "🏥 병원·의원", er: "🚑 응급실", bar: "🍺 술집", park: "🅿 주차장", shop: "🛍 기타 가게", etc: "📍 기타" };
+const POI_GROUPS = { all: "전체", food: "🍽 음식점", cafe: "☕ 카페·빵", conv: "🏪 편의점", mart: "🛒 마트", gas: "⛽ 주유소", hotel: "🏨 호텔", motel: "🛏 모텔·숙박", hair: "💇 미용실", bank: "🏦 은행·ATM", pharm: "💊 약국", hosp: "🏥 병원·의원", er: "🚑 응급진료", bar: "🍺 술집", park: "🅿 주차장", shop: "🛍 기타 가게", etc: "📍 기타" };
 const POI_COLOR = { food: "#ef4444", cafe: "#a16207", conv: "#0ea5e9", mart: "#7c3aed", gas: "#f97316", hotel: "#0f766e", motel: "#db2777", hair: "#c026d3", bank: "#2563eb", pharm: "#16a34a", hosp: "#e5484d", er: "#dc2626", bar: "#b45309", park: "#1d4ed8", shop: "#7c3aed", etc: "#6b7280" };
 // 🚑 응급실: 병·의원 위치 API에서 응급의료기관(dutyEmcls가 G099가 아닌 곳)만 골라요
 const erCache = new Map();
@@ -997,7 +997,7 @@ async function erFetch(lat, lng) {
       const t = await fetchApi("/B552657/HsptlAsembySearchService/getHsptlMdcncLcinfoInqire", { WGS84_LON: lng.toFixed(6), WGS84_LAT: lat.toFixed(6), pageNo: 1, numOfRows: 1000 });
       return medItems(t).filter(x => x.dutyEmcls && x.dutyEmcls !== "G099" && Number(x.latitude)).map(x => ({
         id: "er" + x.hpid, lat: Number(x.latitude), lng: Number(x.longitude), name: x.dutyName, ic: "🚑", grp: "er",
-        cat: `응급실 운영 · ${x.dutyDivName || "병원"}${x.dutyEmcls === "G001" ? " · 권역응급의료센터" : ""}`,
+        cat: `응급진료 · ${x.dutyDivName || "병원"}${x.dutyEmcls === "G001" ? " · 권역응급의료센터" : ""}`,
         t: { phone: x.dutyTel1, "addr:full": x.dutyAddr }
       }));
     } catch { erCache.delete(key); return []; }
@@ -1050,7 +1050,11 @@ function poiPopup(p) {
     ${t.opening_hours ? `<br>🕘 ${esc(t.opening_hours)}` : ""}${t.phone || t["contact:phone"] ? `<br>📞 <a href="tel:${esc(t.phone || t["contact:phone"])}">${esc(t.phone || t["contact:phone"])}</a>` : ""}
     ${addr ? `<br>📍 ${esc(addr)}` : ""}${t.website ? `<br>🔗 <a href="${esc(t.website)}" target="_blank" rel="noopener">홈페이지</a>` : ""}
     <br><a href="${roadviewUrl(p.lat, p.lng)}" target="_blank" rel="noopener">📷 거리 사진(로드뷰)</a>
-    <br><a href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener">네이버지도</a> · <a href="https://map.kakao.com/link/search/${q}" target="_blank" rel="noopener">카카오맵</a>에서 리뷰·메뉴 보기</div>`;
+    <br><a href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener">네이버지도</a> · <a href="https://map.kakao.com/link/search/${q}" target="_blank" rel="noopener">카카오맵</a>에서 리뷰·메뉴 보기
+    <div style="display:flex; gap:6px; margin-top:8px;">
+      <button type="button" class="btn small" style="flex:1; background:#e03131; border-color:#e03131; color:#fff; min-height:36px;" onclick="poiSetPlan('end', ${p.lat}, ${p.lng}, '${encodeURIComponent(p.name || p.cat).replace(/'/g, "%27")}')">🔴 도착지로</button>
+      <button type="button" class="btn secondary small" style="flex:1; min-height:36px;" onclick="poiSetPlan('start', ${p.lat}, ${p.lng}, '${encodeURIComponent(p.name || p.cat).replace(/'/g, "%27")}')">🟢 출발지로</button>
+    </div></div>`;
 }
 const poiIcon = p => convIcon(p) || L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13],
   html: `<div style="width:26px;height:26px;border-radius:50%;background:#fff;border:2px solid ${POI_COLOR[p.grp] || "#6b7280"};box-shadow:0 1px 3px rgba(0,0,0,.3);display:flex;align-items:center;justify-content:center;font-size:14px;">${p.ic}</div>` });
@@ -1067,7 +1071,7 @@ function attachPoi(m, listId, centerFn) {
 
   const erNote = L.DomUtil.create("div", "", m.getContainer());
   erNote.style.cssText = "position:absolute;top:46px;left:54px;right:54px;z-index:800;display:none;background:#dc2626;color:#fff;border-radius:10px;padding:6px 10px;font-size:13px;font-weight:700;box-shadow:0 1px 4px rgba(0,0,0,.3);";
-  erNote.innerHTML = `🚨 위급하면 바로 <a href="tel:119" style="color:#fff;text-decoration:underline;">119</a>에 전화하세요 · 🚑 = 응급실 운영 병원`;
+  erNote.innerHTML = `🚨 위급하면 바로 <a href="tel:119" style="color:#fff;text-decoration:underline;">119</a>에 전화하세요 · 🚑 = 응급진료 가능 병원(응급의료기관)`;
   const paintBar = () => {
     // 기본은 「상세 보기」 버튼 하나만, 누르면 큼직한 사각 버튼으로 분류가 펼쳐져요
     if (!ctl.open) {
@@ -1113,7 +1117,7 @@ function attachPoi(m, listId, centerFn) {
     const arr = pois.filter(p => p.name && (ctl.grp === "all" || p.grp === ctl.grp)).map(p => ({ p, d: distM(C, { LATITUDE: p.lat, LONGITUDE: p.lng }) })).sort((a, b) => a.d - b.d).slice(0, 40);
     const cnt = g => pois.filter(p => p.name && (g === "all" || p.grp === g)).length;
     listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">${ctl.grp === "all" ? "🏪 가게·편의시설" : POI_GROUPS[ctl.grp]} <span style="color:var(--primary);">${cnt(ctl.grp)}곳</span> <span class="muted" style="font-size:12px; font-weight:400;">${c ? "내 위치" : "지도 가운데"} 기준 가까운 순 · ${typeof vworldKey === "function" && vworldKey() ? "브이월드 자료" : "OpenStreetMap 자료"}</span></h3>
-      ${ctl.grp === "er" ? `<p style="font-size:13px; margin:2px 0 8px; color:#dc2626; font-weight:700;">🚨 위급하면 바로 119에 전화하세요. 아래는 응급실을 운영하는 병원이에요(가까운 순, 국립중앙의료원 자료).</p>` : ""}
+      ${ctl.grp === "er" ? `<p style="font-size:13px; margin:2px 0 8px; color:#dc2626; font-weight:700;">🚨 위급하면 바로 119에 전화하세요. 아래는 응급진료를 하는 병원(응급의료기관)이에요. 가까운 순, 국립중앙의료원 자료.</p>` : ""}
       ${(ctl.grp === "pharm" || ctl.grp === "hosp") && typeof medSearch === "function" ? `<div style="margin:2px 0 8px;"><button type="button" class="btn small" data-poimed="1">${ctl.grp === "pharm" ? "💊 이 주변 약국" : "🏥 이 주변 병원·의원"} 영업시간·전화번호까지 자세히 보기 →</button></div>` : ""}
       ${arr.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px;">${arr.map(({ p, d }) => `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
         <strong>${p.ic} ${esc(p.name)}</strong><br><span class="muted">${esc(p.cat)} · ${fmtM(d)}${p.t.opening_hours ? ` · 🕘 ${esc(String(p.t.opening_hours).slice(0, 24))}` : ""}</span></div>`).join("")}</div>`
@@ -1165,7 +1169,7 @@ function attachPoi(m, listId, centerFn) {
     const my = ++ctl.seq;
     if (!ctl.on) { draw([]); return; }
     if (ctl.grp === "er" && m.getZoom() < 16) {
-      renderList([], "응급실 정보를 불러오는 중이에요...");
+      renderList([], "응급진료 병원을 찾는 중이에요...");
       const ctr = (centerFn && centerFn()) || m.getCenter();
       const er = await erFetch(ctr.lat, ctr.lng);
       if (my === ctl.seq) draw(er);
@@ -1183,7 +1187,7 @@ function attachPoi(m, listId, centerFn) {
     if (parts.every(v => v === null)) { renderList([], "가게 정보 서버가 바빠요. 잠시 후 지도를 조금 움직이면 다시 불러와요."); return; }
     let all = parts.flat().filter(Boolean);
     if (ctl.grp === "er") {
-      renderList([], "응급실 정보를 불러오는 중이에요...");
+      renderList([], "응급진료 병원을 찾는 중이에요...");
       const ctr = (centerFn && centerFn()) || m.getCenter();
       const er = await erFetch(ctr.lat, ctr.lng);
       if (my !== ctl.seq) return;
@@ -3704,4 +3708,21 @@ async function easyOpenLine(lid, silent) {
       ? `<div class="easy-dirs">${col(0, turn, 0)}${col(turn, stops.length - 1, 1)}</div>`
       : `<div class="easy-dirs" style="grid-template-columns:1fr;">${col(0, stops.length - 1, 0)}</div>`}`;
   startEasyTimer(20000);
+}
+
+
+// =====================================================================
+// 🧭 편의시설을 눌러 「도착지로 / 출발지로」 바로 길찾기 (네이버 지도처럼)
+// =====================================================================
+function poiSetPlan(which, lat, lng, encName) {
+  const name = decodeURIComponent(encName || "");
+  const me = mapState && mapState.myPos;
+  try { mapState.map && mapState.map.closePopup(); } catch {}
+  showTab("tab-shortest");
+  planEnsureMap();
+  planSetPoint(which, { lat: Number(lat), lng: Number(lng) }, name);
+  // 도착지만 정했고 출발지가 비어 있으면 내 위치를 출발지로
+  if (which === "end" && !planState.start && me) planSetPoint("start", { lat: me.lat, lng: me.lng }, "내 위치");
+  if (planState.start && planState.end) findShortestRoute();
+  setTimeout(() => { const el = document.getElementById(planState.start && planState.end ? "shortestResult" : "planMap"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }, 200);
 }
