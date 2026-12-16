@@ -1085,7 +1085,7 @@ function attachPoi(m, listId, centerFn) {
         <strong>${p.ic} ${esc(p.name)}</strong><br><span class="muted">${esc(p.cat)} · ${fmtM(d)}${p.t.opening_hours ? ` · 🕘 ${esc(String(p.t.opening_hours).slice(0, 24))}` : ""}</span></div>`).join("")}</div>`
         : `<p class="muted" style="font-size:13px;">이 근처에 등록된 장소가 아직 적어요. 가게 이름을 눌러 네이버지도·카카오맵에서도 찾아볼 수 있어요.</p>`}
       <p class="muted" style="font-size:12px;">지도를 더 확대하면 지도 위에 가게 아이콘이 더 많이 보여요. 리뷰·메뉴는 가게를 눌러 네이버지도·카카오맵 링크로 확인하세요.</p>`;
-    listBox.querySelectorAll("[data-poig]").forEach(b => b.onclick = () => { ctl.grp = b.dataset.poig; if (ctl.grp === "er") refresh(); else draw(ctl.last || []); });
+    listBox.querySelectorAll("[data-poig]").forEach(b => b.onclick = () => { ctl.grp = b.dataset.poig; ctl.fitNext = ctl.grp !== "all"; if (ctl.grp === "er") refresh(); else draw(ctl.last || []); });
     listBox.querySelectorAll("[data-poimed]").forEach(b => b.onclick = () => {
       const k = ctl.grp;
       showTab("tab-med");
@@ -1093,7 +1093,13 @@ function attachPoi(m, listId, centerFn) {
       document.querySelectorAll("#medKind .nv-tab").forEach(x => x.classList.toggle("on", x.dataset.k === k));
       medSearch({ lat: ctr.lat, lng: ctr.lng, name: c ? "내 위치" : "지도 가운데" });
     });
-    listBox.querySelectorAll("[data-poiid]").forEach(b => b.onclick = () => { const mk = ctl.shown.get(b.dataset.poiid); if (mk) { m.setView(mk.getLatLng(), Math.max(m.getZoom(), 18)); mk.openPopup(); (m.getContainer()).scrollIntoView({ behavior: "smooth", block: "center" }); } });
+    listBox.querySelectorAll("[data-poiid]").forEach(b => b.onclick = () => {
+      let mk = ctl.shown.get(b.dataset.poiid);
+      if (!mk) {
+        const p = (ctl.last || []).find(x => x.id === b.dataset.poiid);
+        if (p) { mk = L.marker([p.lat, p.lng], { icon: poiIcon(p) }).bindPopup(poiPopup(p)).bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], className: "poi-tip" }).addTo(ctl.layer); ctl.shown.set(p.id, mk); }
+      }
+      if (mk) { m.setView(mk.getLatLng(), Math.max(m.getZoom(), 18)); mk.openPopup(); (m.getContainer()).scrollIntoView({ behavior: "smooth", block: "center" }); } });
   };
   const draw = pois => {
     ctl.last = pois;
@@ -1101,17 +1107,36 @@ function attachPoi(m, listId, centerFn) {
     if (!ctl.on) { renderList([]); return; }
     const b = m.getBounds(), z = m.getZoom(), c = m.getCenter();
     const lim = z >= 19 ? 150 : z >= 18 ? 70 : z >= 17 ? 40 : 0;
-    pois.filter(p => p.name && b.contains([p.lat, p.lng]) && (ctl.grp === "all" || p.grp === ctl.grp))
-      .sort((x, y) => ((x.lat - c.lat) ** 2 + (x.lng - c.lng) ** 2) - ((y.lat - c.lat) ** 2 + (y.lng - c.lng) ** 2)).slice(0, lim).forEach(p => {
-      const mk = L.marker([p.lat, p.lng], { icon: poiIcon(p), zIndexOffset: -500 }).bindPopup(poiPopup(p));
-      mk.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], permanent: z >= 19, className: "poi-tip" });
+    const cc = (centerFn && centerFn()) || c;
+    const near = (x, y) => ((x.lat - cc.lat) ** 2 + (x.lng - cc.lng) ** 2) - ((y.lat - cc.lat) ** 2 + (y.lng - cc.lng) ** 2);
+    // 「전체」는 화면 안 가까운 곳만, 분류를 고르면 그 분류는 확대 정도와 상관없이 가까운 순 60곳을 지도에 표시
+    const sel = ctl.grp === "all"
+      ? pois.filter(p => p.name && b.contains([p.lat, p.lng])).sort((x, y) => ((x.lat - c.lat) ** 2 + (x.lng - c.lng) ** 2) - ((y.lat - c.lat) ** 2 + (y.lng - c.lng) ** 2)).slice(0, lim)
+      : pois.filter(p => p.name && p.grp === ctl.grp).sort(near).slice(0, 60);
+    sel.forEach(p => {
+      const mk = L.marker([p.lat, p.lng], { icon: poiIcon(p), zIndexOffset: ctl.grp === "all" ? -500 : 500 }).bindPopup(poiPopup(p));
+      mk.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], permanent: z >= 19 || (ctl.grp !== "all" && z >= 17), className: "poi-tip" });
       mk.addTo(ctl.layer); ctl.shown.set(p.id, mk);
     });
+    if (ctl.fitNext && sel.length) {
+      ctl.fitNext = false;
+      const pts = sel.slice(0, 10).map(p => [p.lat, p.lng]).concat([[cc.lat, cc.lng]]);
+      m.fitBounds(pts, { padding: [30, 30], maxZoom: 17 });
+      if (ctl.grp !== "er" && m.getZoom() < 16) m.setView([cc.lat, cc.lng], 16);
+      m.getContainer().scrollIntoView({ behavior: "smooth", block: "center" });
+    }
     renderList(pois);
   };
   const refresh = async () => {
     const my = ++ctl.seq;
     if (!ctl.on) { draw([]); return; }
+    if (ctl.grp === "er" && m.getZoom() < 16) {
+      renderList([], "응급실 정보를 불러오는 중이에요...");
+      const ctr = (centerFn && centerFn()) || m.getCenter();
+      const er = await erFetch(ctr.lat, ctr.lng);
+      if (my === ctl.seq) draw(er);
+      return;
+    }
     if (m.getZoom() < 16) { ctl.layer.clearLayers(); ctl.shown.clear(); renderList([], "지도를 조금 더 확대하면(동네 크기) 주변 가게·식당·카페·약국·병원이 나와요."); return; }
     const b = m.getBounds(), keys = new Set();
     for (let y = Math.floor(b.getSouth() / POI_CELL); y <= Math.floor(b.getNorth() / POI_CELL); y++)
@@ -3038,4 +3063,86 @@ const MAIN_NAV = [
   try { const s = localStorage.getItem("gjbis_nav_tab"); if (s && groupOf(s) && document.getElementById(s)) start = s; } catch {}
   const cur = document.querySelector(".tab-btn.active");
   if (cur && cur.dataset.tab !== start) go(start); else paint(cur ? cur.dataset.tab : start);
+})();
+
+
+// =====================================================================
+// 🗺 노선 「지도에서 보기」: 노선을 그린 뒤 내 위치와 가장 가까운 이 노선 정류장을 함께 보여 줘요
+// =====================================================================
+async function showLineOnMap(lid) {
+  if (!ensureMap()) return;
+  mapState.lineId = String(lid || "");
+  mapState.route.clearLayers();
+  mapState.buses.clearLayers();
+  if (!lid) { $("mapInfo").textContent = ""; return; }
+  const line = state.lines.find(l => String(l.LINE_ID) === String(lid));
+  $("mapInfo").textContent = `${line ? line.LINE_NAME + "번" : ""} 노선을 불러오는 중...`;
+  let stops;
+  try { stops = await getLineStops(String(lid)); }
+  catch (err) { $("mapInfo").innerHTML = `<span class="error">노선 정류소 조회 실패: ${esc(err.message)}</span>`; return; }
+  const pts = stops.map(stopLatLng).filter(Boolean);
+  if (pts.length > 1) L.polyline(pts, { color: "#1d4ed8", weight: 5, opacity: 0.7 }).addTo(mapState.route);
+  stops.forEach(s => addStopMarker(mapState.route, s, { radius: 4, color: "#1d4ed8", weight: 2, fillColor: "#fff", fillOpacity: 1 }));
+  if (pts.length) mapState.map.fitBounds(L.latLngBounds(pts), { padding: [30, 30] });
+  await refreshMapBuses();
+  lineFocusNearMe(String(lid), stops, line);
+}
+async function lineFocusNearMe(lid, stops, line) {
+  if (!mapState.myPos) {
+    if (compass.watchId == null) { mapState.autoLocated = true; locateMe(); }
+    for (let i = 0; i < 48 && !mapState.myPos; i++) await new Promise(r => setTimeout(r, 250));
+  }
+  const me = mapState.myPos;
+  if (!me || mapState.lineId !== lid) return;
+  const M = { LATITUDE: me.lat, LONGITUDE: me.lng };
+  let best = null;
+  stops.forEach(s => {
+    const ll = stopLatLng(s);
+    if (!ll) return;
+    const d = distM(M, { LATITUDE: ll[0], LONGITUDE: ll[1] });
+    if (!best || d < best.d) best = { s, ll, d };
+  });
+  if (!best) { mapState.map.setView([me.lat, me.lng], 16); return; }
+  L.marker(best.ll, { icon: busSignIcon("#b45309", true), zIndexOffset: 900 }).addTo(mapState.route)
+    .bindTooltip(`🚏 가장 가까운 ${esc(line ? line.LINE_NAME : "")}번 정류장 · ${esc(best.s.BUSSTOP_NAME)} (${fmtM(best.d)})`, { permanent: true, direction: "top", offset: [0, -30], className: "poi-tip" })
+    .bindPopup(() => stopPopupHtml(state.stationById.get(String(best.s.BUSSTOP_ID)) || best.s)).on("popupopen", () => fillPopupArrivals(best.s.BUSSTOP_ID));
+  mapState.map.fitBounds(L.latLngBounds([[me.lat, me.lng], best.ll]).pad(0.35), { maxZoom: 17 });
+  const info = $("mapInfo");
+  if (info && !info.querySelector(".near-me-line")) info.insertAdjacentHTML("beforeend", `<div class="near-me-line" style="margin-top:4px;">📍 내 위치에서 가장 가까운 ${esc(line ? line.LINE_NAME : "")}번 정류장은 <strong>${esc(best.s.BUSSTOP_NAME)}</strong> (${fmtM(best.d)})이에요. 전체 노선은 지도를 축소해서 보세요.</div>`);
+}
+
+
+// =====================================================================
+// 📱 모바일 지도 최적화: 화면 폭에 꽉 차게, 높이는 화면 비율로, 버튼·팝업은 손가락 크기로
+// =====================================================================
+(() => {
+  if (document.getElementById("mobileMapCss")) return;
+  const ids = ["map", "planMap", "tagoMap", "nearMap", "xferMap", "medMap", "gasMap"];
+  const all = ids.map(i => `#${i}`).join(",");
+  const small = ids.map(i => `#${i}:not([data-big="1"])`).join(",");
+  const st = document.createElement("style");
+  st.id = "mobileMapCss";
+  st.textContent = `
+    @media (max-width:640px){
+      main.container{padding:12px;}
+      main .card{padding:14px;}
+      ${small}{height:min(66vh,560px) !important;min-height:320px;}
+      ${all}{margin-left:-14px !important;margin-right:-14px !important;width:calc(100% + 28px) !important;border-radius:0 !important;border-left:0 !important;border-right:0 !important;}
+      .leaflet-bar a{width:38px !important;height:38px !important;line-height:38px !important;font-size:20px !important;}
+      .leaflet-touch .leaflet-bar a{width:38px !important;height:38px !important;line-height:38px !important;}
+      .leaflet-popup-content{margin:10px 12px !important;font-size:14px;line-height:1.5;max-width:calc(100vw - 90px) !important;}
+      .leaflet-popup-content .btn{padding:8px 12px;}
+      .leaflet-popup-content a{display:inline-block;padding:2px 0;}
+      .poi-tip{font-size:11px !important;padding:1px 5px !important;}
+      .leaflet-control-attribution{font-size:9px !important;max-width:55vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+      .leaflet-top .leaflet-control{margin-top:8px !important;}
+      .leaflet-left .leaflet-control{margin-left:8px !important;}
+      .leaflet-right .leaflet-control{margin-right:8px !important;}
+      .leaflet-bottom .leaflet-control{margin-bottom:8px !important;}
+      .leaflet-control-scale{margin-bottom:6px !important;}
+    }`;
+  document.head.appendChild(st);
+  // 화면을 돌리거나 크기가 바뀌면 지도를 다시 맞춰요
+  const fix = () => [mapState, planState, tagoMapState, nearState, xferMapState, medState, gasState].forEach(o => { try { if (o && o.map) o.map.invalidateSize(); } catch {} });
+  window.addEventListener("orientationchange", () => setTimeout(fix, 300));
 })();
