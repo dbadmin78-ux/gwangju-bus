@@ -1072,7 +1072,7 @@ function attachPoi(m, listId, centerFn) {
     ctl.layer.clearLayers(); ctl.shown.clear();
     if (!ctl.on) { renderList([]); return; }
     const b = m.getBounds(), z = m.getZoom(), c = m.getCenter();
-    const lim = z >= 19 ? 250 : z >= 18 ? 120 : z >= 17 ? 60 : 0;
+    const lim = z >= 19 ? 150 : z >= 18 ? 70 : z >= 17 ? 40 : 0;
     pois.filter(p => p.name && b.contains([p.lat, p.lng]) && (ctl.grp === "all" || p.grp === ctl.grp))
       .sort((x, y) => ((x.lat - c.lat) ** 2 + (x.lng - c.lng) ** 2) - ((y.lat - c.lat) ** 2 + (y.lng - c.lng) ** 2)).slice(0, lim).forEach(p => {
       const mk = L.marker([p.lat, p.lng], { icon: poiIcon(p), zIndexOffset: -500 }).bindPopup(poiPopup(p));
