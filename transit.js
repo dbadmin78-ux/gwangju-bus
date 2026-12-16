@@ -1069,29 +1069,33 @@ function attachPoi(m, listId, centerFn) {
   erNote.style.cssText = "position:absolute;top:46px;left:54px;right:54px;z-index:800;display:none;background:#dc2626;color:#fff;border-radius:10px;padding:6px 10px;font-size:13px;font-weight:700;box-shadow:0 1px 4px rgba(0,0,0,.3);";
   erNote.innerHTML = `🚨 위급하면 바로 <a href="tel:119" style="color:#fff;text-decoration:underline;">119</a>에 전화하세요 · 🚑 = 응급실 운영 병원`;
   const paintBar = () => {
-    // 기본은 「상세 보기」 버튼 하나만, 누르면 분류가 펼쳐져요
-    const items = ctl.open
-      ? [["close", "▴ 접기"]].concat(Object.entries(POI_GROUPS).map(([g, n]) => [g, g === "all" ? "🏪 전체" : n])).concat(ctl.on ? [["off", "✕ 끄기"]] : [])
-      : [["open", ctl.on ? `${ctl.grp === "all" ? "🏪 전체" : POI_GROUPS[ctl.grp]} · 상세 보기 ▾` : "🏪 주변 편의시설 상세 보기 ▾"]];
-    bar.innerHTML = items.map(([g, n]) => `<button type="button" data-barg="${g}" style="flex:none;border:none;border-radius:16px;padding:6px 11px;background:#fff;color:#111827;box-shadow:0 1px 4px rgba(0,0,0,.3);font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;">${n}</button>`).join("");
-    bar.querySelectorAll("[data-barg]").forEach(b => {
-      const g = b.dataset.barg, on = (ctl.on && g === ctl.grp) || (g === "open" && ctl.on);
-      b.style.background = on ? (POI_COLOR[g] || "#1e3a8a") : "#fff";
-      b.style.color = on ? "#fff" : "#111827";
-    });
-    // 펼치면 여러 줄로 아래로 내려서 보여요
-    bar.style.flexWrap = ctl.open ? "wrap" : "nowrap";
-    bar.style.overflowX = ctl.open ? "visible" : "auto";
-    bar.querySelectorAll("[data-barg]").forEach(b => { b.style.padding = ctl.open ? "5px 9px" : "6px 11px"; b.style.fontSize = ctl.open ? "12.5px" : "13px"; });
-    erNote.style.top = (bar.offsetHeight + 12) + "px";
-    erNote.style.display = ctl.on && ctl.grp === "er" ? "block" : "none";
+    // 기본은 「상세 보기」 버튼 하나만, 누르면 큼직한 사각 버튼으로 분류가 펼쳐져요
+    if (!ctl.open) {
+      bar.style.cssText = "position:absolute;top:8px;left:54px;right:54px;z-index:800;display:flex;gap:5px;overflow-x:auto;scrollbar-width:none;padding:2px;";
+      const on = ctl.on;
+      const label = on ? `${ctl.grp === "all" ? "🏪 전체" : POI_GROUPS[ctl.grp]} · 상세 보기 ▾` : "🏪 주변 편의시설 상세 보기 ▾";
+      bar.innerHTML = `<button type="button" data-barg="open" style="flex:none;border:none;border-radius:20px;padding:9px 14px;min-height:40px;background:${on ? (POI_COLOR[ctl.grp] || "#1e3a8a") : "#fff"};color:${on ? "#fff" : "#111827"};box-shadow:0 1px 4px rgba(0,0,0,.3);font-size:14px;font-weight:800;cursor:pointer;white-space:nowrap;">${label}</button>`;
+    } else {
+      bar.style.cssText = "position:absolute;top:8px;left:8px;right:8px;z-index:900;display:grid;grid-template-columns:repeat(auto-fill,72px);justify-content:center;gap:6px;padding:8px;background:rgba(255,255,255,.96);border-radius:14px;box-shadow:0 2px 10px rgba(0,0,0,.25);max-height:calc(100% - 24px);overflow-y:auto;";
+      const items = [["close", "▴ 접기"]].concat(Object.entries(POI_GROUPS).map(([g, n]) => [g, g === "all" ? "🏪 전체" : n])).concat(ctl.on ? [["off", "✕ 끄기"]] : []);
+      bar.innerHTML = items.map(([g, n]) => {
+        const sp = n.indexOf(" "), ic = sp > 0 ? n.slice(0, sp) : "", tx = sp > 0 ? n.slice(sp + 1) : n;
+        const on = ctl.on && g === ctl.grp;
+        const bg = on ? (POI_COLOR[g] || "#1e3a8a") : g === "close" || g === "off" ? "#f1f5f9" : "#fff";
+        return `<button type="button" data-barg="${g}" style="width:72px;height:64px;border:1px solid ${on ? bg : "#e5e7eb"};border-radius:12px;background:${bg};color:${on ? "#fff" : "#111827"};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:2px;cursor:pointer;touch-action:manipulation;">
+          <span style="font-size:22px;line-height:1;">${ic}</span><span style="font-size:12px;font-weight:800;line-height:1.15;text-align:center;word-break:keep-all;">${tx}</span></button>`;
+      }).join("");
+    }
+    erNote.style.top = (ctl.open ? 8 : bar.offsetHeight + 12) + "px";
+    erNote.style.display = ctl.on && ctl.grp === "er" && !ctl.open ? "block" : "none";
   };
   bar.addEventListener("click", e => {
     const b = e.target.closest("[data-barg]");
     if (!b) return;
     const g = b.dataset.barg;
     if (g === "open" || g === "close") { ctl.open = g === "open"; paintBar(); return; }
-    if (g === "off") { ctl.on = false; ctl.open = false; }
+    ctl.open = false; // 고르면 분류 목록은 자동으로 접혀요
+    if (g === "off") { ctl.on = false; }
     else if (ctl.on && ctl.grp === g) { ctl.on = false; } // 같은 분류를 한 번 더 누르면 지도에서 사라져요
     else { ctl.on = true; ctl.grp = g; ctl.fitNext = g !== "all"; }
     paintBar();
@@ -3501,7 +3505,9 @@ function busAcAttach(id, opt) {
   dd.style.cssText = "position:absolute;z-index:2000;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.15);max-height:340px;overflow:auto;display:none;color:var(--text);text-align:left;";
   inp.after(dd);
   let list = [], idx = -1;
-  const hl = (s, q) => { s = String(s || ""); const i = q ? s.indexOf(q) : -1; return i < 0 ? esc(s) : esc(s.slice(0, i)) + `<b style="color:var(--primary);">${esc(q)}</b>` + esc(s.slice(i + q.length)); };
+  const hl = (s, q) => { s = String(s || ""); const i = q ? s.indexOf(q) : -1; return i < 0 ? esc(s) : esc(s.slice(0, i)) + `<b style="color:#1d4ed8;background:#fef08a;border-radius:3px;">${esc(q)}</b>` + esc(s.slice(i + q.length)); };
+  // 색 배지 안에서는 노란 바탕 + 검은 글씨로 일치한 글자를 또렷하게
+  const hlb = (s, q) => { s = String(s || ""); const i = q ? s.indexOf(q) : -1; return i < 0 ? esc(s) : esc(s.slice(0, i)) + `<span style="background:#fde047;color:#111827;border-radius:3px;padding:0 1px;">${esc(q)}</span>` + esc(s.slice(i + q.length)); };
   const close = () => { dd.style.display = "none"; idx = -1; };
   const paint = () => {
     const q = inp.value.trim().replace(/번$/, "");
@@ -3515,7 +3521,7 @@ function busAcAttach(id, opt) {
       if (x.kind === "line") {
         const l = x.l, c = (typeof NV_KIND_COLOR !== "undefined" && NV_KIND_COLOR[String(l.LINE_KIND)]) || "#1f6feb";
         return head + `<div data-bac="${k}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f1f5f9;${sel}">
-          <span style="display:inline-block;min-width:44px;text-align:center;background:${c};color:#fff;border-radius:6px;padding:1px 6px;font-weight:800;font-size:14px;">${hl(l.LINE_NAME, q)}</span>
+          <span style="display:inline-block;min-width:44px;text-align:center;background:${c};color:#fff;border-radius:6px;padding:1px 6px;font-weight:800;font-size:14px;">${hlb(l.LINE_NAME, q)}</span>
           <span style="font-size:12px;color:${c};font-weight:700;"> ${esc(kindShort(l.LINE_KIND))}</span>
           <div class="muted" style="font-size:12px;margin-top:2px;">${esc(l.DIR_UP_NAME)} ↔ ${esc(l.DIR_DOWN_NAME)}${l.RUN_INTERVAL ? ` · 배차 ${esc(l.RUN_INTERVAL)}분` : ""}</div></div>`;
       }
@@ -3612,3 +3618,90 @@ function planHistoryRender() {
     <div class="muted" style="font-size:11px; margin-top:4px;">체크한 내역만 「선택 삭제」로 지울 수 있어요. 검색 내역은 이 기기(브라우저)에만 저장돼요.</div>`;
 }
 planHistoryRender();
+
+
+// =====================================================================
+// 🎨 자동완성 목록 잘 보이게 · 🔓 로그인 정보는 「실시간 API」 옆에 · 🚌 버스 노선을 두 방향으로 나눠 보기
+// =====================================================================
+(() => {
+  if (!document.getElementById("acCss")) {
+    const st = document.createElement("style");
+    st.id = "acCss";
+    st.textContent = `
+      .ac-dd{background:#fff !important;color:#0f172a !important;}
+      .ac-dd .muted{color:#475569 !important;}
+      .ac-dd [data-ac]:hover,.ac-dd [data-bac]:hover{background:#dbeafe !important;}
+      .ac-dd [data-ac][style*="background:#eff6ff"],.ac-dd [data-bac][style*="background:#eff6ff"]{background:#bfdbfe !important;box-shadow:inset 4px 0 0 #1d4ed8;}
+      .ac-dd b{color:#1d4ed8;background:#fef08a;border-radius:3px;}
+      #loginMini{display:inline-flex;align-items:center;gap:6px;margin-left:6px;vertical-align:middle;}
+      #loginMini .lm-tag{font-size:12px;font-weight:700;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.45);border-radius:999px;padding:2px 9px;}
+      #loginMini button{font-size:12px;font-weight:700;border-radius:999px;padding:2px 10px;border:1px solid rgba(255,255,255,.6);background:transparent;color:inherit;cursor:pointer;}
+      .easy-dirs{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px;}
+      .easy-dirs .ed-col{border:1px solid var(--border);border-radius:12px;padding:6px 4px 8px;min-width:0;}
+      .easy-dirs .ed-head{font-weight:800;font-size:14px;padding:6px 8px 8px;border-bottom:1px solid var(--border);margin-bottom:4px;}
+      .easy-dirs .stop-line{font-size:14px;margin-left:10px;padding:9px 8px 9px 22px;word-break:keep-all;}
+      @media (max-width:560px){.easy-dirs{gap:6px;}.easy-dirs .stop-line{font-size:13px;padding:8px 4px 8px 18px;margin-left:8px;}.easy-dirs .ed-head{font-size:13px;padding:6px 6px 8px;}}
+    `;
+    document.head.appendChild(st);
+  }
+  // 로그인 정보: 제목 옆 「실시간 API」 배지 바로 옆에 작게 표시
+  const badge = document.getElementById("modeBadge"), box = document.getElementById("loggedInBox");
+  if (badge && box && !document.getElementById("loginMini")) {
+    const mini = document.createElement("span");
+    mini.id = "loginMini";
+    mini.innerHTML = `<span class="lm-tag">🔓 로그인됨</span><button type="button" onclick="logout()">로그아웃</button>`;
+    badge.after(mini);
+    const sync = () => { const on = !box.classList.contains("hidden"); mini.style.display = on ? "inline-flex" : "none"; box.style.display = "none"; };
+    sync();
+    new MutationObserver(sync).observe(box, { attributes: true, attributeFilter: ["class"] });
+  }
+})();
+async function easyOpenLine(lid, silent) {
+  lid = String(lid);
+  const line = state.lines.find(l => String(l.LINE_ID) === lid);
+  if (!line) return;
+  easyState.view = "line"; easyState.id = lid;
+  const box = $("easyDetail");
+  $("easyMapBtn").onclick = () => { mapState.lineId = lid; showTab("tab-map"); $("mapLineSelect").value = lid; showLineOnMap(lid); };
+  if (!silent) { easyShowDetail(); box.innerHTML = `<p class="muted">${esc(lineLabel(line))} 버스 위치를 확인하는 중...</p>`; }
+  let stops = [], buses = [];
+  try {
+    stops = await getLineStops(lid);
+    buses = state.usingMock ? [] : bisList(await callBis("busLocationInfo", { LINE_ID: lid }), "BUSLOCATION_LIST");
+  } catch (err) {
+    box.innerHTML = errorHtml("정보를 불러오지 못했어요", err);
+    return;
+  }
+  if (easyState.view !== "line" || easyState.id !== lid) return;
+  const busBySeq = new Map();
+  buses.forEach(b => { const k = String(b.SEQ); busBySeq.set(k, (busBySeq.get(k) || 0) + 1); });
+  const interval = Number(line.RUN_INTERVAL) ? ` · 약 ${esc(line.RUN_INTERVAL)}분마다` : "";
+  const turn = stops.length ? tagoSplit(stops) : 0;
+  const hasTurn = stops.length > 1 && turn < stops.length - 1;
+  const col = (a, b, d) => {
+    const seg = stops.slice(a, b + 1);
+    const cnt = seg.reduce((n, s, i) => n + (d === 1 && i === 0 ? 0 : (busBySeq.get(String(s.SEQ)) || 0)), 0);
+    return `<div class="ed-col">
+      <div class="ed-head" style="color:${TAGO_DIR_COLOR[d]};">${hasTurn ? (d ? "② " : "① ") : ""}${esc(stops[a].BUSSTOP_NAME)} → ${esc(stops[b].BUSSTOP_NAME)}
+        <div class="muted" style="font-size:12px;font-weight:400;margin-top:2px;">${seg.length}개 정류장 · 버스 ${cnt}대</div></div>
+      ${seg.map((s, i) => {
+        const n = d === 1 && i === 0 ? 0 : busBySeq.get(String(s.SEQ));
+        const tag = (a + i) === turn && hasTurn ? ` <span class="past-badge">${d ? "출발" : "회차"}</span>` : "";
+        return `<div class="stop-line ${n ? "has-bus" : ""}" data-stop="${esc(s.BUSSTOP_ID)}" style="border-left-color:${TAGO_DIR_COLOR[d]}55;">
+          ${esc(s.BUSSTOP_NAME)}${tag}${n ? ` <span class="bus-here">🚌${n > 1 ? `×${n}` : ""}</span>` : ""}</div>`;
+      }).join("")}</div>`;
+  };
+  box.innerHTML = `
+    <div style="font-size:26px; font-weight:800; color:var(--primary);">${esc(lineLabel(line))} 버스</div>
+    <div class="muted" style="margin-top:4px;">${esc(line.DIR_UP_NAME)} ↔ ${esc(line.DIR_DOWN_NAME)}</div>
+    <div class="muted" style="font-size:13px;">첫차 ${esc(line.FIRST_RUN_TIME)} · 막차 ${esc(line.LAST_RUN_TIME)}${interval}</div>
+    <div class="status-note ${buses.length ? "ok" : ""}" style="font-size:15px;">
+      ${buses.length ? `지금 <strong>${buses.length}대</strong>가 운행 중이에요. 🚌 표시가 버스가 있는 곳이에요.` : "지금 운행 중인 버스가 없어요. (운행 시간이 아니거나 정보가 없음)"}
+      <span class="muted" style="font-size:12px;"> · ${new Date().toLocaleTimeString("ko-KR")} 기준, 20초마다 자동 갱신</span>
+    </div>
+    <div class="muted" style="font-size:13px; margin:10px 0 4px;">정류장을 누르면 그 정류장의 도착 시간을 볼 수 있어요.</div>
+    ${!stops.length ? `<p class="muted">정류장 정보가 없어요.</p>` : hasTurn
+      ? `<div class="easy-dirs">${col(0, turn, 0)}${col(turn, stops.length - 1, 1)}</div>`
+      : `<div class="easy-dirs" style="grid-template-columns:1fr;">${col(0, stops.length - 1, 0)}</div>`}`;
+  startEasyTimer(20000);
+}
