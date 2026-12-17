@@ -1106,6 +1106,8 @@ function attachPoi(m, listId, centerFn) {
     if (!ctl.on || ["er", "hosp", "pharm"].includes(g) || !(ctl.last && ctl.last.length)) refresh(); else draw(ctl.last);
   });
   ctl.paintBar = paintBar;
+  m.on("popupopen", e => { const src = e.popup && e.popup._source; if (src && src._poiP) ctl.keepP = src._poiP; });
+  m.on("popupclose", e => { const src = e.popup && e.popup._source; if (!ctl.drawing && src && src._poiP && ctl.keepP && src._poiP.id === ctl.keepP.id) ctl.keepP = null; });
   setTimeout(paintBar, 0);
   const listBox = listId && document.getElementById(listId);
   const renderList = (pois, note) => {
@@ -1135,14 +1137,14 @@ function attachPoi(m, listId, centerFn) {
       let mk = ctl.shown.get(b.dataset.poiid);
       if (!mk) {
         const p = (ctl.last || []).find(x => x.id === b.dataset.poiid);
-        if (p) { mk = L.marker([p.lat, p.lng], { icon: poiIcon(p) }).bindPopup(poiPopup(p)).bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], className: "poi-tip" }).addTo(ctl.layer); ctl.shown.set(p.id, mk); }
+        if (p) { mk = L.marker([p.lat, p.lng], { icon: poiIcon(p) }).bindPopup(poiPopup(p)).bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], className: "poi-tip" }).addTo(ctl.layer); mk._poiP = p; ctl.shown.set(p.id, mk); }
       }
-      if (mk) { m.setView(mk.getLatLng(), Math.max(m.getZoom(), 18)); mk.openPopup(); (m.getContainer()).scrollIntoView({ behavior: "smooth", block: "center" }); } });
+      if (mk) { ctl.keepP = mk._poiP || null; m.setView(mk.getLatLng(), Math.max(m.getZoom(), 18)); mk.openPopup(); (m.getContainer()).scrollIntoView({ behavior: "smooth", block: "center" }); } });
   };
   const draw = pois => {
     ctl.last = pois;
-    ctl.layer.clearLayers(); ctl.shown.clear();
-    if (!ctl.on) { renderList([]); return; }
+    ctl.drawing = true; ctl.layer.clearLayers(); ctl.shown.clear(); ctl.drawing = false;
+    if (!ctl.on) { ctl.keepP = null; renderList([]); return; }
     const b = m.getBounds(), z = m.getZoom(), c = m.getCenter();
     const lim = z >= 19 ? 150 : z >= 18 ? 70 : z >= 17 ? 40 : 0;
     const cc = (centerFn && centerFn()) || c;
@@ -1154,8 +1156,15 @@ function attachPoi(m, listId, centerFn) {
     sel.forEach(p => {
       const mk = L.marker([p.lat, p.lng], { icon: poiIcon(p), zIndexOffset: ctl.grp === "all" ? -500 : 500 }).bindPopup(poiPopup(p));
       mk.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], permanent: z >= 19 || (ctl.grp !== "all" && z >= 17), className: "poi-tip" });
-      mk.addTo(ctl.layer); ctl.shown.set(p.id, mk);
+      mk._poiP = p; mk.addTo(ctl.layer); ctl.shown.set(p.id, mk);
     });
+    // 열어 둔 정보 창은 지도가 다시 그려져도 닫기를 누를 때까지 그대로 유지
+    if (ctl.keepP) {
+      const kp = ctl.keepP;
+      let k = ctl.shown.get(kp.id);
+      if (!k) { k = L.marker([kp.lat, kp.lng], { icon: poiIcon(kp), zIndexOffset: 800 }).bindPopup(poiPopup(kp)); k._poiP = kp; k.addTo(ctl.layer); ctl.shown.set(kp.id, k); }
+      const pp = k.getPopup(); pp.options.autoPan = false; k.openPopup(); pp.options.autoPan = true;
+    }
     if (ctl.fitNext && sel.length) {
       ctl.fitNext = false;
       const pts = sel.slice(0, 10).map(p => [p.lat, p.lng]).concat([[cc.lat, cc.lng]]);
