@@ -5514,3 +5514,57 @@ async function citsTraffic() {
 // 교통·주차: 처음 열 때 스쿨존은 꺼 둬요 (418곳이라 지도가 복잡해져서) · 표시 크기 줄이기
 citsState.on.school = false;
 (() => { const st = document.createElement("style"); st.textContent = `.cits-dot{width:18px !important;height:18px !important;font-size:10px !important;}`; document.head.appendChild(st); })();
+
+// =====================================================================
+// 🚸 스쿨존을 「어린이 보호구역」 표지판 모양으로 (멀리: 표지판 아이콘 · 가까이: 구역 + 이름 표지판)
+// =====================================================================
+function citsDraw(kind) {
+  const m = citsState.map; if (!m) return;
+  if (citsState.layers[kind]) { m.removeLayer(citsState.layers[kind]); citsState.layers[kind] = null; }
+  if (!citsState.on[kind] || kind === "traffic") return;
+  const list = citsState.data[kind] || [], g = L.layerGroup();
+  const near = m.getZoom() >= CITS_ZOOM_SHAPE;
+  list.forEach(x => {
+    if (kind === "lot") {
+      const c = citsLotColor(x);
+      x.layer = L.marker([x.lat, x.lng], { zIndexOffset: 500, icon: L.divIcon({ className: "", iconSize: [54, 34], iconAnchor: [27, 34],
+        html: `<div class="cits-lot" style="border-color:${c}"><b style="background:${c}">P</b>${x.able}</div>` }) }).bindPopup(citsPopup(x)).addTo(g);
+      return;
+    }
+    if (kind === "school") {
+      if (near) {
+        L.polygon(x.rings, { color: "#e8a400", weight: 2.5, dashArray: "6 4", fillColor: "#ffd43b", fillOpacity: 0.25 }).bindPopup(citsPopup(x)).addTo(g);
+        x.layer = L.marker([x.lat, x.lng], { zIndexOffset: 300, icon: L.divIcon({ className: "", iconSize: [120, 40], iconAnchor: [60, 20],
+          html: `<div class="sz-sign big"><span class="t">🚸 어린이보호구역</span><span class="n">${esc(x.name)}</span></div>` }) }).bindPopup(citsPopup(x)).addTo(g);
+      } else {
+        x.layer = L.marker([x.lat, x.lng], { icon: L.divIcon({ className: "", iconSize: [34, 34], iconAnchor: [17, 17],
+          html: `<div class="sz-sign"><span class="i">🚸</span><span class="s">스쿨존</span></div>` }) }).bindPopup(citsPopup(x)).addTo(g);
+      }
+      return;
+    }
+    // 주정차 단속구간
+    x.layer = near
+      ? L.polygon(x.rings, { color: "#c92a2a", weight: 2.5, fillColor: "#ff8787", fillOpacity: 0.22 }).bindPopup(citsPopup(x)).addTo(g)
+      : L.marker([x.lat, x.lng], { icon: L.divIcon({ className: "", iconSize: [18, 18], iconAnchor: [9, 9], html: `<div class="cits-dot pz">🚫</div>` }) }).bindPopup(citsPopup(x)).addTo(g);
+  });
+  g.addTo(m);
+  citsState.layers[kind] = g;
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .sz-sign{width:34px;height:34px;box-sizing:border-box;background:#ffd400;border:2.5px solid #d6336c;border-radius:7px;display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:0 1px 4px rgba(0,0,0,.35);line-height:1;}
+  .sz-sign .i{font-size:14px;} .sz-sign .s{font-size:8.5px;font-weight:900;color:#1a1a1a;letter-spacing:-.6px;margin-top:1px;}
+  .sz-sign.big{width:auto;min-width:120px;height:auto;padding:4px 8px;border-radius:9px;}
+  .sz-sign.big .t{font-size:12px;font-weight:900;color:#1a1a1a;white-space:nowrap;}
+  .sz-sign.big .n{font-size:11px;font-weight:700;color:#5c3b00;white-space:nowrap;margin-top:2px;max-width:150px;overflow:hidden;text-overflow:ellipsis;}
+  .cits-legend i.sz{width:16px;height:16px;background:#ffd400;border:2px solid #d6336c;border-radius:4px;font-size:9px;line-height:12px;text-align:center;font-style:normal;}
+  `;
+  document.head.appendChild(st);
+})();
+// 색 안내에서도 스쿨존을 표지판 모양으로
+const _citsPaintBarLegend = () => {
+  const lg = document.querySelector("#citsBar .cits-legend span:first-child");
+  if (lg && !lg.dataset.sz) { lg.dataset.sz = "1"; lg.innerHTML = `<i class="sz">🚸</i>스쿨존(어린이보호구역)`; }
+};
+new MutationObserver(_citsPaintBarLegend).observe(document.body, { childList: true, subtree: true });
