@@ -933,7 +933,7 @@ function addBaseLayers(m) {
   let pick = names[0];
   try { const s = localStorage.getItem("gjbis_basemap2"); if (s && t[s]) pick = s; } catch {}
   t[pick].addTo(m);
-  m.setMaxZoom(21); m._baseTiles = t;
+  m.setMaxZoom(19); m._baseTiles = t; // 19보다 더 확대하면 바탕 지도 글씨가 늘어나서 흐려져요
   L.control.layers(t, vwOverlays(), { position: "topright", collapsed: true }).addTo(m);
   addMapTools(m);
   m.on("baselayerchange", e => { try { localStorage.setItem("gjbis_basemap2", e.name); } catch {} });
@@ -6016,7 +6016,7 @@ async function navStart(mode, route) {
   if (!navState.map) {
     const m = L.map("navMap", { zoomControl: false, attributionControl: true });
     const t = BASE_TILES(); (t["🗺 정밀 지도"] || t[Object.keys(t)[0]]).addTo(m);
-    m.setMaxZoom(21);
+    m.setMaxZoom(19);
     navState.rlay = L.layerGroup().addTo(m);
     navState.me = L.marker([0, 0], { icon: L.divIcon({ className: "", html: `<div class="nav-me"><div class="nav-me-a"></div></div>`, iconSize: [36, 36], iconAnchor: [18, 18] }), zIndexOffset: 1000, interactive: false });
     m.on("dragstart", () => navFollow(false));
