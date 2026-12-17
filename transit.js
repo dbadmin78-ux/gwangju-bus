@@ -6496,3 +6496,33 @@ function foodPaintChips() {
   let last = ""; try { last = localStorage.getItem("gjbis_nav_tab") || ""; } catch {}
   if (last === "tab-med") setTimeout(() => { const t = document.querySelector('.tab-btn[data-tab="tab-easy"]'); if (t) t.click(); }, 0);
 })();
+
+// 편의시설 분류: 「술집」 빼고 「극장(영화관·공연장)」 넣기
+(() => {
+  const order = Object.entries(POI_GROUPS).map(([k, v]) => k === "bar" ? ["cinema", "🎬 극장"] : [k, v]);
+  Object.keys(POI_GROUPS).forEach(k => delete POI_GROUPS[k]);
+  order.forEach(([k, v]) => { POI_GROUPS[k] = v; });
+  delete POI_COLOR.bar; POI_COLOR.cinema = "#0e7490";
+  delete POI_CAT["amenity:bar"]; delete POI_CAT["amenity:pub"];
+  POI_CAT["amenity:cinema"] = ["🎬", "영화관", "cinema"];
+  POI_CAT["amenity:theatre"] = ["🎭", "공연장", "cinema"];
+  POI_CAT["amenity:arts_centre"] = ["🎭", "문화예술회관", "cinema"];
+  const qi = VW_POI_QUERIES.indexOf("술집");
+  if (qi >= 0) VW_POI_QUERIES.splice(qi, 1, "영화관", "극장", "공연장");
+  const ci = VW_CLASS.findIndex(c => c[3] === "bar");
+  if (ci >= 0) VW_CLASS.splice(ci, 1);
+  VW_CLASS.unshift([/영화관|영화상영|극장|시네마|공연장|공연시설|소극장|아트홀|예술회관/, "🎬", "극장", "cinema"]);
+})();
+// 영화관은 상영관(제1관, 제2관…)마다 따로 나와서 한 곳으로 묶어요
+const _vwPoiCell0 = vwPoiCell;
+vwPoiCell = async function (bb) {
+  const r = await _vwPoiCell0(bb);
+  if (!Array.isArray(r)) return r;
+  const seen = new Set();
+  return r.filter(x => {
+    if (x.grp !== "cinema") return true;
+    const base = String(x.name).replace(/\s*(제\s*)?\d+\s*관$/, "").replace(/\s*(IMAX|4DX|SCREENX|SUITE|골드클래스|씨네앤포레|리클라이너).*$/i, "").trim();
+    if (seen.has(base)) return false;
+    seen.add(base); x.name = base; return true;
+  });
+};
