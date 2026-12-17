@@ -6594,3 +6594,88 @@ cineIcon = function (p) {
   return L.divIcon({ className: "", iconSize: [170, 28], iconAnchor: [85, 14], popupAnchor: [0, -12], tooltipAnchor: [0, -14],
     html: `<div style="width:max-content;max-width:170px;margin:0 auto;height:24px;padding:0 9px;border-radius:12px;background:${bg};color:#fff;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.45);font:800 12.5px/20px -apple-system,'Pretendard','Noto Sans KR',sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.3px;">🎬 ${esc(txt)}</div>` });
 };
+
+// =====================================================================
+// 👆 지도 아무 곳이나 누르면: 그 자리의 건물·가게 이름과 주소를 보여 주고 출발지/도착지로 고를 수 있어요
+//    (지도 검색 · 지도·내 위치 지도)
+// =====================================================================
+function vwAddrJsonp(lat, lng) {
+  const k = vworldKey();
+  if (!k) return Promise.resolve(null);
+  return new Promise(res => {
+    const cb = "__vwa" + Math.random().toString(36).slice(2), s = document.createElement("script");
+    const done = v => { clearTimeout(tm); try { delete window[cb]; } catch {} s.remove(); res(v); };
+    const tm = setTimeout(() => done(null), 8000);
+    window[cb] = d => done(d && d.response);
+    s.onerror = () => done(null);
+    s.src = `https://api.vworld.kr/req/address?service=address&request=getAddress&version=2.0&crs=epsg:4326&point=${lng},${lat}&format=json&type=both&zipcode=false&simple=false&key=${k}&callback=${cb}`;
+    document.head.appendChild(s);
+  });
+}
+const tapDist = (a, b) => distM({ LATITUDE: a.lat, LONGITUDE: a.lng }, { LATITUDE: b.lat, LONGITUDE: b.lng });
+function tapRow(p, d) {
+  const enc = encodeURIComponent(p.name).replace(/'/g, "%27");
+  return `<div class="tap-row"><div class="tap-n"><b>${p.ic || "📍"} ${esc(p.name)}</b><small>${esc(p.cat || "")}${d != null ? ` · ${Math.round(d)}m` : ""}</small></div>
+    <div class="tap-b"><button type="button" class="s" onclick="poiSetPlan('start', ${p.lat}, ${p.lng}, '${enc}')">출발</button><button type="button" class="e" onclick="poiSetPlan('end', ${p.lat}, ${p.lng}, '${enc}')">도착</button></div></div>`;
+}
+async function mapTapInfo(m, ll) {
+  const pt = { lat: ll.lat, lng: ll.lng };
+  const pop = L.popup({ maxWidth: 300, minWidth: 240, autoPanPadding: [20, 20], className: "tap-pop" }).setLatLng(ll)
+    .setContent(`<div class="tap"><div class="tap-h">📍 이 자리 찾는 중...</div></div>`).openOn(m);
+  // 1) 주소
+  const ar = await vwAddrJsonp(pt.lat, pt.lng);
+  const res = (ar && ar.status === "OK" && ar.result) || [];
+  const road = (res.find(r => r.type === "road") || {}).text || "", parcel = (res.find(r => r.type === "parcel") || {}).text || "";
+  const addr = (road || parcel).replace(/^전남광주통합특별시|^광주광역시/, "광주").trim();
+  let bld = "";
+  if (road) { const it = vwItems(await vwJsonp({ type: "address", category: "road", query: road.replace(/\s*\(.*\)$/, ""), size: 1 }))[0]; bld = (it && it.address && (it.address.bldnm || "")) || ""; }
+  // 2) 주변 가게·시설 (이미 받아 둔 칸 + 그 자리 칸)
+  const cy = Math.floor(pt.lat / POI_CELL), cx = Math.floor(pt.lng / POI_CELL);
+  let near = [];
+  try {
+    const v = await poiFetchCell(`${cy}:${cx}`);
+    if (Array.isArray(v)) poiCache.set(`${cy}:${cx}`, v);
+    near = (Array.isArray(v) ? v : []).map(p => ({ p, d: tapDist(pt, p) })).filter(x => x.d <= 60).sort((a, b) => a.d - b.d).slice(0, 4);
+  } catch {}
+  if (!m.hasLayer(pop)) return;
+  const here = { name: bld || addr || "고른 위치", lat: pt.lat, lng: pt.lng, ic: bld ? "🏢" : "📍", cat: bld ? addr : (road && parcel ? parcel.replace(/^전남광주통합특별시|^광주광역시/, "광주") : "") };
+  pop.setContent(`<div class="tap">
+    <div class="tap-h">${near.length ? "이 근처 건물·가게" : "이 자리"}</div>
+    ${near.map(({ p, d }) => tapRow(p, d)).join("")}
+    ${tapRow(here, null)}
+    <div class="tap-f">「출발」·「도착」을 누르면 길찾기에 바로 넣어져요.</div>
+  </div>`);
+  setTimeout(() => { try { pop._adjustPan && pop._adjustPan(); } catch {} }, 30);
+}
+function addMapTap(m) {
+  if (!m || m._tapOn) return;
+  m._tapOn = true;
+  m.on("preclick", () => { m._hadPopup = !!(m._popup && m.hasLayer(m._popup)); });
+  m.on("click", e => {
+    if (m._photoMode || m._hadPopup) return;
+    if (e.originalEvent && e.originalEvent.target && e.originalEvent.target.closest && e.originalEvent.target.closest(".leaflet-control")) return;
+    mapTapInfo(m, e.latlng);
+  });
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .tap-pop .leaflet-popup-content{margin:12px 12px 10px !important;}
+  .tap-h{font-size:13px;font-weight:800;color:#5d6876;margin:0 22px 6px 2px;}
+  .tap-row{display:flex;align-items:center;gap:8px;padding:8px 2px;border-top:1px solid #f2f4f6;}
+  .tap-n{flex:1;min-width:0;} .tap-n b{display:block;font-size:14.5px;font-weight:800;color:#191f28;line-height:1.3;overflow-wrap:anywhere;}
+  .tap{max-height:min(46vh,300px);overflow-y:auto;overscroll-behavior:contain;}
+  .tap-n small{display:block;font-size:12px;color:#5d6876;margin-top:2px;line-height:1.3;}
+  .tap-b{display:flex;gap:5px;flex:0 0 auto;}
+  .tap-b button{min-width:50px;min-height:40px;border:none;border-radius:10px;font-size:13.5px;font-weight:800;cursor:pointer;font-family:inherit;}
+  .tap-b .s{background:#e6f7ee;color:#0b7a3e;} .tap-b .e{background:#d6303f;color:#fff;}
+  .tap-f{font-size:11.5px;color:#5d6876;margin-top:6px;}
+  `;
+  document.head.appendChild(st);
+  // 지도가 만들어지면 붙여요
+  const _srch0 = srchEnsureMap;
+  srchEnsureMap = function () { const r = _srch0.apply(this, arguments); if (window.srchState && window.srchState.map) addMapTap(window.srchState.map); return r; };
+  const _ens0 = ensureMap;
+  ensureMap = function () { const r = _ens0.apply(this, arguments); try { if (mapState.map) addMapTap(mapState.map); } catch {} return r; };
+  setTimeout(() => { if (window.srchState && window.srchState.map) addMapTap(window.srchState.map); try { if (mapState.map) addMapTap(mapState.map); } catch {} }, 1500);
+})();
