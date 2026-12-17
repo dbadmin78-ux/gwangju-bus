@@ -6856,3 +6856,11 @@ function mapPhotoPopup(m, ll) {
   `;
   document.head.appendChild(st);
 })();
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `@media (max-width:640px){
+  .leaflet-container:has(.leaflet-popup) .mt-bar,
+  .leaflet-container:has(.leaflet-popup) .poi-bar,
+  .leaflet-container:has(.leaflet-popup) .leaflet-control-layers{visibility:hidden !important;}}`;
+  document.head.appendChild(st);
+})();
