@@ -6526,3 +6526,34 @@ vwPoiCell = async function (bb) {
     seen.add(base); x.name = base; return true;
   });
 };
+
+// 🎬 극장 위치 아이콘: 영화관 브랜드별 색 배지(브랜드 이름 표시)
+const CINE_BRANDS = [
+  [/CGV|씨지브이/i, "CGV", "#e51937", "#fff"], [/메가박스|megabox/i, "메가박스", "#351f66", "#fff"],
+  [/롯데시네마|lotte\s*cinema/i, "롯데시네마", "#ed1c24", "#fff"], [/씨네Q|cineq/i, "씨네Q", "#00a0e9", "#fff"],
+  [/광주극장/, "광주극장", "#7a4b1e", "#fff"]
+];
+function cineIcon(p) {
+  if (!p || p.grp !== "cinema") return null;
+  const b = CINE_BRANDS.find(([re]) => re.test(p.name || ""));
+  const [t, bg, fg] = b ? ["🎬 " + b[1], b[2], b[3]] : [/공연|음악|아트홀|예술|소극장|극장$/.test((p.name || "") + (p.cat || "")) && !/영화/.test(p.cat || "") ? "🎭 공연장" : "🎬 극장", "#0e7490", "#fff"];
+  return L.divIcon({ className: "", iconSize: [80, 22], iconAnchor: [40, 11], popupAnchor: [0, -10],
+    html: `<div style="width:max-content;margin:0 auto;height:18px;padding:0 7px;border-radius:9px;background:${bg};color:${fg};border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4);font:800 11px/18px -apple-system,'Noto Sans KR',sans-serif;white-space:nowrap;">${t}</div>` });
+}
+const _convIcon0 = convIcon;
+convIcon = function (p) { return cineIcon(p) || _convIcon0(p); };
+
+// 지도·길찾기 하위 메뉴 순서: 1) 지도 검색 2) 길찾기
+(() => {
+  const g = MAIN_NAV.find(x => x.k === "map");
+  if (!g) return;
+  const pick = id => g.subs.find(s => s[0] === id);
+  const a = pick("tab-msearch"), b = pick("tab-shortest");
+  if (!a || !b) return;
+  g.subs = [a, b, ...g.subs.filter(s => s !== a && s !== b)];
+  g.d = "지도 검색·길찾기·내 위치";
+  const d = document.querySelector('#mainNav .mn[data-g="map"] .d');
+  if (d) d.textContent = g.d;
+  const sub = document.getElementById("subNav"), act = document.querySelector(".tab-btn.active");
+  if (sub && act && g.subs.some(s => s[0] === act.dataset.tab)) sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === act.dataset.tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+})();
