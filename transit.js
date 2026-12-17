@@ -6803,3 +6803,56 @@ poiSetPlan = function (which, lat, lng, encName) {
   if (box) box.addEventListener("click", e => { if (e.target.closest("[data-pt]")) setTimeout(srchRouteBar, 80); }, true);
   if (document.querySelector('.tab-btn.active[data-tab="tab-msearch"]')) setTimeout(srchRouteBar, 50);
 })();
+
+// 📱 지도 오른쪽 버튼(휴대폰은 길게 누르기) 창: 큼직한 버튼 카드로 깔끔하게
+function mapPhotoPopup(m, ll) {
+  const { lat, lng } = ll;
+  const html = `<div class="mpp">
+    <div class="mpp-h">📍 이 위치</div>
+    <div class="mpp-addr">주소 찾는 중...</div>
+    <div class="mpp-g">
+      <a class="mpp-b" href="${roadviewUrl(lat, lng)}" target="_blank" rel="noopener"><span>📷</span>카카오 로드뷰</a>
+      <a class="mpp-b" href="${streetviewUrl(lat, lng)}" target="_blank" rel="noopener"><span>🌐</span>구글 거리뷰</a>
+      <button type="button" class="mpp-b" data-sat="1"><span>🛰</span>위성 사진</button>
+      <button type="button" class="mpp-b" data-3d="1"><span>🏙</span>3D 지도</button>
+    </div>
+    <div class="mpp-r"><button type="button" class="mpp-s" data-pp="start">🟢 출발지로</button><button type="button" class="mpp-e" data-pp="end">🔴 도착지로</button></div>
+    <div class="mpp-f">거리 사진은 새 창에서 열려요. 큰길 위를 고르면 사진이 있을 확률이 높아요.</div>
+  </div>`;
+  const pop = L.popup({ maxWidth: 300, minWidth: 250, autoPanPadding: [16, 16], className: "mpp-pop" }).setLatLng(ll).setContent(html).openOn(m);
+  let name = "";
+  setTimeout(() => {
+    const el = pop.getElement();
+    if (!el) return;
+    el.querySelector("[data-sat]").onclick = () => { if (!mapSwitchBase(m, "🛰 위성 + 이름")) mapSwitchBase(m, "🛰 위성 사진"); m.closePopup(); m.setView(ll, Math.max(m.getZoom(), 19)); };
+    el.querySelector("[data-3d]").onclick = () => vwOpen3D(lat, lng);
+    el.querySelectorAll("[data-pp]").forEach(b => b.onclick = () => { m.closePopup(); poiSetPlan(b.dataset.pp, lat, lng, encodeURIComponent(name || "지도에서 고른 곳")); });
+    const ad = el.querySelector(".mpp-addr");
+    if (typeof vwAddrJsonp === "function" && vworldKey()) {
+      vwAddrJsonp(lat, lng).then(r => {
+        const res = (r && r.status === "OK" && r.result) || [];
+        const road = (res.find(x => x.type === "road") || {}).text || "", parcel = (res.find(x => x.type === "parcel") || {}).text || "";
+        const t = s => s.replace(/^전남광주통합특별시|^광주광역시/, "광주").trim();
+        name = t(road || parcel);
+        ad.innerHTML = name ? `<b>${esc(t(road || parcel))}</b>${road && parcel ? `<small>${esc(t(parcel))}</small>` : ""}` : "주소가 없는 곳이에요";
+      });
+    } else ad.textContent = "";
+  }, 0);
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .mpp-pop .leaflet-popup-content{margin:12px 12px 10px !important;}
+  .mpp-pop .leaflet-popup-content-wrapper{border-radius:18px !important;}
+  .mpp-h{font-size:13px;font-weight:800;color:#5d6876;margin-right:24px;}
+  .mpp-addr{margin:3px 0 10px;font-size:14.5px;color:#191f28;line-height:1.35;} .mpp-addr b{display:block;font-weight:800;} .mpp-addr small{display:block;font-size:12px;color:#5d6876;margin-top:2px;}
+  .mpp-g{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
+  .mpp-b{min-height:50px;display:flex;align-items:center;justify-content:center;gap:6px;border:1px solid #e5e8eb;border-radius:12px;background:#fff;font-size:14px;font-weight:800;color:#191f28 !important;text-decoration:none !important;cursor:pointer;font-family:inherit;padding:0 6px;}
+  .mpp-b span{font-size:18px;} .mpp-b:active{background:#f2f4f6;}
+  .mpp-r{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;}
+  .mpp-r button{min-height:48px;border:none;border-radius:12px;font-size:14.5px;font-weight:800;cursor:pointer;font-family:inherit;}
+  .mpp-s{background:#e6f7ee;color:#0b7a3e;} .mpp-e{background:#d6303f;color:#fff;}
+  .mpp-f{font-size:11.5px;color:#5d6876;margin-top:8px;line-height:1.4;}
+  `;
+  document.head.appendChild(st);
+})();
