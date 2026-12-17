@@ -7094,3 +7094,86 @@ function splitApply() {
   tagoFocusStop = function () { const r = f0.apply(this, arguments); tagoMapState.userView = true; return r; };
   tagoFocusBus = function () { const r = b0.apply(this, arguments); tagoMapState.userView = true; return r; };
 })();
+
+// 🚌 버스·정류장 검색에서 번호를 고르면 그 자리에서 왼쪽 노선(방면 탭)·오른쪽 지도로 보여 줘요 (네이버 지도처럼)
+const TAGO_HOME = { parent: null, next: null };
+function tagoMoveTo(box) {
+  const r = document.getElementById("tagoResult");
+  if (!r || !box || r.parentElement === box) return r;
+  if (!TAGO_HOME.parent) { TAGO_HOME.parent = r.parentElement; TAGO_HOME.next = r.nextSibling; }
+  box.innerHTML = "";
+  box.appendChild(r);
+  return r;
+}
+function tagoMoveHome() {
+  const r = document.getElementById("tagoResult");
+  if (!r || !TAGO_HOME.parent || r.parentElement === TAGO_HOME.parent) return;
+  clearInterval(tagoMapState.timer);
+  if (tagoMapState.map) { try { tagoMapState.map.remove(); } catch {} tagoMapState.map = null; }
+  r.innerHTML = "";
+  TAGO_HOME.parent.insertBefore(r, TAGO_HOME.next && TAGO_HOME.next.parentElement === TAGO_HOME.parent ? TAGO_HOME.next : null);
+}
+async function easyOpenLine(lid, silent) {
+  lid = String(lid);
+  const line = state.lines.find(l => String(l.LINE_ID) === lid);
+  if (!line) return;
+  if (silent && easyState.view === "line" && easyState.id === lid) { tagoRefreshBuses(); return; }
+  stopEasyTimer();
+  easyState.view = "line"; easyState.id = lid;
+  const mb = $("easyMapBtn"); if (mb) mb.style.display = "none";
+  easyShowDetail();
+  const box = $("easyDetail");
+  tagoMoveTo(box);
+  const saved = state.lines;
+  state.lines = [line, ...saved.filter(l => l !== line)];
+  try { await tagoBisFallback(line.LINE_NAME); } finally { state.lines = saved; }
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `#easyDetail #tagoResult{margin-top:0 !important;}
+  #easyDetail #tagoResult > details{display:none;}`;
+  document.head.appendChild(st);
+  const s0 = easyOpenStop, b0 = easyBack, r0 = easyRefresh;
+  easyOpenStop = function () {
+    if (easyState.view === "line") { clearInterval(tagoMapState.timer); tagoMoveHome(); }
+    const mb = $("easyMapBtn"); if (mb) mb.style.display = "";
+    return s0.apply(this, arguments);
+  };
+  easyBack = function () {
+    if (easyState.view === "line") { clearInterval(tagoMapState.timer); tagoMoveHome(); easyState.view = ""; }
+    return b0.apply(this, arguments);
+  };
+  easyRefresh = function (silent) {
+    if (easyState.view === "line") { tagoRefreshBuses(); return; }
+    return r0.apply(this, arguments);
+  };
+  // 「버스 위치」 탭으로 가면 노선 화면을 원래 자리로 돌려놓아요
+  document.addEventListener("click", e => {
+    const t = e.target.closest && e.target.closest('[data-tab="tab-tago"]');
+    if (t) { tagoMoveHome(); if (easyState.view === "line") easyState.view = ""; }
+  }, true);
+  // 노선 자세히 > 지도에서 보기도 같은 화면으로
+  openCurrentLineOnMap = function () {
+    if (!state.currentLine) return;
+    showTab("tab-easy");
+    easyOpenLine(state.currentLine.LINE_ID);
+  };
+})();
+// 실시간 버스 새로고침: 노선 화면이 보이는 곳(버스 위치 탭 또는 검색 화면)이면 갱신
+async function tagoRefreshBuses() {
+  const line = tagoMapState.line;
+  const res = document.getElementById("tagoResult");
+  if (!line || !document.getElementById("tagoStopList") || !res) return;
+  const panel = res.closest(".tab-panel");
+  if ((panel && panel.classList.contains("hidden")) || res.closest(".hidden")) return;
+  try {
+    const buses = bisList(await callBis("busLocationInfo", { LINE_ID: line.LINE_ID }), "BUSLOCATION_LIST").sort((a, b) => Number(a.SEQ) - Number(b.SEQ));
+    if (tagoMapState.line !== line) return;
+    tagoMapState.last = buses;
+    if (tagoMapState.map) tagoDrawBuses(buses);
+    tagoRenderList();
+    const c = document.getElementById("tagoCount"), t = document.getElementById("tagoTime");
+    if (c) c.innerHTML = buses.length ? `지금 <strong>${buses.length}대</strong>가 운행 중이에요.` : "지금 운행 중인 버스가 없어요.";
+    if (t) t.textContent = ` · ${new Date().toLocaleTimeString("ko-KR")} 기준 (광주 BIS)`;
+  } catch {}
+}
