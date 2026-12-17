@@ -1699,7 +1699,7 @@ function nvSorted(kind) {
     walk: [...real].sort((a, b) => a.walk - b.walk || a.total - b.total),
     sub: real.filter(j => j.legs.some(l => l.type === "bus" && isSub(l.ln))).sort((a, b) => a.total - b.total)
   }[kind] || real;
-  return [...by, ...(kind === "best" || kind === "time" ? extra : [])];
+  return by; // 걸어서만 가는 경로는 대중교통 결과에 넣지 않아요 (🚶 도보 탭에서 볼 수 있어요)
 }
 function nvRender(kind) {
   planState.nvKind = kind;
@@ -1719,7 +1719,7 @@ function nvRender(kind) {
     if (j === leastWalk && j !== fastest) tags.push("최소도보");
     if (j.offHours) tags.splice(0, tags.length, `🌙 ${j.offHours}`);
     return planCardHtml(j, i, tags);
-  }).join("") : `<p class="muted" style="padding:16px 4px;">이 조건에 맞는 경로가 없어요.</p>`;
+  }).join("") : `<p class="muted" style="padding:16px 4px;">${all.length ? "이 조건에 맞는 경로가 없어요." : "버스·지하철로 가는 경로가 없어요. 가까운 거리라면 위쪽 🚶 <b>도보</b>를 눌러 걸어가는 길을 확인해 보세요."}</p>`;
   document.querySelectorAll(".nv-tab").forEach(b => b.classList.toggle("on", b.dataset.k === kind));
   planState.scrollOnShow = false;
   if (list.length) planShowOnMap(0);
@@ -5897,7 +5897,7 @@ function navPhrase(st) {
     case "merge": return `${road}합류하세요`;
     case "end of road": return `길 끝에서 ${turn || "회전"}하세요`;
     case "uturn": return "유턴하세요";
-    default: return m.modifier === "straight" ? `${road}직진하세요` : `${road}${turn || "진행"}하세요`;
+    default: return m.modifier === "straight" ? `${road}직진하세요` : /방향$/.test(turn) ? `${st.name ? st.name + " 쪽, " : ""}${turn}으로 가세요` : `${road}${turn || "진행"}하세요`;
   }
 }
 const navImportant = st => { const m = st.maneuver || {}; if (m.type === "depart") return false; if (["new name", "continue", "notification"].includes(m.type) && (!m.modifier || m.modifier === "straight" || m.modifier.startsWith("slight"))) return false; return true; };
@@ -6151,7 +6151,8 @@ roadRender = function (mode, routes) {
   .nav-arrow{flex:0 0 62px;height:62px;border-radius:16px;background:rgba(255,255,255,.16);display:flex;align-items:center;justify-content:center;}
   .nav-tx{min-width:0;flex:1;} .nav-dist{font-size:30px;font-weight:900;line-height:1.05;letter-spacing:-.5px;}
   .nav-msg{font-size:17px;font-weight:700;line-height:1.3;margin-top:2px;word-break:keep-all;} .nav-then{font-size:13px;opacity:.85;margin-top:2px;}
-  .nav-side{position:absolute;right:10px;top:calc(100px + env(safe-area-inset-top));z-index:3;display:flex;flex-direction:column;gap:8px;}
+  #navMap{position:relative;z-index:0;}
+  .nav-side{position:absolute;right:10px;top:calc(100px + env(safe-area-inset-top));z-index:1000;display:flex;flex-direction:column;gap:8px;}
   .nav-sb{width:58px;min-height:54px;border:none;border-radius:14px;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.2);font-size:19px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;cursor:pointer;font-family:inherit;color:#333d4b;}
   .nav-sb span{font-size:10.5px;font-weight:700;} .nav-sb.on{background:#e8f3ff;color:#1b64da;box-shadow:0 0 0 2px #3182f6 inset,0 2px 8px rgba(0,0,0,.2);}
   .nav-bot{background:#fff;padding:10px 12px;padding-bottom:max(10px,env(safe-area-inset-bottom));box-shadow:0 -2px 10px rgba(0,0,0,.12);z-index:2;}
