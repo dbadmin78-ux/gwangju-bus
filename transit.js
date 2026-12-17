@@ -1122,7 +1122,8 @@ function attachPoi(m, listId, centerFn) {
       ${ctl.grp === "er" ? `<p style="font-size:13px; margin:2px 0 8px; color:#dc2626; font-weight:700;">🚨 위급하면 바로 119에 전화하세요. 아래는 24시간 응급실을 운영하는 광주 병원(응급의료기관)이에요. 가까운 순이에요.</p>` : ""}
       ${(ctl.grp === "pharm" || ctl.grp === "hosp") && typeof medSearch === "function" ? `<div style="margin:2px 0 8px;"><button type="button" class="btn small" data-poimed="1">${ctl.grp === "pharm" ? "💊 이 주변 약국" : "🏥 이 주변 병원·의원"} 영업시간·전화번호까지 자세히 보기 →</button></div>` : ""}
       ${arr.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px;">${arr.map(({ p, d }) => p.med ? poiMedRow(p, d) : `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
-        <strong>${p.ic} ${esc(p.name)}</strong><br><span class="muted">${esc(p.cat)} · ${fmtM(d)}${p.t.opening_hours ? ` · 🕘 ${esc(String(p.t.opening_hours).slice(0, 24))}` : ""}</span></div>`).join("")}</div>`
+        <strong>${p.ic} ${esc(p.name)}</strong><span class="muted">${esc(p.cat)} · ${fmtM(d)}${p.t.opening_hours ? ` · 🕘 ${esc(String(p.t.opening_hours).slice(0, 24))}` : ""}</span>
+        <div class="poi-rb"><button type="button" class="s" onclick="event.stopPropagation(); poiSetPlan('start', ${p.lat}, ${p.lng}, '${encodeURIComponent(p.name).replace(/'/g, "%27")}')">🟢 출발</button><button type="button" class="e" onclick="event.stopPropagation(); poiSetPlan('end', ${p.lat}, ${p.lng}, '${encodeURIComponent(p.name).replace(/'/g, "%27")}')">🔴 도착</button></div></div>`).join("")}</div>`
         : `<p class="muted" style="font-size:13px;">이 근처에 등록된 장소가 아직 적어요. 가게 이름을 눌러 네이버지도·카카오맵에서도 찾아볼 수 있어요.</p>`}
       <p class="muted" style="font-size:12px;">지도를 더 확대하면 지도 위에 가게 아이콘이 더 많이 보여요. 리뷰·메뉴는 가게를 눌러 네이버지도·카카오맵 링크로 확인하세요.</p>`;
     listBox.querySelectorAll("[data-poig]").forEach(b => b.onclick = () => { ctl.grp = b.dataset.poig; ctl.fitNext = ctl.grp !== "all"; paintBar(); if (ctl.grp === "er") refresh(); else draw(ctl.last || []); });
@@ -6678,4 +6679,127 @@ function addMapTap(m) {
   const _ens0 = ensureMap;
   ensureMap = function () { const r = _ens0.apply(this, arguments); try { if (mapState.map) addMapTap(mapState.map); } catch {} return r; };
   setTimeout(() => { if (window.srchState && window.srchState.map) addMapTap(window.srchState.map); try { if (mapState.map) addMapTap(mapState.map); } catch {} }, 1500);
+})();
+
+// =====================================================================
+// 📱 지도 글씨·상세 보기 손보기 + 지도 검색에서 바로 출발지·도착지 고르고 길찾기
+// =====================================================================
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  /* 지도 위 가게 이름: 더 크고 진하게, 흰 바탕 */
+  .leaflet-container .leaflet-tooltip.poi-tip{font-size:12.5px !important;font-weight:800 !important;padding:2px 7px !important;color:#191f28 !important;background:#fff !important;
+    border:1px solid rgba(0,0,0,.14) !important;border-radius:7px !important;box-shadow:0 1px 4px rgba(0,0,0,.28) !important;letter-spacing:-.3px;white-space:nowrap;}
+  /* 상세 보기(분류) 펼침: 지도 폭 전체, 다른 버튼 위로, 큼직한 버튼 */
+  .leaflet-container .poi-bar[style*="grid"]{left:6px !important;right:6px !important;width:auto !important;z-index:1100 !important;max-height:calc(100% - 14px);overflow-y:auto !important;
+    grid-template-columns:repeat(auto-fill,minmax(112px,1fr)) !important;gap:7px !important;padding:10px !important;}
+  .leaflet-container .poi-bar[style*="grid"] button{min-height:52px !important;border-radius:12px !important;}
+  .leaflet-container .poi-bar[style*="grid"] button span:last-child{font-size:14px !important;}
+  .leaflet-container .poi-bar [data-barg="open"]{min-height:44px !important;font-size:14px !important;}
+  /* 지도 아래 가게 목록: 누르기 쉬운 카드 + 출발/도착 버튼 */
+  [data-poiid]{padding:10px 10px !important;border-radius:12px !important;font-size:14px !important;display:flex;flex-direction:column;gap:6px;}
+  [data-poiid] strong{font-size:15px;}
+  .poi-rb{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
+  .poi-rb button{min-height:40px;border:none;border-radius:10px;font-size:13.5px;font-weight:800;cursor:pointer;font-family:inherit;}
+  .poi-rb .s{background:#e6f7ee;color:#0b7a3e;} .poi-rb .e{background:#d6303f;color:#fff;}
+  /* 지도 검색: 출발·도착 막대 */
+  #srchPlanNote{display:none !important;}
+  #srchRoute{border:1.5px solid var(--border);border-radius:16px;padding:8px 10px;margin-top:10px;background:#fff;}
+  .srb-r{display:flex;align-items:center;gap:8px;min-height:40px;}
+  .srb-r + .srb-r{border-top:1px solid #f2f4f6;}
+  .srb-dot{flex:0 0 12px;height:12px;border-radius:50%;} .srb-dot.s{background:#16a34a;} .srb-dot.e{background:#dc2626;}
+  .srb-l{flex:0 0 auto;font-size:13px;font-weight:800;color:#5d6876;}
+  .srb-n{flex:1;min-width:0;font-size:14.5px;font-weight:700;color:#191f28;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .srb-n.empty{color:#8b95a1;font-weight:600;font-size:13px;white-space:normal;}
+  .srb-x{flex:0 0 36px;height:36px;border:none;border-radius:10px;background:#f2f4f6;color:#4e5968;font-size:15px;cursor:pointer;}
+  .srb-me{flex:0 0 auto;min-height:36px;border:none;border-radius:10px;background:#e8f3ff;color:#1d64d8;font-size:12.5px;font-weight:800;padding:0 10px;cursor:pointer;font-family:inherit;}
+  .srb-btns{display:grid;grid-template-columns:auto 1fr;gap:6px;margin-top:8px;}
+  .srb-btns button{min-height:48px;border:none;border-radius:12px;font-size:15px;font-weight:800;cursor:pointer;font-family:inherit;}
+  .srb-sw{padding:0 14px;background:#f2f4f6;color:#333d4b;} .srb-go{background:var(--primary);color:#fff;} .srb-go:disabled{background:#eef0f2;color:#56606e;}
+  `;
+  document.head.appendChild(st);
+})();
+// 지도 위 이름표가 겹치면 겹친 것은 숨겨요
+function poiDeclutter(m) {
+  const pane = m.getPane && m.getPane("tooltipPane");
+  if (!pane) return;
+  const tips = [...pane.querySelectorAll(".leaflet-tooltip")];
+  tips.forEach(t => { t.style.visibility = ""; });
+  const placed = [];
+  tips.forEach(t => {
+    const r = t.getBoundingClientRect();
+    if (!r.width) return;
+    if (placed.some(p => r.left < p.right + 2 && r.right > p.left - 2 && r.top < p.bottom + 1 && r.bottom > p.top - 1)) t.style.visibility = "hidden";
+    else placed.push(r);
+  });
+}
+function addDeclutter(m) {
+  if (!m || m._declOn) return;
+  m._declOn = true;
+  let tm = null;
+  const run = () => { clearTimeout(tm); tm = setTimeout(() => poiDeclutter(m), 120); };
+  m.on("zoomend moveend layeradd tooltipopen", run);
+}
+const _addMapTap0 = addMapTap;
+addMapTap = function (m) { _addMapTap0(m); addDeclutter(m); };
+[window.srchState && window.srchState.map, typeof mapState !== "undefined" && mapState.map].forEach(m => { if (m) addDeclutter(m); });
+
+// 지도 검색 화면에서는 출발·도착을 골라도 화면을 옮기지 않고 위 막대에 모아 둬요
+function srchRouteBar() {
+  const sec = document.getElementById("tab-msearch");
+  if (!sec) return;
+  let bar = document.getElementById("srchRoute");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "srchRoute";
+    const mapEl = document.getElementById("srchMap");
+    mapEl.parentElement.insertBefore(bar, mapEl);
+    bar.addEventListener("click", e => {
+      const b = e.target.closest("[data-sr]");
+      if (!b) return;
+      const k = b.dataset.sr;
+      if (k === "go") { srchGoPlan(); return; }
+      if (k === "swap") { if (typeof planSwap === "function") planSwap(); srchRouteBar(); return; }
+      if (k === "me") {
+        if (!navigator.geolocation) return;
+        b.textContent = "찾는 중...";
+        navigator.geolocation.getCurrentPosition(p => { planEnsureMap(); planSetPoint("start", { lat: p.coords.latitude, lng: p.coords.longitude }, "내 위치"); srchRouteBar(); },
+          () => { b.textContent = "위치 권한 필요"; }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
+        return;
+      }
+      if (k === "xs" || k === "xe") {
+        const w = k === "xs" ? "start" : "end", mk = w === "start" ? "mStart" : "mEnd";
+        planState[w] = null;
+        const inp = document.getElementById(w === "start" ? "planStartText" : "planEndText"); if (inp) inp.value = "";
+        if (planState[mk] && planState.map) { planState.map.removeLayer(planState[mk]); planState[mk] = null; }
+        srchRouteBar();
+      }
+    });
+  }
+  const s = planState.start, en = planState.end;
+  const row = (w, p) => `<div class="srb-r"><span class="srb-dot ${w === "start" ? "s" : "e"}"></span><span class="srb-l">${w === "start" ? "출발" : "도착"}</span>
+    ${p ? `<span class="srb-n">${esc(p.name || "고른 곳")}</span><button type="button" class="srb-x" data-sr="${w === "start" ? "xs" : "xe"}" title="지우기">✕</button>`
+        : `<span class="srb-n empty">지도에서 장소를 누르거나 검색해서 「${w === "start" ? "출발" : "도착"}」을 누르세요</span>${w === "start" ? `<button type="button" class="srb-me" data-sr="me">📍 내 위치</button>` : ""}`}</div>`;
+  bar.innerHTML = row("start", s) + row("end", en) +
+    `<div class="srb-btns"><button type="button" class="srb-sw" data-sr="swap" title="출발·도착 바꾸기">⇅</button>
+     <button type="button" class="srb-go" data-sr="go" ${s && en ? "" : "disabled"}>🧭 ${s && en ? "길찾기 (경로 보기)" : "출발·도착을 고르면 길찾기"}</button></div>`;
+}
+const _poiSetPlan0 = poiSetPlan;
+poiSetPlan = function (which, lat, lng, encName) {
+  const act = document.querySelector(".tab-btn.active");
+  if (!act || act.dataset.tab !== "tab-msearch") return _poiSetPlan0.apply(this, arguments);
+  const name = decodeURIComponent(encName || "");
+  try { window.srchState.map.closePopup(); } catch {}
+  planEnsureMap();
+  planSetPoint(which, { lat: Number(lat), lng: Number(lng) }, name);
+  srchRouteBar();
+  const bar = document.getElementById("srchRoute");
+  if (bar) { bar.style.boxShadow = "0 0 0 3px rgba(32,104,227,.35)"; setTimeout(() => { bar.style.boxShadow = ""; }, 900); }
+};
+(() => {
+  const b = document.querySelector('.tab-btn[data-tab="tab-msearch"]');
+  if (b) b.addEventListener("click", () => setTimeout(srchRouteBar, 50));
+  const box = document.getElementById("srchMapSearch");
+  if (box) box.addEventListener("click", e => { if (e.target.closest("[data-pt]")) setTimeout(srchRouteBar, 80); }, true);
+  if (document.querySelector('.tab-btn.active[data-tab="tab-msearch"]')) setTimeout(srchRouteBar, 50);
 })();
