@@ -3154,7 +3154,7 @@ const MAIN_NAV = [
   let start = "tab-easy";
   try { const s = localStorage.getItem("gjbis_nav_tab"); if (s && groupOf(s) && document.getElementById(s)) start = s; } catch {}
   const cur = document.querySelector(".tab-btn.active");
-  if (cur && cur.dataset.tab !== start) go(start); else paint(cur ? cur.dataset.tab : start);
+  if (cur && cur.dataset.tab !== start) { paint(start); setTimeout(() => go(start), 0); } else paint(cur ? cur.dataset.tab : start);
 })();
 
 
