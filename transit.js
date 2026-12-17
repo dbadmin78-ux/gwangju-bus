@@ -5307,3 +5307,88 @@ async function citsOpen() {
   const act = document.querySelector(".tab-btn.active"), sub = document.getElementById("subNav");
   if (sub && act && g && g.subs.some(s => s[0] === act.dataset.tab)) sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === act.dataset.tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
 })();
+
+
+// =====================================================================
+// 🧰 지도 왼쪽 도구: 네이버 지도처럼 선 아이콘 + 아래 글씨 (전체화면·크게·거리뷰·3D·저장)
+// =====================================================================
+const MT_ICON = {
+  full: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  big: '<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/>',
+  small: '<path d="M12 3v7M12 14v7M8 6l4 4 4-4M8 18l4-4 4 4"/>',
+  photo: '<circle cx="12" cy="5" r="2.5"/><path d="M9.5 21v-5.5L8 14.5V11a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v3.5l-1.5 1V21"/>',
+  d3: '<path d="M12 2.8l8.5 4.7v9L12 21.2l-8.5-4.7v-9z"/><path d="M12 21.2v-9.4M20.5 7.5L12 11.8 3.5 7.5"/>',
+  save: '<rect x="3.5" y="4" width="17" height="14" rx="2"/><path d="M3.5 15l5-4.5 4 3.5 3-2.5 5 4"/><circle cx="15.5" cy="8.5" r="1.5"/>'
+};
+const mtSvg = k => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${MT_ICON[k]}</svg>`;
+function addMapTools(m) {
+  const box = L.control({ position: "topleft" });
+  let photoBtn = null;
+  box.onAdd = () => {
+    const d = L.DomUtil.create("div", "mt-bar");
+    L.DomEvent.disableClickPropagation(d);
+    const mk = (icon, label, title, fn) => {
+      const b = L.DomUtil.create("button", "mt-btn", d);
+      b.type = "button"; b.title = title;
+      b.innerHTML = `${mtSvg(icon)}<span>${label}</span>`;
+      L.DomEvent.on(b, "click", e => { L.DomEvent.stop(e); fn(b); });
+      return b;
+    };
+    const set = (b, icon, label, on) => { b.innerHTML = `${mtSvg(icon)}<span>${label}</span>`; b.classList.toggle("on", !!on); };
+    const c = m.getContainer();
+    const full = mk("full", "전체화면", "지도 전체 화면", b => {
+      const on = !c.classList.contains("map-full");
+      c.classList.toggle("map-full", on);
+      document.body.classList.toggle("map-full-body", on);
+      set(b, on ? "close" : "full", on ? "닫기" : "전체화면", on);
+      b.title = on ? "전체 화면 닫기" : "지도 전체 화면";
+      setTimeout(() => m.invalidateSize(), 80);
+    });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && c.classList.contains("map-full")) full.click(); });
+    mk("big", "크게", "지도 크게/작게", b => {
+      if (c.classList.contains("map-full")) return;
+      if (!c.dataset.h0) c.dataset.h0 = c.style.height || "";
+      const big = c.dataset.big !== "1";
+      c.dataset.big = big ? "1" : "0";
+      c.style.height = big ? "78vh" : c.dataset.h0;
+      set(b, big ? "small" : "big", big ? "작게" : "크게", big);
+      setTimeout(() => { m.invalidateSize(); c.scrollIntoView({ behavior: "smooth", block: "start" }); }, 80);
+    });
+    photoBtn = mk("photo", "거리뷰", "실제 거리 사진 보기: 누른 뒤 지도에서 위치를 고르세요", b => {
+      m._photoMode = !m._photoMode;
+      b.classList.toggle("on", m._photoMode);
+      c.style.cursor = m._photoMode ? "crosshair" : "";
+      if (m._photoMode) L.popup().setLatLng(m.getCenter()).setContent("🚶 거리 사진을 볼 위치를 지도에서 눌러 주세요").openOn(m);
+      else m.closePopup();
+    });
+    if (vworldKey()) {
+      mk("d3", "3D", "3D 지도로 보기 (지도 가운데)", () => { const c0 = m.getCenter(); vwOpen3D(c0.lat, c0.lng); });
+      mk("save", "저장", "지금 보이는 지도를 그림으로 저장", () => vwStaticImage(m));
+    }
+    return d;
+  };
+  box.addTo(m);
+  m.on("click", e => {
+    if (!m._photoMode) return;
+    setTimeout(() => { m._photoMode = false; }, 0);
+    m.getContainer().style.cursor = "";
+    if (photoBtn) photoBtn.classList.remove("on");
+    mapPhotoPopup(m, e.latlng);
+  });
+  m.on("contextmenu", e => mapPhotoPopup(m, e.latlng));
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .mt-bar{background:#fff;border-radius:12px;box-shadow:0 1px 5px rgba(0,0,0,.22);overflow:hidden;width:54px;margin-top:8px !important;}
+  .mt-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;height:56px;border:none;border-bottom:1px solid #f1f3f5;background:#fff;color:#333d4b;cursor:pointer;padding:6px 0 5px;font-family:inherit;}
+  .mt-btn:last-child{border-bottom:none;}
+  .mt-btn span{font-size:11px;font-weight:600;letter-spacing:-.4px;line-height:1.1;white-space:nowrap;}
+  .mt-btn:hover{background:#f7fafe;color:#1b64da;}
+  .mt-btn.on{background:#e8f3ff;color:#1b64da;}
+  .mt-btn svg{flex-shrink:0;}
+  @media (max-width:560px){ .mt-bar{width:50px;} .mt-btn{height:52px;} .mt-btn span{font-size:10.5px;} }
+  `;
+  document.head.appendChild(st);
+})();
