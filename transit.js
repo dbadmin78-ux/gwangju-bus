@@ -1682,7 +1682,7 @@ const nvBadge = (ln, big) => `<span class="nv-badge${big ? " big" : ""}" style="
 
 function nvSorted(kind) {
   const all = planState.allResults || planState.results || [];
-  const real = all.filter(j => !j.walkOnly && !j.taxiOnly), extra = all.filter(j => j.walkOnly || j.taxiOnly);
+  const real = all.filter(j => !j.walkOnly && !j.taxiOnly), extra = all.filter(j => j.walkOnly);
   const by = {
     best: [...real].sort((a, b) => (a.total + a.transfers * 4 + a.walk / 150) - (b.total + b.transfers * 4 + b.walk / 150)),
     time: [...real].sort((a, b) => a.total - b.total),
@@ -1725,7 +1725,6 @@ function planRenderLocal(warn, straight, pre) {
   const taxi = taxiJourney(straight);
   const extras = [];
   if (!all.length || (straight < 1500)) extras.push(walkOnly);
-  if (!all.length || straight > 2500) extras.push(taxi);
   // 비슷한 경로 정리 (같은 버스 조합은 하나만)
   const seen = new Set();
   const uniq = [...all].sort((a, b) => a.total - b.total).filter(j => {
@@ -1735,12 +1734,11 @@ function planRenderLocal(warn, straight, pre) {
   // 지금 안 다니는 버스·지하철 경로는 표시하고 뒤로 보내요
   uniq.forEach(j => { j.offHours = planOffHours(j); });
   const runNow = uniq.filter(j => !j.offHours);
-  if (uniq.length && !runNow.length && !extras.some(x => x.taxiOnly)) extras.push(taxi);
   planState.allResults = [...uniq, ...extras];
   planState.noRunNow = uniq.length > 0 && !runNow.length;
   const far = accessM > 1000 ? `<div class="status-note">가까운 정류장이 없어서 <strong>${accessM / 1000}km</strong> 안의 정류장·역까지 넓혀서 찾았어요.</div>` : "";
-  const none = !all.length ? `<div class="status-note err">이용할 수 있는 버스·지하철 경로를 찾지 못했어요. 걷거나 택시를 이용해 주세요.</div>`
-    : planState.noRunNow ? `<div class="status-note err">🌙 지금은 버스·지하철 운행 시간이 아니에요. 택시·자동차를 이용하거나, 아래 첫차 경로를 참고하세요.</div>` : "";
+  const none = !all.length ? `<div class="status-note err">이용할 수 있는 버스·지하철 경로를 찾지 못했어요. 위의 🚶 도보나 🚗 자동차 탭을 이용해 주세요.</div>`
+    : planState.noRunNow ? `<div class="status-note err">🌙 지금은 버스·지하철 운행 시간이 아니에요. 위의 🚗 자동차 탭을 보거나, 아래 첫차 경로를 참고하세요.</div>` : "";
   out.innerHTML = warn + far + none + `
     <div class="nv-head"><div class="nv-od">🟢 ${esc(planState.start.name)} <span class="muted">→</span> 🔴 ${esc(planState.end.name)} <span class="muted" style="font-size:12px;">· 직선 ${fmtM(straight)}</span></div></div>
     ${all.length ? `<div class="nv-tabs">
@@ -4750,6 +4748,12 @@ async function subwayLoad(force) {
       if (swValid(s) && Date.now() - s.t < 7 * 864e5) { subwayState.data = s; swApplyHours(s); return s; }
     } catch {}
   }
+  // 사이트에 들어 있는 시간표 파일(subway.json)을 먼저 써요 → 서버가 멈춰도 바로 열려요
+  try {
+    const r = await fetch("subway.json?v=1");
+    const d = r.ok ? await r.json() : null;
+    if (swValid(d)) { subwayState.data = d; swApplyHours(d); return d; }
+  } catch {}
   if (subwayState.loading) return subwayState.loading;
   subwayState.loading = (async () => {
     subwayState.prog = [0, 24];
@@ -4903,7 +4907,6 @@ async function subwayOpen(force) {
   swBuildUi();
   swPaintPick();
   const box = document.getElementById("swResult");
-  if (!getEncodedServiceKey()) { box.innerHTML = `<div class="status-note err">로그인한 뒤에 시간표를 볼 수 있어요.</div>`; return; }
   if (!force && swValid(subwayState.data)) { subwayRender(); return; }
   swProgPaint();
   if (!subwayState.loading) box.innerHTML = `<p class="muted">🚇 시간표를 확인하는 중이에요...</p>`;
@@ -4947,7 +4950,7 @@ async function subwayOpen(force) {
   const pre = setInterval(() => {
     tries++;
     if (tries > 30 || swValid(subwayState.data) || subwayState.loading) { if (tries > 30 || swValid(subwayState.data)) clearInterval(pre); return; }
-    if (getEncodedServiceKey() && !document.body.classList.contains("locked")) {
+    if (!document.body.classList.contains("locked")) {
       clearInterval(pre);
       try { const s = JSON.parse(localStorage.getItem(SW_STORE3) || "null"); if (swValid(s)) { subwayState.data = s; swApplyHours(s); return; } } catch {}
       subwayLoad().then(() => { const s2 = document.getElementById("tab-subway"); if (s2 && !s2.classList.contains("hidden")) subwayRender(); }).catch(() => {});
