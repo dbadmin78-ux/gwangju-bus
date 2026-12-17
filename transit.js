@@ -6224,3 +6224,275 @@ roadRender = function (mode, routes) {
   `;
   document.head.appendChild(st);
 })();
+
+// =====================================================================
+// 🍽 믿을 만한 맛집: 공공데이터(모범음식점 + 착한가격업소)를 가까운 순으로 보여 줘요
+//    (행정안전부 모범음식점정보 조회서비스 · 행정안전부 착한가격업소 등록현황)
+// =====================================================================
+const FOOD = { list: null, filt: "all", kind: "all", map: null, layer: null, center: null, loading: false };
+const FOOD_STORE = "gjbis_food_v1", FOOD_GEO = "gjbis_food_geo_v1";
+const FOOD_KINDS = [["all", "전체"], ["한식", "🍚 한식"], ["중식", "🥟 중식"], ["일식", "🍣 일식"], ["양식", "🍝 양식"], ["분식", "🍢 분식"], ["고기", "🥩 고기"], ["기타", "🍴 기타"]];
+function foodKind(t) {
+  t = String(t || "");
+  if (/고기|갈비|삼겹|정육|숯불|오리|곱창|족발|보쌈/.test(t)) return "고기";
+  if (/중국|중식|짜장|짬뽕/.test(t)) return "중식";
+  if (/일식|일본|초밥|스시|돈까스|돈가스|회|우동|라멘/.test(t)) return "일식";
+  if (/양식|경양식|피자|파스타|햄버거|스테이크|레스토랑/.test(t)) return "양식";
+  if (/분식|김밥|떡볶|만두|라면/.test(t)) return "분식";
+  if (/한식|백반|국밥|탕|찌개|냉면|국수|칼국수|한정식|비빔|죽|해장|추어|순대|닭|삼계/.test(t)) return "한식";
+  return "기타";
+}
+const foodNorm = s => String(s || "").replace(/\(.*?\)|㈜|주식회사|\s|[·.,'"-]/g, "").toLowerCase();
+const foodGu = a => (String(a || "").match(/(동구|서구|남구|북구|광산구)/) || [])[1] || "";
+class FoodKeyError extends Error {}
+function foodKeyCheck(txt, status) {
+  if (/SERVICE_KEY_IS_NOT_REGISTERED|SERVICE_ACCESS_DENIED|유효하지 않은 인증키|등록되지 않은/.test(txt) || status === 401 || status === 403) throw new FoodKeyError("미신청");
+}
+// 1) 모범음식점 (apis.data.go.kr, 한 번에 100개까지)
+async function foodFetchModel(key) {
+  const out = [];
+  for (let p = 1; p <= 30; p++) {
+    const u = `https://apis.data.go.kr/1741000/excellent_restaurant_info/info?serviceKey=${key}&pageNo=${p}&numOfRows=100&returnType=json&cond%5BROAD_NM_ADDR%3A%3ALIKE%5D=${encodeURIComponent("광주광역시")}`;
+    const r = await fetch(u), t = await r.text();
+    foodKeyCheck(t, r.status);
+    let j; try { j = JSON.parse(t); } catch { throw new Error("모범음식점 응답을 읽지 못했어요"); }
+    const body = (j.response && j.response.body) || {};
+    let items = body.items && body.items.item; if (items && !Array.isArray(items)) items = [items];
+    (items || []).forEach(x => {
+      if (x.DSGN_RTRCN_YMD || x.CLSBIZ_YMD || /폐업|취소|말소/.test(x.SALS_STTS_NM || "")) return;
+      const addr = x.ROAD_NM_ADDR || x.LCTN_ADDR || "";
+      if (!/광주/.test(addr)) return;
+      out.push({ m: 1, name: x.BSNSSP_NM, addr, addr2: x.LCTN_ADDR || "", tel: x.TELNO || "", food: x.PRINC_FD_KND || x.FD_OF_TYPE || "", since: x.DSGN_YMD || "" });
+    });
+    if (!items || !items.length || p * 100 >= Number(body.totalCount || 0)) break;
+  }
+  return out;
+}
+// 2) 착한가격업소 (api.odcloud.kr: 분기마다 주소가 바뀌어서 최신 주소를 먼저 찾아요)
+async function foodFetchGood(key) {
+  const doc = await (await fetch("https://infuser.odcloud.kr/oas/docs?namespace=15172358/v1")).json();
+  const path = Object.keys(doc.paths || {}).sort().pop();
+  if (!path) throw new Error("착한가격업소 데이터 주소를 찾지 못했어요");
+  const get = async q => { const r = await fetch(`https://api.odcloud.kr/api${path}?serviceKey=${key}&returnType=JSON&${q}`), t = await r.text(); foodKeyCheck(t, r.status); return JSON.parse(t); };
+  let rows = [];
+  let j = await get(`page=1&perPage=1000&cond%5B${encodeURIComponent("광역")}%3A%3AEQ%5D=${encodeURIComponent("광주광역시")}`);
+  if (j.data && j.data.length) {
+    rows = j.data;
+    for (let p = 2; rows.length < (j.matchCount || 0) && p <= 10; p++) rows = rows.concat((await get(`page=${p}&perPage=1000&cond%5B${encodeURIComponent("광역")}%3A%3AEQ%5D=${encodeURIComponent("광주광역시")}`)).data || []);
+  } else {
+    // 조건 검색이 안 되면 전체를 받아서 광주만 골라요
+    for (let p = 1; p <= 30; p++) {
+      const d = await get(`page=${p}&perPage=1000`);
+      rows = rows.concat((d.data || []).filter(x => /광주광역시/.test(x["광역"] || x["시도"] || x["주소"] || "")));
+      if (!d.data || d.data.length < 1000) break;
+    }
+  }
+  const pick = (x, re) => { const k = Object.keys(x).find(k => re.test(k)); return k ? x[k] : ""; };
+  return rows.filter(x => !/개인서비스|이미용|세탁|미용/.test((x["구분"] || "") + (x["업종1(대분류)"] || ""))).map(x => {
+    const menus = [];
+    for (let i = 1; i <= 5; i++) { const n = x[`착한가격메뉴 품목${i}`], pr = x[`착한가격메뉴 가격${i}`]; if (n) menus.push([n, pr]); }
+    return { g: 1, name: x["업소명"], addr: x["주소"] || "", tel: pick(x, /연락처|전화/), food: x["업종2(세분류)"] || x["업종1(대분류)"] || "", menus };
+  }).filter(x => x.name && /광주/.test(x.addr));
+}
+function foodMerge(a, b) {
+  const map = new Map();
+  [...a, ...b].forEach(x => {
+    const k = foodNorm(x.name) + "|" + foodGu(x.addr);
+    const o = map.get(k);
+    if (o) { o.m = o.m || x.m; o.g = o.g || x.g; o.menus = o.menus || x.menus; o.tel = o.tel || x.tel; o.food = o.food || x.food; if (x.m) o.since = x.since; }
+    else map.set(k, { ...x });
+  });
+  return [...map.values()].map(x => ({ ...x, kind: foodKind(x.food + " " + x.name) }));
+}
+// 주소 → 지도 위치 (브이월드, 한 번 찾은 곳은 이 기기에 저장)
+function foodGeoCache() { try { return JSON.parse(localStorage.getItem(FOOD_GEO) || "{}"); } catch { return {}; } }
+async function foodGeocode(list, onProg) {
+  const cache = foodGeoCache();
+  const todo = list.filter(x => !cache[x.addr]);
+  let done = 0;
+  const one = async x => {
+    const q = x.addr.replace(/\s*\(.*$/, "").replace(/,.*$/, "").trim();
+    let it = vwItems(await vwJsonp({ type: "address", category: "road", query: q, size: 1 }))[0];
+    if (!it && x.addr2) it = vwItems(await vwJsonp({ type: "address", category: "parcel", query: x.addr2, size: 1 }))[0];
+    if (!it) it = vwItems(await vwJsonp({ type: "place", query: `${x.name} ${foodGu(x.addr)}`, size: 1, bbox: "126.64,35.05,127.02,35.26" }))[0];
+    cache[x.addr] = it && it.point ? [Number(Number(it.point.y).toFixed(6)), Number(Number(it.point.x).toFixed(6))] : 0;
+    if (++done % 10 === 0) { onProg && onProg(done, todo.length); try { localStorage.setItem(FOOD_GEO, JSON.stringify(cache)); } catch {} }
+  };
+  for (let i = 0; i < todo.length; i += 6) await Promise.all(todo.slice(i, i + 6).map(one));
+  try { localStorage.setItem(FOOD_GEO, JSON.stringify(cache)); } catch {}
+  list.forEach(x => { const c = cache[x.addr]; if (c) { x.lat = c[0]; x.lng = c[1]; } });
+}
+async function foodLoad(force) {
+  const st = document.getElementById("foodStatus");
+  const say = (h, cls) => { st.className = "status-note" + (cls ? " " + cls : ""); st.innerHTML = h; st.style.display = ""; };
+  if (!force) { try { const c = JSON.parse(localStorage.getItem(FOOD_STORE) || "null"); if (c && Date.now() - c.at < 3 * 864e5 && c.list && c.list.length) { FOOD.list = c.list; foodRender(); return; } } catch {} }
+  const key = typeof getEncodedServiceKey === "function" ? getEncodedServiceKey() : "";
+  if (!key) { say("🔒 로그인하면 맛집 정보를 불러올 수 있어요.", "err"); return; }
+  if (FOOD.loading) return;
+  FOOD.loading = true;
+  say("⏳ 모범음식점·착한가격업소 정보를 불러오는 중이에요...");
+  const errs = [];
+  const [m, g] = await Promise.all([
+    foodFetchModel(key).catch(e => { errs.push(["모범음식점", "행정안전부_모범음식점정보 조회서비스", e]); return []; }),
+    foodFetchGood(key).catch(e => { errs.push(["착한가격업소", "행정안전부_착한가격업소 등록현황", e]); return []; })
+  ]);
+  const list = foodMerge(m, g);
+  if (!list.length) {
+    FOOD.loading = false;
+    say(errs.map(([n, api, e]) => e instanceof FoodKeyError ? `⚠️ <b>${n}</b>: 공공데이터포털에서 「${api}」 <b>활용신청</b>이 필요해요. (자동 승인, 승인 후 실제 사용까지 최대 1시간 정도 걸려요)` : `⚠️ <b>${n}</b>: ${esc(e.message || "불러오지 못했어요")}`).join("<br>") || "불러온 가게가 없어요.", "err");
+    return;
+  }
+  say(`📍 가게 ${list.length}곳의 위치를 찾는 중이에요... (처음 한 번만 오래 걸려요)`);
+  await foodGeocode(list, (d, n) => say(`📍 가게 위치를 찾는 중이에요... ${d} / ${n}`));
+  FOOD.list = list.filter(x => x.lat);
+  try { localStorage.setItem(FOOD_STORE, JSON.stringify({ at: Date.now(), list: FOOD.list })); } catch {}
+  FOOD.loading = false;
+  FOOD.warn = errs.map(([n, api, e]) => e instanceof FoodKeyError ? `${n}은(는) 「${api}」 활용신청 후 함께 나와요.` : `${n} 정보를 일부 불러오지 못했어요.`).join(" ");
+  foodRender();
+}
+function foodEnsureMap() {
+  if (FOOD.map) { setTimeout(() => FOOD.map.invalidateSize(), 60); return; }
+  const m = L.map("foodMap").setView([35.1595, 126.8526], 14);
+  addBaseLayers(m);
+  L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+  FOOD.layer = L.layerGroup().addTo(m);
+  FOOD.map = m;
+  m.on("moveend", () => { FOOD.center = m.getCenter(); foodRender(true); });
+  setTimeout(() => m.invalidateSize(), 60);
+}
+function foodMyPos() {
+  const st = document.getElementById("foodStatus");
+  if (!navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(p => {
+    FOOD.map.setView([p.coords.latitude, p.coords.longitude], 16);
+    if (FOOD.me) FOOD.me.remove();
+    FOOD.me = L.circleMarker([p.coords.latitude, p.coords.longitude], { radius: 8, color: "#fff", weight: 3, fillColor: "#2068e3", fillOpacity: 1 }).addTo(FOOD.map);
+  }, () => { st.className = "status-note err"; st.style.display = ""; st.textContent = "위치 권한이 꺼져 있어요. 지도를 움직여서 찾고 싶은 동네로 옮겨 주세요."; }, { enableHighAccuracy: true, timeout: 10000 });
+}
+function foodItemIcon(x) {
+  const ic = x.m && x.g ? "🏅" : x.m ? "🏅" : "💰", bg = x.m && x.g ? "#7c3aed" : x.m ? "#b45309" : "#15803d";
+  return L.divIcon({ className: "", html: `<div class="food-pin" style="background:${bg}">${ic}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
+}
+function foodRender(fromMove) {
+  const box = document.getElementById("foodList"), st = document.getElementById("foodStatus");
+  if (!FOOD.list) return;
+  if (!fromMove) { st.style.display = FOOD.warn ? "" : "none"; if (FOOD.warn) { st.className = "status-note"; st.textContent = "ℹ️ " + FOOD.warn; } }
+  const c = FOOD.center || (FOOD.map && FOOD.map.getCenter()) || { lat: 35.1595, lng: 126.8526 };
+  const all = FOOD.list.filter(x => (FOOD.filt === "all" || (FOOD.filt === "m" ? x.m : x.g)) && (FOOD.kind === "all" || x.kind === FOOD.kind))
+    .map(x => ({ x, d: distM({ LATITUDE: c.lat, LONGITUDE: c.lng }, { LATITUDE: x.lat, LONGITUDE: x.lng }) }))
+    .sort((a, b) => (a.d - (a.x.m && a.x.g ? 300 : 0)) - (b.d - (b.x.m && b.x.g ? 300 : 0)));
+  const near = all.slice(0, 40);
+  FOOD.layer.clearLayers();
+  near.forEach(({ x }) => {
+    const p = { lat: x.lat, lng: x.lng, ic: x.m ? "🏅" : "💰", name: x.name, cat: [x.m ? "모범음식점" : "", x.g ? "착한가격업소" : "", x.food].filter(Boolean).join(" · "), t: { phone: x.tel, "addr:full": x.addr } };
+    L.marker([x.lat, x.lng], { icon: foodItemIcon(x) }).bindPopup(poiPopup(p)).bindTooltip(esc(x.name), { direction: "top", offset: [0, -14], className: "poi-tip" }).addTo(FOOD.layer);
+  });
+  const cnt = document.getElementById("foodCount");
+  if (cnt) cnt.textContent = `지도 가운데에서 가까운 ${near.length}곳 (전체 ${all.length}곳)`;
+  box.innerHTML = near.length ? near.map(({ x, d }, i) => {
+    const q = encodeURIComponent(x.name + " " + (foodGu(x.addr) ? "광주 " + foodGu(x.addr) : "광주"));
+    const enc = encodeURIComponent(x.name).replace(/'/g, "%27");
+    return `<div class="food-it" data-fi="${i}">
+      <div class="food-h"><b>${esc(x.name)}</b><span class="food-d">${fmtM(d)}</span></div>
+      <div class="food-tags">${x.m ? `<span class="t-m">🏅 모범음식점</span>` : ""}${x.g ? `<span class="t-g">💰 착한가격</span>` : ""}${x.food ? `<span>${esc(x.food)}</span>` : ""}</div>
+      ${x.menus && x.menus.length ? `<div class="food-menu">${x.menus.slice(0, 3).map(([n, pr]) => `${esc(n)} <b>${pr ? Number(String(pr).replace(/[^0-9]/g, "")).toLocaleString() + "원" : ""}</b>`).join(" · ")}</div>` : ""}
+      <div class="food-addr">📍 ${esc(x.addr)}</div>
+      <div class="food-btns">
+        <a href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener"><b style="background:#03c75a">N</b>네이버 리뷰</a>
+        <a href="https://map.kakao.com/link/search/${q}" target="_blank" rel="noopener"><b style="background:#fee500;color:#191919">K</b>카카오 리뷰</a>
+        <button type="button" onclick="poiSetPlan('end', ${x.lat}, ${x.lng}, '${enc}')">🔴 도착지로</button>
+        ${x.tel ? `<a href="tel:${esc(x.tel)}">📞 전화</a>` : ""}
+      </div></div>`;
+  }).join("") : `<p class="muted" style="padding:12px 4px;">이 조건에 맞는 가게가 없어요. 지도를 움직이거나 분류를 바꿔 보세요.</p>`;
+  box.querySelectorAll("[data-fi]").forEach(el => el.addEventListener("click", e => {
+    if (e.target.closest("a,button")) return;
+    const { x } = near[Number(el.dataset.fi)];
+    FOOD.map.setView([x.lat, x.lng], Math.max(FOOD.map.getZoom(), 17));
+    setTimeout(() => FOOD.layer.eachLayer(l => { const ll = l.getLatLng && l.getLatLng(); if (ll && ll.lat === x.lat && ll.lng === x.lng) l.openPopup(); }), 400);
+    document.getElementById("foodMap").scrollIntoView({ behavior: "smooth", block: "center" });
+  }));
+}
+function foodPaintChips() {
+  const f = document.getElementById("foodFilt"), k = document.getElementById("foodKind");
+  f.innerHTML = [["all", "전체"], ["m", "🏅 모범음식점"], ["g", "💰 착한가격업소"]].map(([v, l]) => `<button type="button" class="chip${FOOD.filt === v ? " on" : ""}" data-v="${v}">${l}</button>`).join("");
+  k.innerHTML = FOOD_KINDS.map(([v, l]) => `<button type="button" class="chip${FOOD.kind === v ? " on" : ""}" data-v="${v}">${l}</button>`).join("");
+  f.onclick = e => { const b = e.target.closest("[data-v]"); if (!b) return; FOOD.filt = b.dataset.v; foodPaintChips(); foodRender(true); };
+  k.onclick = e => { const b = e.target.closest("[data-v]"); if (!b) return; FOOD.kind = b.dataset.v; foodPaintChips(); foodRender(true); };
+}
+(() => {
+  if (document.getElementById("tab-food")) return;
+  const sec = document.createElement("section");
+  sec.id = "tab-food";
+  sec.className = "tab-panel hidden";
+  sec.innerHTML = `<div class="card">
+    <h2 style="margin-top:0;">🍽 믿을 만한 맛집 <span class="muted" style="font-size:13px;font-weight:400;">(모범음식점 · 착한가격업소)</span></h2>
+    <p class="muted" style="margin:0 0 8px;font-size:13px;">구청이 위생·서비스를 심사해 지정한 <b>모범음식점</b>과, 행정안전부가 가격이 착한 곳으로 정한 <b>착한가격업소</b>를 지도 가운데에서 가까운 순으로 보여 줘요. 맛 평가는 가게마다 <b>네이버·카카오 리뷰</b> 버튼으로 바로 확인해 보세요.</p>
+    <div id="foodFilt" class="food-chips"></div>
+    <div id="foodKind" class="food-chips" style="margin-top:6px;"></div>
+    <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+      <button type="button" class="btn small" id="foodMe">📍 내 위치 주변</button>
+      <button type="button" class="btn small secondary" id="foodReload">🔄 새로 불러오기</button>
+    </div>
+    <div id="foodStatus" class="status-note" style="display:none;margin-top:8px;font-size:14px;"></div>
+    <div id="foodMap" style="height:min(55vh,460px);margin-top:10px;border-radius:12px;z-index:0;"></div>
+    <div id="foodCount" class="muted" style="font-size:12.5px;margin:10px 2px 4px;"></div>
+    <div id="foodList"></div>
+    <p class="muted" style="font-size:11.5px;margin-top:10px;">자료: 행정안전부 모범음식점정보 조회서비스 · 행정안전부 착한가격업소 등록현황 (공공데이터포털). 지정이 바뀐 곳은 실제와 다를 수 있어요.</p>
+  </div>`;
+  const after = document.getElementById("tab-msearch") || document.getElementById("tab-map");
+  after.after(sec);
+  foodPaintChips();
+  sec.querySelector("#foodMe").onclick = () => foodMyPos();
+  sec.querySelector("#foodReload").onclick = () => foodLoad(true);
+  const g = MAIN_NAV.find(x => x.k === "map");
+  if (g && !g.subs.some(s => s[0] === "tab-food")) { const i = g.subs.findIndex(s => s[0] === "tab-msearch"); g.subs.splice(i >= 0 ? i + 1 : 1, 0, ["tab-food", "🍽 맛집"]); }
+  const tabs = document.querySelector("header .tabs");
+  const b = document.createElement("button");
+  b.className = "tab-btn"; b.dataset.tab = "tab-food"; b.textContent = "🍽 맛집";
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn[data-tab]").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+    b.classList.add("active");
+    sec.classList.remove("hidden");
+    foodEnsureMap();
+    document.querySelectorAll("#mainNav .mn").forEach(x => x.classList.toggle("on", x.dataset.g === "map"));
+    const sub = document.getElementById("subNav");
+    if (sub && g) sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === "tab-food" ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+    try { localStorage.setItem("gjbis_nav_tab", "tab-food"); } catch {}
+    if (!FOOD.list) foodLoad(false);
+  });
+  if (tabs) tabs.appendChild(b);
+  const sub = document.getElementById("subNav"), act = document.querySelector(".tab-btn.active");
+  if (sub && act && g && g.subs.some(s => s[0] === act.dataset.tab)) sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === act.dataset.tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+  const st = document.createElement("style");
+  st.textContent = `
+  .food-chips{display:flex;flex-wrap:wrap;gap:6px;} .food-chips .chip{padding:8px 12px;font-size:13.5px;}
+  .food-pin{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);}
+  .food-it{border:1px solid #eef0f2;border-radius:14px;padding:12px;margin-top:8px;cursor:pointer;background:#fff;}
+  .food-it:hover{border-color:#cfe2ff;}
+  .food-h{display:flex;justify-content:space-between;gap:8px;align-items:baseline;} .food-h b{font-size:16px;font-weight:800;word-break:keep-all;}
+  .food-d{font-size:13px;font-weight:800;color:#1d64d8;white-space:nowrap;}
+  .food-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;} .food-tags span{font-size:12px;font-weight:700;border-radius:6px;padding:2px 7px;background:#f2f4f6;color:#4e5968;}
+  .food-tags .t-m{background:#fff4e6;color:#9a3412;} .food-tags .t-g{background:#ebfbee;color:#166534;}
+  .food-menu{font-size:13px;color:#333d4b;margin-top:6px;} .food-menu b{color:#166534;}
+  .food-addr{font-size:12.5px;color:#5d6876;margin-top:4px;}
+  .food-btns{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:8px;}
+  .food-btns a,.food-btns button{min-height:42px;display:flex;align-items:center;justify-content:center;gap:5px;border:1px solid #e5e8eb;border-radius:10px;background:#fff;font-size:13px;font-weight:700;color:#333d4b !important;text-decoration:none !important;cursor:pointer;font-family:inherit;}
+  .food-btns a b{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:5px;color:#fff;font-size:11px;}
+  `;
+  document.head.appendChild(st);
+})();
+
+// 큰 메뉴에서 「약국·병원」 빼기 (병의원·약국·응급진료는 지도의 주변 편의시설에서 볼 수 있어요)
+(() => {
+  const i = MAIN_NAV.findIndex(x => x.k === "med");
+  if (i >= 0) MAIN_NAV.splice(i, 1);
+  const b = document.querySelector('#mainNav .mn[data-g="med"]');
+  if (b) b.remove();
+  const st = document.createElement("style");
+  st.textContent = `#mainNav{grid-template-columns:repeat(5,1fr) !important;}
+  @media (max-width:560px){#mainNav{grid-template-columns:repeat(5,1fr) !important;gap:5px !important;} #mainNav .mn{padding:10px 2px 8px !important;} #mainNav .mn .t{font-size:11.5px !important;letter-spacing:-.6px;}}`;
+  document.head.appendChild(st);
+  let last = ""; try { last = localStorage.getItem("gjbis_nav_tab") || ""; } catch {}
+  if (last === "tab-med") setTimeout(() => { const t = document.querySelector('.tab-btn[data-tab="tab-easy"]'); if (t) t.click(); }, 0);
+})();
