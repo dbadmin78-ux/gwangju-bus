@@ -1772,11 +1772,12 @@ function planCardHtml(j, i, tags) {
     if ((l.type === "access" || l.type === "egress" || l.type === "xfer") && l.d >= 30) segs.push({ m: walkMin(l.d), cls: "walk", t: `🚶${Math.max(1, Math.round(walkMin(l.d)))}분`, full: `🚶 도보 ${Math.max(1, Math.round(walkMin(l.d)))}분` });
     else if (l.type === "bus") {
       const nm = isSub(l.ln) ? "🚇1호선" : esc(l.ln.line.LINE_NAME);
-      segs.push({ m: l.minutes + l.wait, c: planLineColor(l.ln), cls: "bus", t: `${Math.round(l.minutes)}분`, full: `${isSub(l.ln) ? "🚇" : "🚌"} ${Math.round(l.minutes)}분` });
+      const no = isSub(l.ln) ? "1호선" : `${esc(l.ln.line.LINE_NAME)}번`;
+      segs.push({ m: l.minutes + l.wait, c: planLineColor(l.ln), cls: "bus", t: `(${no}) ${Math.round(l.minutes)}분`, full: `${isSub(l.ln) ? "🚇" : "🚌"} (${no}) ${Math.round(l.minutes)}분` });
     }
   });
   const sum = segs.reduce((a, s) => a + s.m, 0) || 1;
-  const bar = `<div class="nv-bar">${segs.map(s => `<div class="nv-seg ${s.cls || ""}" style="flex:${Math.max(s.m, sum * 0.07)};${s.c ? `background:${s.c};` : ""}" title="${s.full}">${s.m >= sum * 0.28 ? s.full : s.t}</div>`).join("")}</div>`;
+  const bar = `<div class="nv-bar">${segs.map(s => `<div class="nv-seg ${s.cls || ""}" style="flex:${Math.max(s.m, sum * (s.cls === "bus" ? 0.24 : 0.07))};${s.c ? `background:${s.c};` : ""}" title="${s.full}">${s.m >= sum * 0.28 ? s.full : s.t}</div>`).join("")}</div>`;
   // 타는 곳 요약
   const buses = j.legs.filter(l => l.type === "bus");
   const firstBus = buses.find(l => !isSub(l.ln));
