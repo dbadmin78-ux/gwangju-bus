@@ -4686,3 +4686,271 @@ async function wxYearLoad() {
 
 // 밤에는 맑음·구름 조금을 달 아이콘으로
 function wxNight(code, day) { const x = wxCode(code); return day === 0 && code <= 2 ? ["🌙", x[1]] : x; }
+
+
+// =====================================================================
+// 🚇 광주 지하철 시간표 2.0: 초보자용 (노선도에서 역 누르기 · 역 이름 검색 · 가까운 역)
+//   - 서버 오류 응답(시간 초과 등)을 「열차 0대」로 착각해 빈 시간표가 저장되던 문제 수정
+//   - 역·요일 목록은 자료를 받기 전에도 바로 보여요
+// =====================================================================
+const SW_STORE3 = "gjbis_subway_tt_v3";
+try { localStorage.removeItem("gjbis_subway_tt_v1"); localStorage.removeItem("gjbis_subway_tt_v2"); } catch {}
+const swValid = d => !!(d && d.st && Object.keys(d.st).length >= 15);
+if (!swValid(subwayState.data)) subwayState.data = null;
+const SW_CODES = SUBWAY_NAMES.map((n, k) => String(100 + k));
+const SW_DAYS = ["평일", "토요일", "휴일"];
+const swNameOf = c => SUBWAY_NAMES[Number(c) - 100] || (subwayState.data && swShort(subwayState.data.names[c])) || c;
+async function swGet(path, params) {
+  const key = getEncodedServiceKey();
+  if (!key) throw new Error("로그인한 뒤에 볼 수 있어요");
+  const qs = new URLSearchParams(params).toString();
+  let last;
+  for (let k = 0; k < 6; k++) {
+    const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 7000 + k * 2000);
+    try {
+      const r = await fetch(`${API_BASE}${path}?serviceKey=${key}&${qs}`, { signal: ctl.signal });
+      const t = await r.text();
+      // 포털 오류 응답(시간 초과·키 오류)은 자료가 아니에요 → 다시 요청
+      if (/OpenAPI_ServiceResponse|cmmMsgHeader/.test(t)) { const m = t.match(/<returnAuthMsg>([^<]*)/); throw new Error(m ? m[1] : "서비스 오류"); }
+      if (!/<totalCount>/.test(t)) throw new Error("응답 형식이 달라요");
+      return { t, items: medItems(t) };
+    } catch (e) {
+      last = e;
+      if (/등록되지 않은|SERVICE_KEY|인증/.test(e.message || "")) break;
+      await sleepMs(500 + k * 500);
+    } finally { clearTimeout(tm); }
+  }
+  throw new Error(last && last.name === "AbortError" ? "응답 시간 초과" : (last && last.message) || "요청 실패");
+}
+async function swFetchAll(path, rows, prog) {
+  rows = Math.min(rows, 500);
+  const first = await swGet(path, { pageNo: 1, numOfRows: rows });
+  const total = Number((first.t.match(/<totalCount>(\d+)/) || [])[1] || 0);
+  const pages = Math.max(1, Math.ceil(total / rows)), todo = [], res = [];
+  for (let p = 2; p <= pages; p++) todo.push(p);
+  let done = 1, fail = 0;
+  if (prog) prog(done, pages);
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (todo.length) {
+      const p = todo.shift();
+      try { res[p] = (await swGet(path, { pageNo: p, numOfRows: rows })).items; } catch { fail++; }
+      done++; if (prog) prog(done, pages);
+    }
+  }));
+  let items = first.items;
+  res.forEach(a => { if (a) items = items.concat(a); });
+  items.partial = fail > 0;
+  return items;
+}
+async function subwayLoad(force) {
+  if (!force && swValid(subwayState.data)) return subwayState.data;
+  if (!force) {
+    try {
+      const s = JSON.parse(localStorage.getItem(SW_STORE3) || "null");
+      if (swValid(s) && Date.now() - s.t < 7 * 864e5) { subwayState.data = s; swApplyHours(s); return s; }
+    } catch {}
+  }
+  if (subwayState.loading) return subwayState.loading;
+  subwayState.loading = (async () => {
+    subwayState.prog = [0, 24];
+    const [tt, rq] = await Promise.all([
+      swFetchAll("/B551232/grtcTimetable/timetable", 500, (a, b) => { subwayState.prog = [a, b]; swProgPaint(); }),
+      swFetchAll("/B551232/grtcRequiretime/requiretime", 500).catch(() => [])
+    ]);
+    const st = {}, names = {};
+    tt.forEach(x => {
+      const c = x.subwayCord, day = x.day || "평일", dir = x.direction || "1";
+      if (!c || !x.time) return;
+      names[c] = x.subwayName; if (x.endCord) names[x.endCord] = names[x.endCord] || x.endName;
+      let m = swHm(x.time); if (m < 180) m += 1440;
+      const o = st[c] || (st[c] = { n: x.subwayName, d: {} });
+      ((o.d[day] || (o.d[day] = {}))[dir] || (o.d[day][dir] = [])).push([m, x.endCord]);
+    });
+    Object.values(st).forEach(o => Object.values(o.d).forEach(dd => Object.values(dd).forEach(a => a.sort((p, q) => p[0] - q[0]))));
+    const req = {};
+    rq.forEach(x => {
+      const t = String(x.time || "").split(":").map(Number);
+      if (x.startCord && x.endCord && t.length === 2) req[`${x.startCord}-${x.endCord}`] = [t[0] * 60 + t[1], Number(x.transfer) || 0];
+    });
+    const data = { v: 3, t: Date.now(), st, req, names, upd: (tt[0] && tt[0].updateDt) || "", partial: !!tt.partial };
+    if (!swValid(data)) throw new Error("시간표 자료를 받지 못했어요 (서버 응답 없음)");
+    if (!tt.partial) try { localStorage.setItem(SW_STORE3, JSON.stringify(data)); } catch {}
+    subwayState.data = data;
+    swApplyHours(data);
+    return data;
+  })();
+  try { return await subwayState.loading; } finally { subwayState.loading = null; }
+}
+function swProgPaint() {
+  const box = document.getElementById("swResult");
+  if (!box || !subwayState.loading) return;
+  const [a, b] = subwayState.prog || [0, 24], pct = Math.round(a / Math.max(b, 1) * 100);
+  box.innerHTML = `<div class="sw-load"><div>🚇 시간표를 받고 있어요... <b>${pct}%</b></div>
+    <div class="bar"><i style="width:${pct}%"></i></div>
+    <div class="muted" style="font-size:12.5px;">처음 한 번만 20~30초쯤 걸려요. 그동안 역을 골라 두세요. 다음부터는 바로 열려요.</div></div>`;
+}
+// ---- 화면 ----
+function swPaintPick() {
+  const f = document.getElementById("swFrom"), t = document.getElementById("swTo");
+  if (!f) return;
+  const from = f.value, to = t.value, mode = subwayState.pickMode || "from";
+  const lo = to ? Math.min(+from, +to) : 0, hi = to ? Math.max(+from, +to) : 0;
+  document.querySelectorAll("#swLine [data-c]").forEach(b => {
+    const c = b.dataset.c;
+    b.className = "sw-st" + (c === from ? " from" : c === to ? " to" : to && +c > lo && +c < hi ? " mid" : "");
+  });
+  document.getElementById("swFromName").textContent = from ? swNameOf(from) : "골라 주세요";
+  document.getElementById("swToName").textContent = to ? swNameOf(to) : "선택 안 함 (시간표만 보기)";
+  document.getElementById("swPickFrom").classList.toggle("on", mode === "from");
+  document.getElementById("swPickTo").classList.toggle("on", mode === "to");
+  document.getElementById("swHint").innerHTML = mode === "from" ? "👇 노선도에서 <b>타는 역</b>을 누르세요" : "👇 이제 <b>내릴 역</b>을 누르세요 (안 골라도 돼요)";
+}
+function swPick(c) {
+  const f = document.getElementById("swFrom"), t = document.getElementById("swTo");
+  if ((subwayState.pickMode || "from") === "from") {
+    f.value = c; if (t.value === c) t.value = "";
+    try { localStorage.setItem("gjbis_sw_from", c); } catch {}
+    subwayState.pickMode = "to";
+  } else {
+    if (c === f.value) { subwayState.pickMode = "from"; swPaintPick(); return; }
+    t.value = c;
+  }
+  swPaintPick();
+  swShow();
+}
+function swShow() {
+  if (swValid(subwayState.data)) subwayRender();
+  else if (subwayState.loading) swProgPaint();
+}
+async function swNearest() {
+  const btn = document.getElementById("swNear");
+  if (!navigator.geolocation) { alert("이 기기는 위치 기능을 쓸 수 없어요."); return; }
+  btn.textContent = "⏳ 찾는 중...";
+  navigator.geolocation.getCurrentPosition(p => {
+    btn.textContent = "📍 가까운 역";
+    let list = [];
+    try { list = subwayStations(); } catch {}
+    const me = { LATITUDE: p.coords.latitude, LONGITUDE: p.coords.longitude };
+    let best = null;
+    list.forEach((s, k) => { if (!s.LATITUDE) return; const d = distM(me, s); if (!best || d < best.d) best = { k, d }; });
+    if (!best) { alert("역 위치 정보를 불러오지 못했어요. 노선도에서 직접 눌러 주세요."); return; }
+    subwayState.pickMode = "from";
+    swPick(String(100 + best.k));
+    const n = document.getElementById("swNearInfo");
+    n.textContent = `가장 가까운 역은 ${swNameOf(String(100 + best.k))}역 (약 ${best.d >= 1000 ? (best.d / 1000).toFixed(1) + "km" : Math.round(best.d / 10) * 10 + "m"})이에요.`;
+  }, () => { btn.textContent = "📍 가까운 역"; alert("위치 권한이 없어요. 노선도에서 역을 직접 눌러 주세요."); }, { timeout: 10000, maximumAge: 120000 });
+}
+function swBuildUi() {
+  const sec = document.getElementById("tab-subway");
+  if (!sec || sec.dataset.v2) return;
+  sec.dataset.v2 = "1";
+  let last = "109";
+  try { last = localStorage.getItem("gjbis_sw_from") || last; } catch {}
+  if (!SW_CODES.includes(last)) last = "109";
+  const today = swTodayDay(SW_DAYS);
+  sec.innerHTML = `<div class="card">
+    <h2 style="margin-top:0;font-size:20px;">🚇 광주 지하철 시간표 <span class="muted" style="font-size:13px;font-weight:400;">(1호선)</span></h2>
+    <div class="sw-find">
+      <input type="search" id="swSearch" placeholder="🔎 역 이름 검색 (예: 상무, 송정, 문화전당)" autocomplete="off">
+      <button type="button" class="btn secondary" id="swNear" onclick="swNearest()">📍 가까운 역</button>
+    </div>
+    <div id="swNearInfo" class="muted" style="font-size:13px;margin-top:4px;"></div>
+    <div class="sw-pick">
+      <button type="button" id="swPickFrom" class="sw-pk from" onclick="subwayState.pickMode='from';swPaintPick()"><small>🟢 타는 역</small><b id="swFromName"></b></button>
+      <button type="button" class="sw-swap2" title="타는 역·내릴 역 바꾸기" onclick="subwaySwap();swPaintPick()">⇄</button>
+      <button type="button" id="swPickTo" class="sw-pk to" onclick="subwayState.pickMode='to';swPaintPick()"><small>🔴 내릴 역</small><b id="swToName"></b></button>
+    </div>
+    <div id="swHint" class="sw-hint"></div>
+    <div class="sw-line" id="swLine">${SW_CODES.map(c => `<button type="button" data-c="${c}" class="sw-st">${esc(SUBWAY_NAMES[+c - 100])}</button>`).join("")}</div>
+    <div class="sw-opt">
+      <span class="lbl" style="margin:0;">요일</span>
+      <div class="sw-days">${SW_DAYS.map(d => `<button type="button" data-day="${d}" class="${d === today ? "on" : ""}">${d}${d === today ? " (오늘)" : ""}</button>`).join("")}</div>
+      <label style="font-size:14px;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="swPast"> 지난 열차도 보기</label>
+      <button type="button" class="btn secondary small" id="swClearTo">내릴 역 지우기</button>
+    </div>
+    <select id="swFrom" hidden>${SW_CODES.map(c => `<option value="${c}"${c === last ? " selected" : ""}>${esc(SUBWAY_NAMES[+c - 100])}</option>`).join("")}</select>
+    <select id="swTo" hidden><option value="">(선택 안 함)</option>${SW_CODES.map(c => `<option value="${c}">${esc(SUBWAY_NAMES[+c - 100])}</option>`).join("")}</select>
+    <select id="swDay" hidden>${SW_DAYS.map(d => `<option${d === today ? " selected" : ""}>${d}</option>`).join("")}</select>
+    <div id="swResult" style="margin-top:6px;"></div>
+  </div>`;
+  subwayState.pickMode = "to";
+  sec.querySelector("#swLine").addEventListener("click", e => { const b = e.target.closest("[data-c]"); if (b) swPick(b.dataset.c); });
+  sec.querySelector(".sw-days").addEventListener("click", e => {
+    const b = e.target.closest("[data-day]"); if (!b) return;
+    sec.querySelectorAll(".sw-days button").forEach(x => x.classList.toggle("on", x === b));
+    sec.querySelector("#swDay").value = b.dataset.day; swShow();
+  });
+  sec.querySelector("#swPast").addEventListener("change", swShow);
+  sec.querySelector("#swClearTo").addEventListener("click", () => { sec.querySelector("#swTo").value = ""; subwayState.pickMode = "to"; swPaintPick(); swShow(); });
+  const inp = sec.querySelector("#swSearch");
+  const norm = s => String(s).replace(/\s|역$/g, "").replace(/·/g, "");
+  const match = q => SW_CODES.filter(c => { const n = norm(SUBWAY_NAMES[+c - 100]); return n.includes(q) || (q === "공항" && c === "115") || (q.length >= 2 && /^김대중|마륵|컨벤션/.test(q) && c === "114"); });
+  inp.addEventListener("input", () => {
+    const q = norm(inp.value);
+    sec.querySelectorAll("#swLine [data-c]").forEach(b => b.classList.toggle("dim", !!q && !match(q).includes(b.dataset.c)));
+  });
+  inp.addEventListener("keydown", e => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const q = norm(inp.value), m = q ? match(q) : [];
+    if (!m.length) { document.getElementById("swNearInfo").textContent = `「${inp.value}」 역을 찾지 못했어요. 노선도에서 골라 주세요.`; return; }
+    swPick(m[0]); inp.value = ""; sec.querySelectorAll("#swLine .dim").forEach(b => b.classList.remove("dim"));
+    document.getElementById("swNearInfo").textContent = "";
+  });
+  swPaintPick();
+}
+async function subwayOpen(force) {
+  swBuildUi();
+  swPaintPick();
+  const box = document.getElementById("swResult");
+  if (!getEncodedServiceKey()) { box.innerHTML = `<div class="status-note err">로그인한 뒤에 시간표를 볼 수 있어요.</div>`; return; }
+  if (!force && swValid(subwayState.data)) { subwayRender(); return; }
+  swProgPaint();
+  if (!subwayState.loading) box.innerHTML = `<p class="muted">🚇 시간표를 확인하는 중이에요...</p>`;
+  try { await subwayLoad(force); }
+  catch (e) {
+    box.innerHTML = `<div class="status-note err">시간표를 불러오지 못했어요: ${esc(e.message)}<br>광주교통공사 서버가 잠시 느릴 수 있어요.
+      <button type="button" class="btn small" style="margin-top:6px;" onclick="subwayOpen(true)">↻ 다시 받기</button></div>`;
+    return;
+  }
+  subwayRender();
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .sw-find{display:flex;gap:8px;}
+  .sw-find input{flex:1;min-width:0;font-size:16px;padding:11px 12px;border-radius:12px;border:1.5px solid var(--border);}
+  .sw-pick{display:grid;grid-template-columns:1fr 44px 1fr;gap:8px;margin-top:10px;align-items:center;}
+  .sw-pk{border:2px solid var(--border);border-radius:14px;background:#fff;padding:8px 10px;text-align:left;cursor:pointer;min-height:58px;}
+  .sw-pk small{display:block;font-size:12px;color:var(--muted);} .sw-pk b{font-size:17px;}
+  .sw-pk.from.on{border-color:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,.15);} .sw-pk.to.on{border-color:#e03131;box-shadow:0 0 0 3px rgba(224,49,49,.12);}
+  .sw-swap2{width:44px;height:44px;border-radius:50%;border:1px solid var(--border);background:#f8f9fa;font-size:18px;cursor:pointer;}
+  .sw-hint{margin:10px 0 6px;font-size:14px;color:#05665f;}
+  .sw-line{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px;padding:10px;border-radius:14px;background:#f1f8f7;border:1px solid #cfe9e6;}
+  .sw-st{min-height:46px;border:2px solid #009088;border-radius:12px;background:#fff;color:#05665f;font-weight:700;font-size:14px;cursor:pointer;padding:4px;word-break:keep-all;line-height:1.2;}
+  .sw-st:active{transform:scale(.97);}
+  .sw-st.from{background:#16a34a;border-color:#16a34a;color:#fff;} .sw-st.to{background:#e03131;border-color:#e03131;color:#fff;}
+  .sw-st.mid{background:#d3f0ec;} .sw-st.dim{opacity:.25;}
+  .sw-days{display:flex;gap:4px;}
+  .sw-days button{border:1.5px solid var(--border);background:#fff;border-radius:18px;padding:7px 12px;font-size:14px;cursor:pointer;}
+  .sw-days button.on{background:#009088;border-color:#009088;color:#fff;font-weight:800;}
+  .sw-load{margin-top:10px;padding:12px;border-radius:12px;background:#f8f9fa;font-size:15px;}
+  .sw-load .bar{height:10px;border-radius:5px;background:#e9ecef;margin:8px 0;overflow:hidden;} .sw-load .bar i{display:block;height:100%;background:#009088;transition:width .3s;}
+  @media (max-width:560px){.sw-line{grid-template-columns:repeat(3,1fr);} .sw-st{font-size:13px;}}
+  `;
+  document.head.appendChild(st);
+  // 이미 지하철 화면이 열려 있으면 새 화면으로 바로 바꿔요
+  const sec = document.getElementById("tab-subway");
+  if (sec && !sec.classList.contains("hidden")) subwayOpen();
+  // 로그인 후 몇 초 뒤 미리 받아 두면 메뉴를 열 때 바로 보여요
+  let tries = 0;
+  const pre = setInterval(() => {
+    tries++;
+    if (tries > 30 || swValid(subwayState.data) || subwayState.loading) { if (tries > 30 || swValid(subwayState.data)) clearInterval(pre); return; }
+    if (getEncodedServiceKey() && !document.body.classList.contains("locked")) {
+      clearInterval(pre);
+      try { const s = JSON.parse(localStorage.getItem(SW_STORE3) || "null"); if (swValid(s)) { subwayState.data = s; swApplyHours(s); return; } } catch {}
+      subwayLoad().then(() => { const s2 = document.getElementById("tab-subway"); if (s2 && !s2.classList.contains("hidden")) subwayRender(); }).catch(() => {});
+    }
+  }, 8000);
+})();
