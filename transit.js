@@ -7344,3 +7344,241 @@ async function lshapePath(lid, a, b, pts) {
     return _vh(lid, a, b, pts);
   };
 })();
+
+// 🗺 버스 노선 지도: 카카오맵 바탕으로 그려요 (광주 버스정보시스템과 같은 지도). 카카오맵을 못 불러오면 기존 지도로 그려요.
+const KAKAO_JS_KEY = "4ca6edec85355beddca233c3bd2104c1"; // 등록 도메인(dbadmin78-ux.github.io)에서만 동작하는 공개용 JavaScript 키
+let KAKAO_READY = null;
+function kakaoReady() {
+  if (window.kakao && window.kakao.maps && window.kakao.maps.LatLng) return Promise.resolve(true);
+  if (KAKAO_READY) return KAKAO_READY;
+  KAKAO_READY = new Promise(res => {
+    const s = document.createElement("script");
+    s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${KAKAO_JS_KEY}&autoload=false`;
+    const to = setTimeout(() => res(false), 10000);
+    s.onload = () => { try { kakao.maps.load(() => { clearTimeout(to); res(true); }); } catch { clearTimeout(to); res(false); } };
+    s.onerror = () => { clearTimeout(to); res(false); };
+    document.head.appendChild(s);
+  }).then(ok => { if (!ok) KAKAO_READY = null; return ok; });
+  return KAKAO_READY;
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  #tagoMap.kmap{background:#f2f2f2;}
+  .km-stop{width:12px;height:12px;border-radius:50%;background:#fff;border:3px solid var(--c,#1f6feb);box-shadow:0 1px 3px rgba(0,0,0,.35);cursor:pointer;box-sizing:border-box;}
+  .km-stop.key{width:auto;height:auto;border-radius:12px;border-width:0;background:#111827;color:#fff;font:800 12px/1 sans-serif;padding:5px 8px;white-space:nowrap;}
+  .km-arrow{width:14px;height:14px;display:flex;align-items:center;justify-content:center;color:#fff;font:900 10px/1 sans-serif;pointer-events:none;}
+  .km-bus{width:34px;height:34px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;font-size:17px;cursor:pointer;box-sizing:border-box;}
+  .km-pop{position:relative;background:#fff;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.25);padding:12px 34px 12px 14px;font-size:13.5px;color:#191f28;max-width:280px;margin-bottom:14px;}
+  .km-pop:after{content:"";position:absolute;left:50%;bottom:-8px;margin-left:-8px;border:8px solid transparent;border-bottom:0;border-top-color:#fff;}
+  .km-pop .x{position:absolute;right:6px;top:4px;width:28px;height:28px;border:0;background:none;font-size:18px;cursor:pointer;color:#5d6876;}
+  .km-tip{background:#fff;border:1px solid #d1d6db;border-radius:6px;padding:3px 7px;font-size:12px;font-weight:700;color:#191f28;white-space:nowrap;margin-bottom:18px;box-shadow:0 1px 3px rgba(0,0,0,.15);pointer-events:none;}
+  `;
+  document.head.appendChild(st);
+})();
+const kLL = p => new kakao.maps.LatLng(p[0], p[1]);
+// 다른 코드가 쓰는 지도 기능(크기 맞추기·전체 보기·이동·닫기)을 카카오맵으로 이어 줘요
+function kWrap(k, el) {
+  return {
+    kakao: k, el,
+    invalidateSize() { try { k.relayout(); } catch {} },
+    fitBounds(pts) {
+      const b = new kakao.maps.LatLngBounds(); let n = 0;
+      (pts || []).forEach(p => { if (p) { b.extend(kLL(p)); n++; } });
+      if (n) { try { k.relayout(); } catch {} k.setBounds(b, 40, 40, 40, 40); }
+    },
+    setView(p, z) { k.setLevel(Math.max(1, Math.min(14, 20 - (z || 16)))); k.setCenter(kLL(p)); },
+    getZoom() { return 20 - k.getLevel(); },
+    closePopup() { kPopClose(); },
+    remove() { kPopClose(); el.innerHTML = ""; el.classList.remove("kmap"); el.removeAttribute("style-k"); }
+  };
+}
+let KPOP = null;
+function kPopClose() { if (KPOP) { try { KPOP.setMap(null); } catch {} KPOP = null; } }
+function kPopOpen(k, p, html) {
+  kPopClose();
+  const box = document.createElement("div");
+  box.className = "km-pop";
+  box.innerHTML = html + `<button type="button" class="x" aria-label="닫기">✕</button>`;
+  box.querySelector(".x").onclick = e => { e.stopPropagation(); kPopClose(); };
+  ["mousedown", "touchstart", "click", "dblclick"].forEach(ev => box.addEventListener(ev, e => e.stopPropagation()));
+  KPOP = new kakao.maps.CustomOverlay({ position: kLL(p), content: box, yAnchor: 1, zIndex: 50, clickable: true });
+  KPOP.setMap(k);
+  return box;
+}
+function kArrows(k, path, color, every) {
+  const out = [];
+  const R = 6371000, rad = Math.PI / 180;
+  const dist = (p, q) => { const x = (q[1] - p[1]) * rad * Math.cos((p[0] + q[0]) / 2 * rad), y = (q[0] - p[0]) * rad; return Math.sqrt(x * x + y * y) * R; };
+  let acc = every / 2;
+  for (let i = 1; i < path.length; i++) {
+    const p = path[i - 1], q = path[i], d = dist(p, q);
+    if (d <= 0) continue;
+    let left = d;
+    while (acc <= left) {
+      const f = 1 - (left - acc) / d;
+      const pos = [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+      const div = document.createElement("div");
+      div.className = "km-arrow";
+      div.style.transform = `rotate(${tagoBearing(p, q) - 90}deg)`;
+      div.style.textShadow = `0 0 2px ${color}`;
+      div.textContent = "➤";
+      const o = new kakao.maps.CustomOverlay({ position: kLL(pos), content: div, zIndex: 3 });
+      o.setMap(k); out.push(o);
+      left -= acc; acc = every;
+    }
+    acc -= left;
+  }
+  return out;
+}
+const _tagoDrawRouteL = tagoDrawRoute, _tagoDrawBusesL = tagoDrawBuses, _tagoFocusStopL = tagoFocusStop, _tagoFocusBusL = tagoFocusBus;
+tagoDrawRoute = function (line, stops) {
+  const el = document.getElementById("tagoMap");
+  if (!el) return;
+  if (tagoMapState.map) { try { tagoMapState.map.remove(); } catch {} tagoMapState.map = null; }
+  tagoMapState.line = line; tagoMapState.stops = stops;
+  const token = tagoMapState.drawToken = (tagoMapState.drawToken || 0) + 1;
+  kakaoReady().then(ok => {
+    if (token !== tagoMapState.drawToken || !document.getElementById("tagoMap")) return;
+    if (!ok) { _tagoDrawRouteL(line, stops); _tagoDrawBusesL(tagoMapState.last || []); return; }
+    tagoDrawRouteK(line, stops);
+    tagoDrawBuses(tagoMapState.last || []);
+  });
+};
+function tagoDrawRouteK(line, stops) {
+  const el = document.getElementById("tagoMap");
+  el.innerHTML = ""; el.classList.add("kmap");
+  const k = new kakao.maps.Map(el, { center: new kakao.maps.LatLng(35.1595, 126.8526), level: 8 });
+  k.addControl(new kakao.maps.MapTypeControl(), kakao.maps.ControlPosition.TOPRIGHT);
+  k.addControl(new kakao.maps.ZoomControl(), kakao.maps.ControlPosition.RIGHT);
+  kakao.maps.event.addListener(k, "click", () => kPopClose());
+  const m = kWrap(k, el);
+  tagoMapState.map = m; tagoMapState.busLayer = true; tagoMapState.kBus = []; tagoMapState.buses = [];
+  const pts = stops.map(s => stopLatLng(s));
+  const turn = tagoSplit(stops);
+  const parts = turn < stops.length - 1 ? [[0, turn], [turn, stops.length - 1]] : [[0, stops.length - 1]];
+  const sel = tagoMapState.dir === "all" ? 0 : tagoMapState.dir;
+  const all = [], jobs = [];
+  const lid = String(line && line.LINE_ID);
+  let routeObjs = [];
+  const draw = (path, d, road) => {
+    const c = TAGO_DIR_COLOR[d], ll = path.map(kLL);
+    const a = new kakao.maps.Polyline({ path: ll, strokeWeight: road ? 11 : 9, strokeColor: "#ffffff", strokeOpacity: 0.95, strokeStyle: "solid" });
+    const b = new kakao.maps.Polyline({ path: ll, strokeWeight: road ? 7 : 5, strokeColor: c, strokeOpacity: road ? 0.95 : 0.55, strokeStyle: road ? "solid" : "shortdash" });
+    a.setMap(k); b.setMap(k); routeObjs.push(a, b);
+    if (road) routeObjs.push(...kArrows(k, path, c, 350));
+  };
+  parts.forEach(([a, b], d) => {
+    if (sel !== d && parts.length > 1) return;
+    const path = pts.slice(a, b + 1).filter(Boolean);
+    if (path.length < 2) return;
+    all.push(...path); jobs.push({ a, b, d, path });
+  });
+  jobs.forEach(j => draw(j.path, j.d, false));
+  Promise.all(jobs.map(j => tagoRoadPath(lid, j.a, j.b, pts).then(g => ({ j, g })).catch(() => ({ j, g: null })))).then(res => {
+    if (tagoMapState.map !== m) return;
+    if (!res.some(r => r.g && r.g.length > 1)) return;
+    routeObjs.forEach(o => o.setMap(null)); routeObjs = [];
+    res.forEach(({ j, g }) => draw(g && g.length > 1 ? g : j.path, j.d, !!(g && g.length > 1)));
+  });
+  // 정류장: 작은 동그라미(기점·회차·종점은 이름표), 마우스를 올리면 이름, 누르면 도착 정보
+  let tip = null;
+  stops.forEach((s, k2) => {
+    const p = pts[k2];
+    if (!p) return;
+    if (parts.length > 1 && (sel === 0 ? k2 > turn : k2 < turn)) return;
+    const key = k2 === 0 || k2 === turn || k2 === stops.length - 1;
+    const c = k2 <= turn ? TAGO_DIR_COLOR[0] : TAGO_DIR_COLOR[1];
+    const div = document.createElement("div");
+    div.className = "km-stop" + (key ? " key" : "");
+    div.style.setProperty("--c", c);
+    const tag = k2 === 0 ? "기점" : k2 === turn && turn < stops.length - 1 ? (sel === 0 ? "종점" : "기점") : k2 === stops.length - 1 ? "종점" : "";
+    if (key) div.textContent = `${tag} · ${s.BUSSTOP_NAME}`;
+    div.title = `${k2 + 1}. ${s.BUSSTOP_NAME}${s.ARS_ID ? ` (${s.ARS_ID})` : ""}`;
+    div.onmouseenter = () => { if (key) return; if (tip) tip.setMap(null); const t = document.createElement("div"); t.className = "km-tip"; t.textContent = s.BUSSTOP_NAME; tip = new kakao.maps.CustomOverlay({ position: kLL(p), content: t, yAnchor: 1, zIndex: 40 }); tip.setMap(k); };
+    div.onmouseleave = () => { if (tip) { tip.setMap(null); tip = null; } };
+    div.onclick = e => { e.stopPropagation(); tagoKStopPopup(k2); };
+    new kakao.maps.CustomOverlay({ position: kLL(p), content: div, zIndex: key ? 20 : 10, clickable: true }).setMap(k);
+  });
+  tagoMapState.bounds = all; tagoMapState.userView = false;
+  if (all.length) m.fitBounds(all);
+  setTimeout(tagoFit, 150);
+  setTimeout(tagoFit, 700);
+}
+function tagoKStopPopup(k2) {
+  const m = tagoMapState.map, s = tagoMapState.stops[k2];
+  if (!m || !m.kakao || !s) return;
+  const p = stopLatLng(s);
+  kPopOpen(m.kakao, p, stopPopupHtml(state.stationById.get(String(s.BUSSTOP_ID)) || s));
+  fillPopupArrivals(s.BUSSTOP_ID);
+}
+tagoDrawBuses = function (buses) {
+  const m = tagoMapState.map;
+  if (!m || !m.kakao) return _tagoDrawBusesL(buses);
+  (tagoMapState.kBus || []).forEach(o => o.setMap(null));
+  tagoMapState.kBus = []; tagoMapState.buses = [];
+  const stops = tagoMapState.stops, turn = tagoSplit(stops);
+  const bySeq = new Map(stops.map((s, k) => [String(s.SEQ), k]));
+  const sel = tagoMapState.dir === "all" ? 0 : tagoMapState.dir;
+  buses.forEach((b, i) => {
+    let k = bySeq.get(String(b.SEQ));
+    if (k === undefined) k = stops.findIndex(s => String(s.BUSSTOP_ID) === String(b.CURR_STOP_ID));
+    const s = stops[k] || state.stationById.get(String(b.CURR_STOP_ID));
+    let ll = stopLatLng(s || { BUSSTOP_ID: b.CURR_STOP_ID });
+    if (!ll) return;
+    const nx = k >= 0 ? stopLatLng(stops[k + 1]) : null;
+    if (nx) ll = [ll[0] + (nx[0] - ll[0]) * 0.3, ll[1] + (nx[1] - ll[1]) * 0.3];
+    const d = k >= 0 && k >= turn && turn < stops.length - 1 ? 1 : 0;
+    if (turn < stops.length - 1 && sel !== d) return;
+    const next = k >= 0 && stops[k + 1] ? stops[k + 1].BUSSTOP_NAME : "";
+    const end = d ? stops[stops.length - 1].BUSSTOP_NAME : stops[turn].BUSSTOP_NAME;
+    const html = `<strong>🚌 ${esc(tagoMapState.line.LINE_NAME)}번 ${esc(b.CARNO || "")}</strong><br>
+        지금: <b>${esc(s ? s.BUSSTOP_NAME : "-")}</b> 지나는 중${next ? `<br>다음: ${esc(next)}` : ""}<br>
+        <span class="muted">${esc(end)} 방면${String(b.LOW_BUS) === "1" ? " · ♿ 저상버스" : ""}</span>`;
+    const div = document.createElement("div");
+    div.className = "km-bus"; div.style.background = TAGO_DIR_COLOR[d]; div.textContent = "🚌";
+    div.title = `${tagoMapState.line.LINE_NAME}번 ${b.CARNO || ""}`;
+    const open = () => kPopOpen(m.kakao, ll, html);
+    div.onclick = e => { e.stopPropagation(); open(); };
+    const o = new kakao.maps.CustomOverlay({ position: kLL(ll), content: div, zIndex: 30, clickable: true });
+    o.setMap(m.kakao);
+    tagoMapState.kBus.push(o);
+    tagoMapState.buses[i] = { ll, open };
+  });
+};
+tagoFocusStop = function (k) {
+  tagoToggleMap(true);
+  const go = () => {
+    const m = tagoMapState.map;
+    if (!m || !m.kakao) return _tagoFocusStopL(k);
+    const ll = stopLatLng(tagoMapState.stops[k]);
+    if (!ll) return;
+    m.setView(ll, 17); tagoKStopPopup(k);
+  };
+  setTimeout(go, 400);
+  const w = document.getElementById("tagoMapWrap"); if (w && !document.body.classList.contains("split-on")) w.scrollIntoView({ behavior: "smooth", block: "start" });
+  tagoMapState.userView = true;
+};
+tagoFocusBus = function (i) {
+  tagoToggleMap(true);
+  setTimeout(() => {
+    const m = tagoMapState.map, b = tagoMapState.buses && tagoMapState.buses[i];
+    if (!m || !b) return;
+    if (!m.kakao) return _tagoFocusBusL(i);
+    m.setView(b.ll, 16); b.open();
+  }, 400);
+  tagoMapState.userView = true;
+};
+// 넓은 화면 배치: 카카오맵 지도도 오른쪽 고정 지도로 인식하게
+(() => {
+  const p0 = splitPickMap;
+  splitPickMap = function (panel) {
+    const r = p0(panel);
+    if (r) return r;
+    const t = panel.querySelector("#tagoMap.kmap");
+    return t && !t.closest(".hidden") && (t.classList.contains("split-map") || t.offsetParent !== null) ? t : null;
+  };
+  const st = document.createElement("style");
+  st.textContent = `#tagoMap.kmap.split-map{position:fixed !important;top:var(--split-top,0px) !important;left:440px !important;right:0 !important;bottom:0 !important;width:auto !important;height:auto !important;margin:0 !important;border-radius:0 !important;border:0 !important;border-left:1px solid #e5e8eb !important;z-index:20;}`;
+  document.head.appendChild(st);
+})();
