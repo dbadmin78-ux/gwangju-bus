@@ -986,7 +986,7 @@ const POI_CAT = {
   "shop:butcher": ["🥩", "정육점", "mart"], "shop:greengrocer": ["🥬", "과일·채소", "mart"], "shop:car_repair": ["🔧", "정비소", "etc"], "shop:electronics": ["🔌", "전자제품", "shop"]
 };
 const POI_GROUPS = { all: "전체", food: "🍽 음식점", cafe: "☕ 카페·빵", conv: "🏪 편의점", mart: "🛒 마트", gas: "⛽ 주유소", hotel: "🏨 호텔", motel: "🛏 모텔·숙박", hair: "💇 미용실", bank: "🏦 은행·ATM", pharm: "💊 약국", hosp: "🏥 병원·의원", er: "🚑 응급진료", bar: "🍺 술집", park: "🅿 주차장", shop: "🛍 기타 가게", etc: "📍 기타" };
-const POI_COLOR = { food: "#ef4444", cafe: "#a16207", conv: "#0ea5e9", mart: "#7c3aed", gas: "#f97316", hotel: "#0f766e", motel: "#db2777", hair: "#c026d3", bank: "#2563eb", pharm: "#16a34a", hosp: "#e5484d", er: "#dc2626", bar: "#b45309", park: "#1d4ed8", shop: "#7c3aed", etc: "#6b7280" };
+const POI_COLOR = { food: "#dc2626", cafe: "#a16207", conv: "#0369a1", mart: "#7c3aed", gas: "#c2410c", hotel: "#0f766e", motel: "#be185d", hair: "#a21caf", bank: "#2563eb", pharm: "#15803d", hosp: "#be123c", er: "#dc2626", bar: "#b45309", park: "#1d4ed8", shop: "#6d28d9", etc: "#4b5563" };
 // 🚑 응급실: 병·의원 위치 API에서 응급의료기관(dutyEmcls가 G099가 아닌 곳)만 골라요
 const erCache = new Map();
 async function erFetch(lat, lng) {
@@ -6170,6 +6170,48 @@ roadRender = function (mode, routes) {
   .nav-go,.nav-kk2{min-height:46px;border-radius:12px;font-size:14.5px;font-weight:800;display:flex;align-items:center;justify-content:center;gap:5px;cursor:pointer;text-decoration:none !important;font-family:inherit;}
   .nav-go{border:none;background:#3182f6;color:#fff;} .nav-kk2{background:#fee500;color:#191919 !important;border:none;}
   #navUi .tr-info{max-width:calc(100vw - 30px);}
+  `;
+  document.head.appendChild(st);
+})();
+
+// =====================================================================
+// 👀 글씨가 잘 보이게: 전체 화면 글자색·배경색 대비 점검 후 보정 (명암비 4.5:1 이상 목표)
+// =====================================================================
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  :root{--primary:#2068e3;--muted:#5d6876;--err:#d6303f;}
+  header{background:linear-gradient(160deg,#1550b8 0%,#1d64d8 100%) !important;}
+  #mainNav .mn .d{opacity:.95 !important;}
+  #mainNav .mn.on .d{color:#1550b8 !important;opacity:1 !important;}
+  #mainNav .mn.on{color:#1550b8 !important;}
+  #subNav .sn.on,.lm-tag{font-weight:800 !important;}
+  .wx-now{background:linear-gradient(150deg,#2068e3,#1550b8) !important;}
+  /* 선택된 칩: 흰 글씨인데 바탕이 연회색으로 덮이던 문제 */
+  .chip[style*="color: rgb(255, 255, 255)"],.chip[style*="color:#fff"],.chip[style*="color: #fff"],.chip.on,.chip.on:hover{background:var(--primary) !important;color:#fff !important;}
+  .chip[style*="rgb(220, 38, 38)"],.chip[style*="#dc2626"]{background:#dc2626 !important;color:#fff !important;}
+  .chip[style*="rgb(22, 163, 74)"],.chip[style*="#16a34a"]{background:#15803d !important;color:#fff !important;}
+  /* 눌러 놓은(꺼진) 버튼: 흐리게 대신 회색 바탕 + 진한 회색 글씨 */
+  button.btn[disabled]{opacity:1 !important;background:#eef0f2 !important;color:#56606e !important;}
+  /* 빨간 오류 글씨, 파란 글씨 링크 */
+  .error,p.error,span.error{color:#d6303f !important;}
+  #shortestResult button[style*="color:var(--primary)"],.nv-card summary{color:#1d64d8;}
+  .ac-dd b[style*="#3182f6"]{color:#1d64d8 !important;}
+  .nav-go{background:var(--primary) !important;}
+  /* 날씨: 0mm·강수확률 글씨 */
+  .wx-h .mm{color:#6b7684 !important;} .wx-h .mm.on,.wx-d .rmm{color:#1864ab !important;}
+  .wx-now .desc,.wx-now small{opacity:1 !important;}
+  #tab-weather .r{color:#1864ab !important;}
+  /* 안내 문구 */
+  .status-note.ok{color:#027a4a !important;}
+  /* C-ITS: 켠 버튼 바탕색이 밝을 때 글씨 */
+  #tab-cits button.on[style*="#e8a400"]{background:#f5b700 !important;color:#191f28 !important;}
+  #tab-cits button.on[style*="#1c7ed6"]{background:#1864ab !important;}
+  #tab-cits button.on[style*="#e03131"]{background:#c92a2a !important;}
+  .cits-item .cnt[style*="#f08c00"]{color:#c2410c !important;}
+  .cits-item .cnt[style*="#2b9a3e"]{color:#1e7b34 !important;}
+  /* 지하철 방면 머리글 */
+  .sw-h{background:#00796f !important;} .sw-h small{opacity:1 !important;}
   `;
   document.head.appendChild(st);
 })();
