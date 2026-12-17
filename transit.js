@@ -6215,3 +6215,12 @@ roadRender = function (mode, routes) {
   `;
   document.head.appendChild(st);
 })();
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .nav-sum small{color:#5d6876 !important;} .nav-then{opacity:1 !important;}
+  #planModes button div{opacity:1 !important;}
+  div[style*="background:#16a34a"]{background:#15803d !important;}
+  `;
+  document.head.appendChild(st);
+})();
