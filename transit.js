@@ -5681,10 +5681,11 @@ async function itsKey() {
 }
 const trLinkGeo = new Map(); // 링크 모양 기억 (link_id → [[lat,lng]...] 여러 줄)
 const TR_LV = [["원활", "#12b886"], ["서행", "#fd7e14"], ["정체", "#e03131"]];
-const trLevel = sp => sp >= 30 ? 0 : sp >= 15 ? 1 : 2;
+// 도로 제한속도와 비교 (60% 이상 원활 · 30~60% 서행 · 30% 미만 정체), 제한속도를 모르면 30/15km 기준
+const trLevel = (sp, max) => max > 0 ? (sp / max >= 0.6 ? 0 : sp / max >= 0.3 ? 1 : 2) : (sp >= 30 ? 0 : sp >= 15 ? 1 : 2);
 function trVworldLinks(b, page) {
   const key = vworldKey();
-  const url = `https://api.vworld.kr/req/data?service=data&request=GetFeature&data=LT_L_MOCTLINK&key=${key}&domain=${location.hostname}&geomFilter=BOX(${b.getWest().toFixed(5)},${b.getSouth().toFixed(5)},${b.getEast().toFixed(5)},${b.getNorth().toFixed(5)})&size=1000&page=${page}&geometry=true&attribute=true&columns=link_id,road_name&format=json&crs=EPSG:4326`;
+  const url = `https://api.vworld.kr/req/data?service=data&request=GetFeature&data=LT_L_MOCTLINK&key=${key}&domain=${location.hostname}&geomFilter=BOX(${b.getWest().toFixed(5)},${b.getSouth().toFixed(5)},${b.getEast().toFixed(5)},${b.getNorth().toFixed(5)})&size=1000&page=${page}&geometry=true&attribute=true&columns=link_id,road_name,max_spd&format=json&crs=EPSG:4326`;
   return new Promise(res => {
     const cb = "__tr" + Math.random().toString(36).slice(2), s = document.createElement("script");
     const done = v => { clearTimeout(tm); try { delete window[cb]; } catch {} s.remove(); res(v); };
@@ -5703,7 +5704,7 @@ async function trLoadGeo(b) {
       const id = String(f.properties.link_id);
       if (trLinkGeo.has(id)) return;
       const lines = f.geometry.type === "MultiLineString" ? f.geometry.coordinates : [f.geometry.coordinates];
-      trLinkGeo.set(id, { name: f.properties.road_name || "", lines: lines.map(ln => ln.map(([x, y]) => [y, x])) });
+      trLinkGeo.set(id, { name: f.properties.road_name || "", max: +f.properties.max_spd || 0, lines: lines.map(ln => ln.map(([x, y]) => [y, x])) });
     });
   };
   take(first);
@@ -5752,7 +5753,7 @@ async function trRefresh(m) {
   items.forEach(x => {
     const g = trLinkGeo.get(String(x.linkId)); if (!g) return;
     const sp = +x.speed; if (!(sp >= 0)) return;
-    const lv = trLevel(sp), [nm, c] = TR_LV[lv]; cnt[lv]++;
+    const lv = trLevel(sp, g.max), [nm, c] = TR_LV[lv]; cnt[lv]++;
     at = at || String(x.createdDate || "");
     g.lines.forEach(ll => {
       L.polyline(ll, { renderer: rend, color: "#fff", weight: 8, opacity: 0.9, lineCap: "round", interactive: false }).addTo(T.group);
