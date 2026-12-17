@@ -4457,3 +4457,228 @@ async function planGoBtn() {
   };
   if (!fix()) { setTimeout(fix, 600); setTimeout(fix, 2500); }
 })();
+
+
+// =====================================================================
+// 🌤 날씨: ① 오늘·주간 날씨 (Open-Meteo, 인증키 없이) ② 기후 연보 (기상청 지상기상연보 SfcYearlyInfoService)
+// =====================================================================
+const WX_PLACES = [
+  ["here", "📍 내 위치"], ["35.1601,126.8514", "광주 (시청)"], ["35.1461,126.9231", "동구"], ["35.1520,126.8900", "서구"],
+  ["35.1330,126.9020", "남구"], ["35.1740,126.9120", "북구"], ["35.1395,126.7937", "광산구"]
+];
+const WX_CODE = {
+  0: ["☀️", "맑음"], 1: ["🌤", "대체로 맑음"], 2: ["⛅", "구름 조금"], 3: ["☁️", "흐림"], 45: ["🌫", "안개"], 48: ["🌫", "안개(서리)"],
+  51: ["🌦", "약한 이슬비"], 53: ["🌦", "이슬비"], 55: ["🌧", "강한 이슬비"], 56: ["🌧", "어는 이슬비"], 57: ["🌧", "어는 이슬비"],
+  61: ["🌧", "약한 비"], 63: ["🌧", "비"], 65: ["🌧", "강한 비"], 66: ["🌧", "어는 비"], 67: ["🌧", "강한 어는 비"],
+  71: ["🌨", "약한 눈"], 73: ["🌨", "눈"], 75: ["❄️", "많은 눈"], 77: ["🌨", "싸락눈"], 80: ["🌦", "약한 소나기"], 81: ["🌧", "소나기"],
+  82: ["⛈", "강한 소나기"], 85: ["🌨", "눈 소나기"], 86: ["❄️", "강한 눈 소나기"], 95: ["⛈", "뇌우"], 96: ["⛈", "우박 동반 뇌우"], 99: ["⛈", "강한 우박 뇌우"]
+};
+const wxCode = c => WX_CODE[c] || ["🌡", "알 수 없음"];
+const WX_DIR = ["북", "북북동", "북동", "동북동", "동", "동남동", "남동", "남남동", "남", "남남서", "남서", "서남서", "서", "서북서", "북서", "북북서"];
+const wxDir = d => WX_DIR[Math.round(((d % 360) + 360) % 360 / 22.5) % 16];
+function wxPm(v, two) {
+  if (v == null || isNaN(v)) return ["-", "#868e96"];
+  const lim = two ? [15, 35, 75] : [30, 80, 150];
+  return v <= lim[0] ? ["좋음", "#1c7ed6"] : v <= lim[1] ? ["보통", "#2b9a3e"] : v <= lim[2] ? ["나쁨", "#e8590c"] : ["매우 나쁨", "#e03131"];
+}
+const wxState = { pos: null, name: "" };
+async function wxGetPos(sel) {
+  if (sel !== "here") { const [a, b] = sel.split(",").map(Number); return { lat: a, lng: b, name: (WX_PLACES.find(p => p[0] === sel) || [])[1] }; }
+  if (typeof mapState !== "undefined" && mapState.myPos) return { lat: mapState.myPos.lat, lng: mapState.myPos.lng, name: "내 위치" };
+  return new Promise(res => {
+    if (!navigator.geolocation) return res({ lat: 35.1601, lng: 126.8514, name: "광주 (시청)", fallback: true });
+    navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lng: p.coords.longitude, name: "내 위치" }),
+      () => res({ lat: 35.1601, lng: 126.8514, name: "광주 (시청)", fallback: true }), { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 });
+  });
+}
+async function wxLoad() {
+  const box = document.getElementById("wxNow"), sel = document.getElementById("wxPlace").value;
+  box.innerHTML = `<p class="muted">🌤 날씨를 불러오는 중이에요...</p>`;
+  const p = await wxGetPos(sel);
+  try { localStorage.setItem("gjbis_wx_place", sel); } catch {}
+  const q = `latitude=${p.lat.toFixed(4)}&longitude=${p.lng.toFixed(4)}&timezone=Asia%2FSeoul`;
+  let f, a = null;
+  try {
+    const [r1, r2] = await Promise.all([
+      fetch(`https://api.open-meteo.com/v1/forecast?${q}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day&hourly=temperature_2m,precipitation_probability,precipitation,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,uv_index_max&forecast_days=7&wind_speed_unit=ms`),
+      fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?${q}&current=pm10,pm2_5`).catch(() => null)
+    ]);
+    f = await r1.json();
+    if (r2) a = await r2.json().catch(() => null);
+    if (!f.current) throw new Error(f.reason || "자료 없음");
+  } catch (e) { box.innerHTML = `<div class="status-note err">날씨를 불러오지 못했어요: ${esc(e.message)} <button type="button" class="btn small" onclick="wxLoad()">다시 시도</button></div>`; return; }
+  const c = f.current, [ic, nm] = wxCode(c.weather_code), d = f.daily;
+  const pm10 = a && a.current ? a.current.pm10 : null, pm25 = a && a.current ? a.current.pm2_5 : null;
+  const g10 = wxPm(pm10), g25 = wxPm(pm25, true);
+  // 앞으로 24시간
+  const nowIdx = Math.max(0, f.hourly.time.findIndex(t => t >= c.time.slice(0, 13)));
+  const hrs = f.hourly.time.slice(nowIdx, nowIdx + 24).map((t, k) => {
+    const i = nowIdx + k, [hi] = wxCode(f.hourly.weather_code[i]);
+    return `<div class="wx-h"><div class="t">${k ? `${Number(t.slice(11, 13))}시` : "지금"}</div><div class="i">${hi}</div><div class="v">${Math.round(f.hourly.temperature_2m[i])}°</div><div class="p">${f.hourly.precipitation_probability[i] ? `💧${f.hourly.precipitation_probability[i]}%` : "&nbsp;"}</div></div>`;
+  }).join("");
+  const days = d.time.map((t, i) => {
+    const dt = new Date(t + "T00:00"), [di, dn] = wxCode(d.weather_code[i]);
+    const wd = i === 0 ? "오늘" : i === 1 ? "내일" : "일월화수목금토"[dt.getDay()] + "요일";
+    return `<div class="wx-d"><div class="w">${wd}<small>${dt.getMonth() + 1}/${dt.getDate()}</small></div><div class="i" title="${dn}">${di}</div><div class="r">${d.precipitation_probability_max[i] ? `💧${d.precipitation_probability_max[i]}%` : ""}</div><div class="tt"><span class="lo">${Math.round(d.temperature_2m_min[i])}°</span> / <span class="hi">${Math.round(d.temperature_2m_max[i])}°</span></div></div>`;
+  }).join("");
+  box.innerHTML = `
+    <div class="wx-now">
+      <div class="big"><span class="ic">${ic}</span><span class="tp">${Math.round(c.temperature_2m)}°</span></div>
+      <div class="desc"><b>${esc(p.name || "")}</b> · ${nm}<br>
+        체감 ${Math.round(c.apparent_temperature)}° · 최고 ${Math.round(d.temperature_2m_max[0])}° / 최저 ${Math.round(d.temperature_2m_min[0])}°</div>
+    </div>
+    <div class="wx-grid">
+      <div><span>습도</span><b>${c.relative_humidity_2m}%</b></div>
+      <div><span>바람</span><b>${wxDir(c.wind_direction_10m)} ${c.wind_speed_10m.toFixed(1)}m/s</b></div>
+      <div><span>강수</span><b>${c.precipitation}mm</b></div>
+      <div><span>미세먼지</span><b style="color:${g10[1]}">${g10[0]}</b><small>${pm10 != null ? Math.round(pm10) + "㎍/㎥" : ""}</small></div>
+      <div><span>초미세먼지</span><b style="color:${g25[1]}">${g25[0]}</b><small>${pm25 != null ? Math.round(pm25) + "㎍/㎥" : ""}</small></div>
+      <div><span>자외선(최대)</span><b>${d.uv_index_max[0] != null ? d.uv_index_max[0].toFixed(0) : "-"}</b></div>
+      <div><span>해 뜸</span><b>${d.sunrise[0].slice(11, 16)}</b></div>
+      <div><span>해 짐</span><b>${d.sunset[0].slice(11, 16)}</b></div>
+    </div>
+    ${p.fallback && sel === "here" ? `<p class="muted" style="font-size:12px;">위치 권한이 없어 광주 시청 기준으로 보여 드려요.</p>` : ""}
+    <h3 class="wx-t">⏱ 시간별 (24시간)</h3><div class="wx-hours">${hrs}</div>
+    <h3 class="wx-t">📅 주간 (7일)</h3><div class="wx-days">${days}</div>
+    <p class="muted" style="font-size:12px;margin-top:8px;">* 예보: Open-Meteo (${c.time.replace("T", " ")} 기준) · 미세먼지는 모델 예측값이라 에어코리아 측정값과 다를 수 있어요. 기상청 실시간 예보(단기예보 API)를 활용신청하시면 그 자료로 바꿀 수 있어요.</p>`;
+}
+
+// ---- 기후 연보 (기상청 지상기상연보) ----
+const wxYearCache = {};
+async function wxYearGet(op, year) {
+  const k = `${op}:${year}`;
+  if (wxYearCache[k]) return wxYearCache[k];
+  try { const s = JSON.parse(localStorage.getItem("gjbis_wxy_" + k) || "null"); if (s) return wxYearCache[k] = s; } catch {}
+  const t = await fetchApi(`/1360000/SfcYearlyInfoService/${op}`, { pageNo: 1, numOfRows: 300, dataType: "JSON", year });
+  const j = JSON.parse(t), h = j.response && j.response.header;
+  if (h && h.resultCode !== "00") throw new Error(h.resultMsg || "오류");
+  const list = (((j.response.body.items || {}).item || [])[0] || {}).temp;
+  const info = (list && list.info) || [];
+  try { localStorage.setItem("gjbis_wxy_" + k, JSON.stringify(info)); } catch {}
+  return wxYearCache[k] = info;
+}
+const wxN = (v, div = 10) => { const n = Number(String(v ?? "").replace(/^0+(?=\d)/, "")); return v == null || v === "" || v === "null" || isNaN(n) ? null : n / div; };
+const wxDate = v => { v = String(v || "").replace(/\D/g, ""); return v.length >= 8 ? `${Number(v.slice(4, 6))}월 ${Number(v.slice(6, 8))}일` : v.length === 4 ? `${Number(v.slice(0, 2))}월 ${Number(v.slice(2))}일` : ""; };
+const wxSign = (v, u) => v == null ? "-" : `${v > 0 ? "+" : ""}${Number(v.toFixed(1))}${u}`;
+async function wxYearLoad() {
+  const box = document.getElementById("wxYear"), y = document.getElementById("wxYearSel").value, stn = document.getElementById("wxStn").value || "156";
+  box.innerHTML = `<p class="muted">📊 ${y}년 기후 자료를 불러오는 중이에요...</p>`;
+  let s1, s2, ta, rn;
+  try {
+    [s1, s2, ta, rn] = await Promise.all(["getYearSumry", "getYearSumry2", "getAvgTaAnamaly", "getRnAnamaly"].map(op => wxYearGet(op, y).catch(e => { if (op === "getYearSumry") throw e; return []; })));
+  } catch (e) { box.innerHTML = `<div class="status-note err">${esc(y)}년 자료를 불러오지 못했어요: ${esc(e.message)}</div>`; return; }
+  // 지점 목록 채우기
+  const stSel = document.getElementById("wxStn");
+  if (stSel.options.length < 2 && s1.length) {
+    const cur = stSel.value || "156";
+    stSel.innerHTML = [...s1].sort((a, b) => (a.stn_id == 156 ? -1 : b.stn_id == 156 ? 1 : a.stn_ko.localeCompare(b.stn_ko, "ko"))).map(x => `<option value="${x.stn_id}"${String(x.stn_id) === cur ? " selected" : ""}>${esc(x.stn_ko)}</option>`).join("");
+  }
+  const f = arr => arr.find(x => String(x.stn_id) === String(stn)) || {};
+  const a = f(s1), b = f(s2), t = f(ta), r = f(rn);
+  if (!a.stn_ko) { box.innerHTML = `<p class="muted">이 지점의 ${esc(y)}년 자료가 없어요.</p>`; return; }
+  const card = (ic, label, val, sub) => `<div class="wy-c"><div class="l">${ic} ${label}</div><div class="v">${val}</div>${sub ? `<div class="s">${sub}</div>` : ""}</div>`;
+  const T = wxN(a.va_lst_03), Ta = wxN(a.va_lst_04), R = wxN(a.va_lst_11), Ra = wxN(a.va_lst_12);
+  const sun = wxN(b.va_lst_03), sunA = wxN(b.va_lst_04), wind = wxN(b.va_lst_09);
+  const cards = [
+    card("🌡", "연평균 기온", T != null ? `${T.toFixed(1)}℃` : "-", `평년보다 ${wxSign(Ta, "℃")}`),
+    card("🔥", "가장 더웠던 날", wxN(a.va_lst_06) != null ? `${wxN(a.va_lst_06).toFixed(1)}℃` : "-", wxDate(a.va_lst_07)),
+    card("🥶", "가장 추웠던 날", wxN(a.va_lst_09) != null ? `${wxN(a.va_lst_09).toFixed(1)}℃` : "-", wxDate(a.va_lst_10)),
+    card("☔", "연 강수량", R != null ? `${Math.round(R).toLocaleString()}mm` : "-", `평년보다 ${wxSign(Ra != null ? Math.round(Ra) : null, "mm")}`),
+    card("🌧", "하루 최다 비", wxN(a.va_lst_13) != null ? `${wxN(a.va_lst_13).toFixed(1)}mm` : "-", wxDate(a.va_lst_14)),
+    card("📆", "비 온 날", a.va_lst_17 && a.va_lst_17 !== "null" ? `${Number(a.va_lst_17)}일` : "-", "하루 1mm 이상"),
+    card("💧", "평균 습도", b.va_lst_01 && b.va_lst_01 !== "null" ? `${Number(b.va_lst_01)}%` : "-", ""),
+    card("☀️", "일조 시간", sun != null ? `${Math.round(sun).toLocaleString()}시간` : "-", sunA != null ? `평년보다 ${wxSign(Math.round(sunA), "시간")}` : ""),
+    card("🌬", "평균 풍속", wind != null ? `${wind.toFixed(1)}m/s` : "-", ""),
+    card("❄️", "눈 온 날", b.va_lst_19 && b.va_lst_19 !== "null" ? `${Number(b.va_lst_19)}일` : "-", ""),
+    card("🧊", "얼음 언 날", b.va_lst_18 && b.va_lst_18 !== "null" ? `${Number(b.va_lst_18)}일` : "-", ""),
+    card("⚡", "천둥·번개", b.va_lst_15 && b.va_lst_15 !== "null" ? `${Number(b.va_lst_15)}일` : "-", `안개 ${b.va_lst_16 && b.va_lst_16 !== "null" ? Number(b.va_lst_16) : "-"}일`)
+  ].join("");
+  // 월별 평년차 막대
+  const bars = (o, div, unit, pos, neg) => {
+    const vals = Array.from({ length: 12 }, (_, i) => wxN(o[`va_mon_${String(i + 1).padStart(2, "0")}`], div));
+    if (vals.every(v => v == null)) return `<p class="muted">자료가 없어요.</p>`;
+    const mx = Math.max(...vals.map(v => Math.abs(v || 0)), 0.1);
+    return `<div class="wy-bars">${vals.map((v, i) => `<div class="wy-b"><div class="up">${v > 0 ? `<i style="height:${v / mx * 100}%;background:${pos};"></i>` : ""}</div><div class="dn">${v < 0 ? `<i style="height:${-v / mx * 100}%;background:${neg};"></i>` : ""}</div><div class="m">${i + 1}월</div><div class="n">${v == null ? "-" : wxSign(unit === "mm" ? Math.round(v) : v, "")}</div></div>`).join("")}</div>`;
+  };
+  box.innerHTML = `<div class="wy-head"><b>${esc(a.stn_ko)}</b> · ${esc(y)}년 기후 요약</div>
+    <div class="wy-cards">${cards}</div>
+    <h3 class="wx-t">🌡 달마다 기온, 평년과 비교 <small class="muted">(℃, 위=더 따뜻)</small></h3>${bars(t, 10, "℃", "#e8590c", "#1c7ed6")}
+    <h3 class="wx-t">☔ 달마다 강수량, 평년과 비교 <small class="muted">(mm, 위=더 많이)</small></h3>${bars(r, 10, "mm", "#1c7ed6", "#e8590c")}
+    <p class="muted" style="font-size:12px;margin-top:8px;">* 기상청 지상기상연보 (1년에 한 번 발간 · 평년=30년 평균)</p>`;
+}
+
+(() => {
+  if (document.getElementById("tab-weather")) return;
+  const st = document.createElement("style");
+  st.textContent = `
+  #mainNav{grid-template-columns:repeat(6,1fr) !important;}
+  @media (max-width:560px){#mainNav{grid-template-columns:repeat(3,1fr) !important;} #mainNav .mn .t{font-size:13px !important;} #mainNav .mn .i{font-size:22px;}}
+  .wx-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
+  .wx-bar select{font-size:16px;padding:9px 10px;border-radius:10px;}
+  .wx-now{display:flex;align-items:center;gap:16px;margin-top:12px;padding:16px;border-radius:16px;background:linear-gradient(135deg,#4dabf7,#1c7ed6);color:#fff;}
+  .wx-now .big{display:flex;align-items:center;gap:6px;} .wx-now .ic{font-size:52px;line-height:1;} .wx-now .tp{font-size:50px;font-weight:800;letter-spacing:-2px;}
+  .wx-now .desc{font-size:15px;line-height:1.6;}
+  .wx-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px;}
+  .wx-grid div{border:1px solid var(--border);border-radius:12px;padding:8px;text-align:center;background:#fff;}
+  .wx-grid span{display:block;font-size:12px;color:var(--muted);} .wx-grid b{font-size:15px;} .wx-grid small{display:block;font-size:11px;color:var(--muted);}
+  @media (max-width:560px){.wx-grid{grid-template-columns:repeat(2,1fr);} .wx-now .ic{font-size:42px;} .wx-now .tp{font-size:42px;}}
+  .wx-t{font-size:16px;margin:16px 0 8px;}
+  .wx-hours{display:flex;gap:4px;overflow-x:auto;padding-bottom:6px;}
+  .wx-h{flex:0 0 54px;text-align:center;border:1px solid var(--border);border-radius:12px;padding:6px 2px;background:#fff;}
+  .wx-h .t{font-size:12px;color:var(--muted);} .wx-h .i{font-size:22px;} .wx-h .v{font-weight:800;} .wx-h .p{font-size:11px;color:#1c7ed6;}
+  .wx-days{border:1px solid var(--border);border-radius:14px;overflow:hidden;background:#fff;}
+  .wx-d{display:grid;grid-template-columns:90px 40px 1fr auto;align-items:center;gap:6px;padding:9px 12px;border-bottom:1px solid #f1f3f5;}
+  .wx-d:last-child{border-bottom:none;} .wx-d .w{font-weight:700;} .wx-d .w small{color:var(--muted);font-weight:400;margin-left:4px;}
+  .wx-d .i{font-size:22px;text-align:center;} .wx-d .r{font-size:12px;color:#1c7ed6;} .wx-d .lo{color:#1c7ed6;font-weight:700;} .wx-d .hi{color:#e03131;font-weight:700;}
+  .wy-head{margin:12px 0 8px;font-size:16px;}
+  .wy-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;}
+  .wy-c{border:1px solid var(--border);border-radius:12px;padding:10px;background:#fff;}
+  .wy-c .l{font-size:12.5px;color:var(--muted);} .wy-c .v{font-size:20px;font-weight:800;margin-top:2px;} .wy-c .s{font-size:12px;color:var(--muted);}
+  .wy-bars{display:grid;grid-template-columns:repeat(12,1fr);gap:3px;border:1px solid var(--border);border-radius:12px;padding:8px 6px;background:#fff;}
+  .wy-b{display:flex;flex-direction:column;align-items:center;}
+  .wy-b .up,.wy-b .dn{height:46px;width:70%;display:flex;} .wy-b .up{align-items:flex-end;border-bottom:1px solid #adb5bd;} .wy-b .dn{align-items:flex-start;}
+  .wy-b i{display:block;width:100%;border-radius:3px;}
+  .wy-b .m{font-size:11px;color:var(--muted);margin-top:2px;} .wy-b .n{font-size:10px;font-weight:700;white-space:nowrap;}
+  `;
+  document.head.appendChild(st);
+  const yNow = new Date().getFullYear();
+  const mk = (id, inner) => { const s = document.createElement("section"); s.id = id; s.className = "tab-panel hidden"; s.innerHTML = `<div class="card">${inner}</div>`; return s; };
+  let savedPlace = "here";
+  try { savedPlace = localStorage.getItem("gjbis_wx_place") || savedPlace; } catch {}
+  const s1 = mk("tab-weather", `<h2 style="margin-top:0;font-size:20px;">🌤 오늘·주간 날씨</h2>
+    <div class="wx-bar"><select id="wxPlace">${WX_PLACES.map(([v, n]) => `<option value="${v}"${v === savedPlace ? " selected" : ""}>${n}</option>`).join("")}</select>
+      <button type="button" class="btn secondary small" onclick="wxLoad()">↻ 새로고침</button></div>
+    <div id="wxNow"></div>`);
+  const s2 = mk("tab-climate", `<h2 style="margin-top:0;font-size:20px;">📊 기후 연보 <span class="muted" style="font-size:13px;font-weight:400;">(기상청 지상기상연보)</span></h2>
+    <div class="wx-bar"><select id="wxStn"><option value="156">광주</option></select>
+      <select id="wxYearSel">${Array.from({ length: 12 }, (_, i) => yNow - 1 - i).map(y => `<option value="${y}">${y}년</option>`).join("")}</select></div>
+    <div id="wxYear"></div>`);
+  const host = document.getElementById("tab-subway") || document.getElementById("tab-train") || document.querySelector("main .tab-panel:last-of-type");
+  host.after(s1); s1.after(s2);
+  s1.querySelector("#wxPlace").addEventListener("change", wxLoad);
+  s2.querySelector("#wxStn").addEventListener("change", wxYearLoad);
+  s2.querySelector("#wxYearSel").addEventListener("change", wxYearLoad);
+  // 메뉴: 「날씨」 묶음 추가
+  const g = { k: "wx", ic: "🌤", t: "날씨", d: "오늘·주간·기후", subs: [["tab-weather", "🌤 오늘·주간 날씨"], ["tab-climate", "📊 기후 연보"]] };
+  if (!MAIN_NAV.some(x => x.k === "wx")) MAIN_NAV.push(g);
+  const nav = document.getElementById("mainNav");
+  if (nav && !nav.querySelector('[data-g="wx"]')) nav.insertAdjacentHTML("beforeend", `<button type="button" class="mn" data-g="wx"><span class="i">${g.ic}</span><span class="t">${g.t}</span><span class="d">${g.d}</span></button>`);
+  const tabs = document.querySelector("header .tabs");
+  const loaded = {};
+  [[s1, "tab-weather", "🌤 오늘·주간 날씨", wxLoad], [s2, "tab-climate", "📊 기후 연보", wxYearLoad]].forEach(([sec, id, label, fn]) => {
+    const b = document.createElement("button");
+    b.className = "tab-btn"; b.dataset.tab = id; b.textContent = label;
+    b.addEventListener("click", () => {
+      document.querySelectorAll(".tab-btn[data-tab]").forEach(x => x.classList.remove("active"));
+      document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+      b.classList.add("active");
+      sec.classList.remove("hidden");
+      document.querySelectorAll("#mainNav .mn").forEach(x => x.classList.toggle("on", x.dataset.g === "wx"));
+      const sub = document.getElementById("subNav");
+      if (sub) sub.innerHTML = g.subs.map(([i2, l2]) => `<button type="button" class="sn${i2 === id ? " on" : ""}" data-tab="${i2}">${l2}</button>`).join("");
+      try { localStorage.setItem("gjbis_nav_tab", id); } catch {}
+      if (!loaded[id] || id === "tab-weather") { loaded[id] = 1; fn(); }
+    });
+    if (tabs) tabs.appendChild(b);
+  });
+})();
