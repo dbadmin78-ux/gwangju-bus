@@ -3451,7 +3451,7 @@ function acAttachPlan(id, which) {
     if (!list.length) { dd.innerHTML = `<div class="muted" style="padding:10px 12px;font-size:13px;">「${esc(q)}」에 맞는 정류장·장소·주소가 없어요.</div>`; dd.style.display = "block"; return; }
     dd.innerHTML = list.map((x, k) => `<div data-ac="${k}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f1f5f9;font-size:14px;${k === idx ? "background:#eff6ff;" : ""}">
       <div>${x.kind === "stop" ? "🚏" : x.kind === "addr" ? "🏠" : x.kind === "area" ? "🗺" : "📍"} ${hl(x.name, q)}</div>
-      <div class="muted" style="font-size:12px;">${esc(x.kind === "stop" ? "버스 정류장" : x.kind === "area" ? "동네" : (x.cat || "").split(" > ").slice(-1)[0] || "주소")}${x.addr && x.addr !== x.name ? ` · ${esc(x.addr)}` : ""}</div></div>`).join("");
+      <div class="muted" style="font-size:12px;">${x.dist != null ? `<b style="color:#3182f6;">${fmtM(x.dist)}</b> · ` : ""}${esc(x.kind === "stop" ? "버스 정류장" : x.kind === "area" ? "동네" : (x.cat || "").split(" > ").slice(-1)[0] || "주소")}${x.addr && x.addr !== x.name ? ` · ${esc(x.addr)}` : ""}</div></div>`).join("");
     dd.style.display = "block";
   };
   const pick = x => {
@@ -3467,17 +3467,20 @@ function acAttachPlan(id, which) {
     const q = inp.value.trim();
     if (q.length < 1) { close(); return; }
     // 정류장은 바로, 장소·주소는 조금 뒤에 이어서 보여 줘요
-    const stops = searchStations(q, 4).filter(s => Number(s.LATITUDE) && Number(s.LONGITUDE))
-      .map(s => ({ kind: "stop", name: s.BUSSTOP_NAME, addr: s.ARS_ID ? `정류장 번호 ${s.ARS_ID}` : "", lat: Number(s.LATITUDE), lng: Number(s.LONGITUDE) }));
+    // 도착지는 출발지에서 가까운 순으로 보여 줘요
+    const ref = which === "end" && planState.start ? planState.start : null;
+    const near = arr => { if (!ref) return arr; arr.forEach(x => { x.dist = distM({ LATITUDE: ref.lat, LONGITUDE: ref.lng }, { LATITUDE: x.lat, LONGITUDE: x.lng }); }); return arr.sort((a, b) => a.dist - b.dist); };
+    const stops = near(searchStations(q, ref ? 60 : 4).filter(s => Number(s.LATITUDE) && Number(s.LONGITUDE))
+      .map(s => ({ kind: "stop", name: s.BUSSTOP_NAME, addr: s.ARS_ID ? `정류장 번호 ${s.ARS_ID}` : "", lat: Number(s.LATITUDE), lng: Number(s.LONGITUDE) }))).slice(0, 4);
     list = stops; idx = -1;
     if (stops.length) paint(q); else close();
     if (q.length < 2 || !vworldKey()) return;
     tmr = setTimeout(async () => {
       const my = ++seq;
-      const c = planState.map ? planState.map.getCenter() : { lat: 35.1595, lng: 126.8526 };
+      const c = ref || (planState.map ? planState.map.getCenter() : { lat: 35.1595, lng: 126.8526 });
       const r = await acSearch(q, { lat: c.lat, lng: c.lng });
       if (my !== seq || inp.value.trim() !== q) return;
-      list = stops.concat(r).slice(0, 12); idx = -1; paint(q);
+      list = ref ? near(stops.concat(r)).slice(0, 12) : stops.concat(r).slice(0, 12); idx = -1; paint(q);
     }, 300);
   });
   inp.addEventListener("keydown", e => {
@@ -5866,5 +5869,306 @@ function poiPopup(p) {
 (() => {
   const st = document.createElement("style");
   st.textContent = `.chip.on,.chip.on:hover{background:#3182f6 !important;color:#fff !important;font-weight:700;box-shadow:0 2px 6px rgba(49,130,246,.3);}`;
+  document.head.appendChild(st);
+})();
+
+
+// =====================================================================
+// 🧭 웹 내비게이션 (자동차·도보·자전거): GPS 따라가기 + 음성 안내 + 경로 이탈 시 다시 찾기
+//    + 카카오맵 길안내로 넘기기
+// =====================================================================
+const navState = { on: false };
+const NAV_ARROW = { straight: 0, "slight right": 45, right: 90, "sharp right": 135, uturn: 180, "sharp left": -135, left: -90, "slight left": -45 };
+function navKakaoUrl(mode, s, e) {
+  const by = mode === "foot" ? "walk" : mode === "bike" ? "bicycle" : mode === "transit" ? "traffic" : "car";
+  const p = x => `${encodeURIComponent(String(x.name || "지점").replace(/[,/]/g, " "))},${x.lat},${x.lng}`;
+  return s ? `https://map.kakao.com/link/by/${by}/${p(s)}/${p(e)}` : `https://map.kakao.com/link/to/${p(e)}`;
+}
+// 회전 지점 안내 문장 (음성·화면 공통)
+function navPhrase(st) {
+  const m = st.maneuver || {}, road = st.name ? `${st.name} 방향으로 ` : "";
+  const turn = KO_TURN[m.modifier] || "";
+  switch (m.type) {
+    case "arrive": return "목적지";
+    case "roundabout": case "rotary": case "exit roundabout": case "exit rotary": return `회전교차로에서 ${m.exit || ""}번째 출구로 나가세요`;
+    case "on ramp": return `${road}진입로로 들어가세요`;
+    case "off ramp": return `${turn && turn !== "직진" ? turn.replace("회전", "") + "쪽 " : ""}출구로 나가세요`;
+    case "fork": return `갈림길에서 ${m.modifier && m.modifier.includes("left") ? "왼쪽" : m.modifier && m.modifier.includes("right") ? "오른쪽" : "직진"} 길로 가세요`;
+    case "merge": return `${road}합류하세요`;
+    case "end of road": return `길 끝에서 ${turn || "회전"}하세요`;
+    case "uturn": return "유턴하세요";
+    default: return m.modifier === "straight" ? `${road}직진하세요` : `${road}${turn || "진행"}하세요`;
+  }
+}
+const navImportant = st => { const m = st.maneuver || {}; if (m.type === "depart") return false; if (["new name", "continue", "notification"].includes(m.type) && (!m.modifier || m.modifier === "straight" || m.modifier.startsWith("slight"))) return false; return true; };
+const navFmtD = d => d >= 1000 ? `${(d / 1000).toFixed(d >= 10000 ? 0 : 1)}km` : `${Math.max(0, Math.round(d / 10) * 10)}m`;
+const navSayD = d => d >= 1000 ? `${(d / 1000).toFixed(1).replace(/\.0$/, "")}킬로미터` : `${Math.round(d / 50) * 50 || Math.round(d / 10) * 10}미터`;
+// 좌표 → 미터 평면 (광주 근처라 단순 평면으로 충분해요)
+const navXY = (lat, lng, o) => [(lng - o[1]) * 111320 * Math.cos(o[0] * Math.PI / 180), (lat - o[0]) * 110540];
+function navPrepare(route) {
+  const ll = route.geometry.coordinates.map(([x, y]) => [y, x]);
+  const o = ll[0], xy = ll.map(p => navXY(p[0], p[1], o)), cum = [0];
+  for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
+  let from = 0;
+  const steps = (route.legs[0].steps || []).map(st => {
+    const [x, y] = navXY(st.maneuver.location[1], st.maneuver.location[0], o);
+    let bi = from, bd = Infinity;
+    for (let i = from; i < xy.length; i++) { const d = Math.hypot(xy[i][0] - x, xy[i][1] - y); if (d < bd) { bd = d; bi = i; } if (bd < 1 && i > bi + 5) break; }
+    from = bi;
+    return { st, at: cum[bi], txt: navPhrase(st), imp: navImportant(st) || st.maneuver.type === "arrive" };
+  });
+  return { route, ll, o, xy, cum, total: cum[cum.length - 1], steps };
+}
+// 경로 위에서 지금 위치에 가장 가까운 지점 (거리, 출발부터 간 거리)
+function navSnap(P, lat, lng) {
+  const [px, py] = navXY(lat, lng, P.o);
+  let best = { d: Infinity, along: 0, i: 0 };
+  const lo = Math.max(0, (navState.segI || 0) - 30);
+  const scan = (a, b) => {
+    for (let i = a; i < b; i++) {
+      const [ax, ay] = P.xy[i], [bx, by] = P.xy[i + 1], dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+      const t = L2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2)) : 0;
+      const d = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+      if (d < best.d) best = { d, along: P.cum[i] + t * Math.sqrt(L2), i };
+    }
+  };
+  scan(lo, P.xy.length - 1);
+  if (best.d > 60 && lo > 0) scan(0, lo);
+  return best;
+}
+function navSpeak(text, force) {
+  if (!navState.voice && !force) return;
+  try {
+    if (!("speechSynthesis" in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ko-KR"; u.rate = 1.05;
+    const v = speechSynthesis.getVoices().find(v => /ko[-_]KR/i.test(v.lang));
+    if (v) u.voice = v;
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  } catch {}
+  navState.lastSaid = text;
+}
+async function navWake(on) {
+  try {
+    if (on && "wakeLock" in navigator) navState.wake = await navigator.wakeLock.request("screen");
+    else if (!on && navState.wake) { await navState.wake.release(); navState.wake = null; }
+  } catch {}
+}
+document.addEventListener("visibilitychange", () => { if (navState.on && document.visibilityState === "visible") navWake(true); });
+function navUi() {
+  let ui = document.getElementById("navUi");
+  if (ui) return ui;
+  ui = document.createElement("div");
+  ui.id = "navUi";
+  ui.innerHTML = `
+    <div class="nav-top"><div class="nav-arrow" id="navArrow"></div><div class="nav-tx"><div class="nav-dist" id="navDist">경로 준비 중</div><div class="nav-msg" id="navMsg">GPS 위치를 찾고 있어요...</div><div class="nav-then" id="navThen"></div></div></div>
+    <div id="navMap"></div>
+    <div class="nav-side">
+      <button type="button" id="navFollow" class="nav-sb on" title="내 위치 따라가기">📍<span>따라가기</span></button>
+      <button type="button" id="navAll" class="nav-sb" title="전체 경로 보기">🗺<span>전체</span></button>
+      <button type="button" id="navTr" class="nav-sb" title="실시간 교통">🚦<span>교통</span></button>
+      <button type="button" id="navVoice" class="nav-sb on" title="음성 안내 켜기/끄기">🔊<span>음성</span></button>
+    </div>
+    <div class="nav-bot">
+      <div class="nav-sum"><div><b id="navRemD">-</b><small>남은 거리</small></div><div><b id="navRemT">-</b><small>남은 시간</small></div><div><b id="navEta">-</b><small>도착 예정</small></div></div>
+      <div class="nav-btns"><a id="navKakao" class="nav-kk" target="_blank" rel="noopener"><b>K</b>카카오맵으로</a><button type="button" id="navStop" class="nav-stop">안내 종료</button></div>
+      <div class="nav-warn" id="navWarn"></div>
+    </div>`;
+  document.body.appendChild(ui);
+  ui.querySelector("#navStop").onclick = () => navStop();
+  ui.querySelector("#navVoice").onclick = e => { navState.voice = !navState.voice; e.currentTarget.classList.toggle("on", navState.voice); e.currentTarget.innerHTML = navState.voice ? "🔊<span>음성</span>" : "🔇<span>음성 끔</span>"; if (navState.voice) navSpeak("음성 안내를 켰어요", true); else try { speechSynthesis.cancel(); } catch {} };
+  ui.querySelector("#navFollow").onclick = () => navFollow(true);
+  ui.querySelector("#navAll").onclick = () => { navFollow(false); if (navState.P) navState.map.fitBounds(L.latLngBounds(navState.P.ll), { padding: [40, 40] }); };
+  ui.querySelector("#navTr").onclick = e => { if (navState.map && typeof trToggle === "function") trToggle(navState.map, e.currentTarget); };
+  return ui;
+}
+function navFollow(on) {
+  navState.follow = on;
+  document.getElementById("navFollow").classList.toggle("on", on);
+  if (on && navState.pos) navState.map.setView([navState.pos.lat, navState.pos.lng], navState.mode === "car" ? 17 : 18, { animate: true });
+}
+function navDrawRoute() {
+  const P = navState.P, g = navState.rlay;
+  g.clearLayers();
+  const c = ROAD_MODES[navState.mode].c;
+  L.polyline(P.ll, { color: "#fff", weight: 12, opacity: 0.95 }).addTo(g);
+  navState.line = L.polyline(P.ll, { color: c, weight: 8, opacity: 0.95, lineCap: "round" }).addTo(g);
+  navState.done = L.polyline([], { color: "#adb5bd", weight: 8, opacity: 0.95, lineCap: "round" }).addTo(g);
+  P.steps.filter(s => s.imp && s.st.maneuver.type !== "arrive").forEach(s => L.circleMarker([s.st.maneuver.location[1], s.st.maneuver.location[0]], { radius: 4, color: "#fff", weight: 2, fillColor: "#191f28", fillOpacity: 1 }).addTo(g));
+  L.marker(P.ll[P.ll.length - 1], { icon: L.divIcon({ className: "", html: `<div class="nav-goal">🏁</div>`, iconSize: [30, 30], iconAnchor: [6, 28] }) }).addTo(g);
+}
+function navSetRoute(route, keepSaid) {
+  navState.P = navPrepare(route);
+  navState.segI = 0; navState.off = 0;
+  if (!keepSaid) navState.said = new Set();
+  navState.durF = (route.duration * (navState.mode === "car" ? 1.15 : 1)) / Math.max(1, route.distance);
+  navDrawRoute();
+}
+async function navStart(mode, route) {
+  if (!route || !planState.end) return;
+  const ui = navUi();
+  Object.assign(navState, { on: true, mode, end: planState.end, start: planState.start, voice: navState.voice !== false, follow: true, pos: null, arrived: false, lastRe: 0 });
+  ui.classList.add("show"); document.body.classList.add("nav-open");
+  document.getElementById("navTr").style.display = mode === "car" ? "" : "none";
+  document.getElementById("navKakao").href = navKakaoUrl(mode, null, planState.end);
+  document.getElementById("navWarn").textContent = "";
+  if (!navState.map) {
+    const m = L.map("navMap", { zoomControl: false, attributionControl: true });
+    const t = BASE_TILES(); (t["🗺 정밀 지도"] || t[Object.keys(t)[0]]).addTo(m);
+    m.setMaxZoom(21);
+    navState.rlay = L.layerGroup().addTo(m);
+    navState.me = L.marker([0, 0], { icon: L.divIcon({ className: "", html: `<div class="nav-me"><div class="nav-me-a"></div></div>`, iconSize: [36, 36], iconAnchor: [18, 18] }), zIndexOffset: 1000, interactive: false });
+    m.on("dragstart", () => navFollow(false));
+    navState.map = m;
+  }
+  setTimeout(() => navState.map.invalidateSize(), 50);
+  navSetRoute(route);
+  navState.map.fitBounds(L.latLngBounds(navState.P.ll), { padding: [40, 40] });
+  try { speechSynthesis.getVoices(); } catch {}
+  navSpeak(`${ROAD_MODES[mode].nm} 안내를 시작합니다. ${planState.end.name}까지 ${navSayD(route.distance)}입니다.`);
+  navWake(true);
+  if (navState.sim) return;
+  if (!navigator.geolocation) { document.getElementById("navMsg").textContent = "이 기기에서는 위치를 받을 수 없어요"; return; }
+  navState.watch = navigator.geolocation.watchPosition(
+    p => navFeed(p.coords.latitude, p.coords.longitude, p.coords.heading, p.coords.speed, p.coords.accuracy),
+    err => { document.getElementById("navMsg").textContent = err.code === 1 ? "위치 권한이 꺼져 있어요. 주소창 자물쇠(🔒) → 위치 → 허용으로 바꿔 주세요" : "GPS 신호를 찾는 중이에요..."; },
+    { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+}
+function navStop() {
+  if (navState.watch != null) navigator.geolocation.clearWatch(navState.watch);
+  navState.watch = null; navState.on = false;
+  clearInterval(navState.simT);
+  try { speechSynthesis.cancel(); } catch {}
+  navWake(false);
+  if (navState.map && navState.map._tr && navState.map._tr.on) trToggle(navState.map, document.getElementById("navTr"));
+  document.getElementById("navUi").classList.remove("show"); document.body.classList.remove("nav-open");
+}
+async function navReroute(lat, lng) {
+  const now = Date.now();
+  if (navState.rerouting || now - navState.lastRe < 12000) return;
+  navState.rerouting = true; navState.lastRe = now;
+  document.getElementById("navMsg").textContent = "경로를 벗어나서 새 길을 찾고 있어요...";
+  navSpeak("경로를 벗어났습니다. 새 경로를 찾습니다.");
+  try {
+    const rs = await roadFetch(navState.mode, { lat, lng }, navState.end);
+    if (navState.on && rs && rs[0]) { navSetRoute(rs[0]); navSpeak("새 경로로 안내합니다."); }
+  } catch { document.getElementById("navWarn").textContent = "새 경로를 찾지 못했어요. 잠시 뒤 다시 시도해요."; }
+  navState.rerouting = false;
+}
+function navFeed(lat, lng, heading, speed, acc) {
+  if (!navState.on || !navState.P) return;
+  const prev = navState.pos;
+  navState.pos = { lat, lng };
+  const P = navState.P, m = navState.map;
+  if (!m.hasLayer(navState.me)) navState.me.addTo(m);
+  navState.me.setLatLng([lat, lng]);
+  let hd = heading;
+  if ((hd == null || isNaN(hd)) && prev) { const [dx, dy] = navXY(lat, lng, [prev.lat, prev.lng]); if (Math.hypot(dx, dy) > 3) hd = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360; }
+  if (hd != null && !isNaN(hd)) { navState.hd = hd; const a = navState.me.getElement() && navState.me.getElement().querySelector(".nav-me-a"); if (a) a.style.transform = `rotate(${hd}deg)`; }
+  if (navState.follow) m.setView([lat, lng], Math.max(m.getZoom(), navState.mode === "car" ? 16 : 17), { animate: true, duration: 0.5 });
+  const sn = navSnap(P, lat, lng);
+  navState.segI = sn.i;
+  // 경로 이탈: 정확도가 괜찮은데 3번 연속으로 멀면 다시 찾아요
+  const lim = navState.mode === "car" ? 50 : 35;
+  if (sn.d > lim && (acc == null || acc < 80)) { if (++navState.off >= 3) { navState.off = 0; navReroute(lat, lng); } }
+  else navState.off = 0;
+  navState.done.setLatLngs(P.ll.slice(0, sn.i + 1).concat([[lat, lng]]));
+  const remain = Math.max(0, P.total - sn.along);
+  const sec = remain * navState.durF;
+  document.getElementById("navRemD").textContent = navFmtD(remain);
+  document.getElementById("navRemT").textContent = sec >= 3600 ? `${Math.floor(sec / 3600)}시간 ${Math.round(sec % 3600 / 60)}분` : `${Math.max(1, Math.round(sec / 60))}분`;
+  document.getElementById("navEta").textContent = hhmm(new Date(Date.now() + sec * 1000));
+  if (remain < 25 || (sn.d < 40 && P.total - sn.along < 30)) {
+    if (!navState.arrived) { navState.arrived = true; navSpeak("목적지 부근에 도착했습니다. 안내를 종료합니다."); }
+    navBanner({ txt: "목적지 도착", st: { maneuver: { type: "arrive" } } }, 0, null);
+    return;
+  }
+  const nexts = P.steps.filter(s => s.imp && s.at > sn.along + 3);
+  const nx = nexts[0], nx2 = nexts[1];
+  if (!nx) return;
+  const d = nx.at - sn.along;
+  navBanner(nx, d, nx2 && nx2.at - nx.at < 150 ? nx2 : null);
+  // 음성: 자동차는 1km·300m·직전, 도보·자전거는 100m·직전
+  const marks = navState.mode === "car" ? [[1000, 1200, "a"], [300, 380, "b"], [0, 70, "c"]] : [[100, 130, "b"], [0, 25, "c"]];
+  const key = `${nx.st.maneuver.location.join(",")}`;
+  for (const [lo, hi, tag] of marks) {
+    if (d <= hi && d >= lo - 40 && !navState.said.has(key + tag)) {
+      marks.forEach(([, , t]) => { if (t <= tag) navState.said.add(key + t); });
+      const what = nx.st.maneuver.type === "arrive" ? (tag === "c" ? "잠시 후 목적지입니다" : `${navSayD(d)} 앞에 목적지가 있습니다`) : tag === "c" ? `잠시 후 ${nx.txt}` : `${navSayD(d)} 앞에서 ${nx.txt}`;
+      navSpeak(what + (tag === "c" && nx2 && nx2.at - nx.at < 150 ? `. 이어서 ${nx2.txt}` : ""));
+      break;
+    }
+  }
+}
+function navBanner(nx, d, then) {
+  const m = nx.st.maneuver || {}, ar = document.getElementById("navArrow");
+  if (m.type === "arrive") ar.innerHTML = `<span style="font-size:40px;">🏁</span>`;
+  else if (m.type === "roundabout" || m.type === "rotary") ar.innerHTML = `<span style="font-size:40px;">🔄</span>`;
+  else {
+    const deg = NAV_ARROW[m.modifier] != null ? NAV_ARROW[m.modifier] : 0;
+    ar.innerHTML = m.modifier === "uturn"
+      ? `<svg viewBox="0 0 48 48" width="52" height="52"><path d="M30 40V18a8 8 0 0 0-16 0v12" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/><path d="M6 26l8 9 8-9" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+      : `<svg viewBox="0 0 48 48" width="52" height="52" style="transform:rotate(${deg}deg)"><path d="M24 42V10M12 22l12-12 12 12" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
+  document.getElementById("navDist").textContent = m.type === "arrive" && !d ? "도착" : navFmtD(d);
+  document.getElementById("navMsg").textContent = nx.txt === "목적지" ? `${navState.end.name} 도착` : nx.txt;
+  document.getElementById("navThen").textContent = then ? `그다음 ${then.txt === "목적지" ? "목적지" : then.txt}` : "";
+}
+// 테스트·연습용: 경로를 따라 가상으로 움직여 봐요 (navSimulate(속도 m/s))
+function navSimulate(v) {
+  const P = navState.P; if (!P) return;
+  let a = 0; clearInterval(navState.simT);
+  navState.simT = setInterval(() => {
+    a += v || 15;
+    if (a > P.total + 30 || !navState.on) { clearInterval(navState.simT); return; }
+    let i = P.cum.findIndex(c => c >= a); if (i < 1) i = P.cum.length - 1;
+    const t = (a - P.cum[i - 1]) / Math.max(1e-6, P.cum[i] - P.cum[i - 1]), p = P.ll[i - 1], q = P.ll[i];
+    navFeed(p[0] + (q[0] - p[0]) * Math.min(1, t), p[1] + (q[1] - p[1]) * Math.min(1, t), null, v, 5);
+  }, 1000);
+}
+// 경로 카드에 「안내 시작」·「카카오맵」 버튼 달기
+const _navRoadRender0 = roadRender;
+roadRender = function (mode, routes) {
+  _navRoadRender0(mode, routes);
+  document.querySelectorAll("#roadResult [data-road]").forEach(card => {
+    const i = Number(card.dataset.road);
+    const row = document.createElement("div");
+    row.className = "nav-cardbtns";
+    row.innerHTML = `<button type="button" class="nav-go">🧭 ${mode === "car" ? "내비" : ROAD_MODES[mode].nm} 안내 시작</button><a class="nav-kk2" target="_blank" rel="noopener" href="${navKakaoUrl(mode, planState.start, planState.end)}"><b>K</b>카카오맵 길안내</a>`;
+    row.addEventListener("click", e => e.stopPropagation());
+    row.querySelector(".nav-go").onclick = () => navStart(mode, routes[i]);
+    const sub = card.querySelector(".nv-bar") || card.querySelector(".nv-sub");
+    (sub || card.firstElementChild).after(row);
+  });
+};
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  #navUi{position:fixed;inset:0;z-index:10000;background:#f2f4f6;display:none;flex-direction:column;font-family:inherit;}
+  #navUi.show{display:flex;} body.nav-open{overflow:hidden;}
+  #navMap{flex:1;min-height:0;}
+  .nav-top{display:flex;align-items:center;gap:12px;background:#1b64da;color:#fff;padding:12px 14px calc(12px);padding-top:max(12px,env(safe-area-inset-top));box-shadow:0 2px 10px rgba(0,0,0,.25);z-index:2;}
+  .nav-arrow{flex:0 0 62px;height:62px;border-radius:16px;background:rgba(255,255,255,.16);display:flex;align-items:center;justify-content:center;}
+  .nav-tx{min-width:0;flex:1;} .nav-dist{font-size:30px;font-weight:900;line-height:1.05;letter-spacing:-.5px;}
+  .nav-msg{font-size:17px;font-weight:700;line-height:1.3;margin-top:2px;word-break:keep-all;} .nav-then{font-size:13px;opacity:.85;margin-top:2px;}
+  .nav-side{position:absolute;right:10px;top:calc(100px + env(safe-area-inset-top));z-index:3;display:flex;flex-direction:column;gap:8px;}
+  .nav-sb{width:58px;min-height:54px;border:none;border-radius:14px;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.2);font-size:19px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;cursor:pointer;font-family:inherit;color:#333d4b;}
+  .nav-sb span{font-size:10.5px;font-weight:700;} .nav-sb.on{background:#e8f3ff;color:#1b64da;box-shadow:0 0 0 2px #3182f6 inset,0 2px 8px rgba(0,0,0,.2);}
+  .nav-bot{background:#fff;padding:10px 12px;padding-bottom:max(10px,env(safe-area-inset-bottom));box-shadow:0 -2px 10px rgba(0,0,0,.12);z-index:2;}
+  .nav-sum{display:grid;grid-template-columns:repeat(3,1fr);text-align:center;}
+  .nav-sum b{display:block;font-size:20px;font-weight:900;color:#191f28;} .nav-sum small{font-size:11.5px;color:#8b95a1;font-weight:600;}
+  .nav-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;}
+  .nav-stop,.nav-kk{min-height:50px;border:none;border-radius:14px;font-size:16px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;text-decoration:none !important;font-family:inherit;}
+  .nav-stop{background:#f04452;color:#fff;} .nav-kk{background:#fee500;color:#191919 !important;}
+  .nav-kk b,.nav-kk2 b{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:6px;background:#191919;color:#fee500;font-size:12px;}
+  .nav-warn{font-size:12px;color:#f04452;text-align:center;margin-top:4px;} .nav-warn:empty{display:none;}
+  .nav-me{width:36px;height:36px;display:flex;align-items:center;justify-content:center;}
+  .nav-me-a{width:0;height:0;border-left:11px solid transparent;border-right:11px solid transparent;border-bottom:26px solid #3182f6;filter:drop-shadow(0 0 2px #fff) drop-shadow(0 1px 3px rgba(0,0,0,.45));transition:transform .4s;}
+  .nav-goal{font-size:26px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.4));}
+  .nav-cardbtns{display:grid;grid-template-columns:1.25fr 1fr;gap:6px;margin-top:8px;}
+  .nav-go,.nav-kk2{min-height:46px;border-radius:12px;font-size:14.5px;font-weight:800;display:flex;align-items:center;justify-content:center;gap:5px;cursor:pointer;text-decoration:none !important;font-family:inherit;}
+  .nav-go{border:none;background:#3182f6;color:#fff;} .nav-kk2{background:#fee500;color:#191919 !important;border:none;}
+  #navUi .tr-info{max-width:calc(100vw - 30px);}
+  `;
   document.head.appendChild(st);
 })();
