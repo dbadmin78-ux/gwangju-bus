@@ -5647,3 +5647,16 @@ async function wxSearchArea() {
   st.textContent = `.wx-find{display:flex;gap:8px;margin-bottom:4px;} .wx-find input{flex:1;min-width:0;}`;
   document.head.appendChild(st);
 })();
+
+// 지도·길찾기 하위 메뉴에서 「⛽ 주변 주유소」 빼기 (주유소는 지도 「주변 편의시설 상세 보기 → 주유소」로 볼 수 있어요)
+(() => {
+  const g = MAIN_NAV.find(x => x.k === "map");
+  if (!g) return;
+  g.subs = g.subs.filter(s => s[0] !== "tab-gas");
+  const sub = document.getElementById("subNav"), act = document.querySelector(".tab-btn.active");
+  if (sub && act && g.subs.some(s => s[0] === act.dataset.tab)) {
+    sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === act.dataset.tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+  }
+  const d = document.querySelector('#mainNav .mn[data-g="map"] .d');
+  if (d) d.textContent = "길찾기·지도 검색·교통";
+})();
