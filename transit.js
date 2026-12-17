@@ -7177,3 +7177,170 @@ async function tagoRefreshBuses() {
     if (t) t.textContent = ` · ${new Date().toLocaleTimeString("ko-KR")} 기준 (광주 BIS)`;
   } catch {}
 }
+
+// 🚌 노선 경로 정확도 개선: 버스 전용 경로 계산(Valhalla, 버스 기준)으로 정류장 순서를 따라 도로에 맞춰 그려요
+//    - 정류장이 옆 고가·순환도로에 잘못 붙어 크게 돌아가던 구간을 없애요
+//    - 이상한 구간(정류장 사이 거리에 비해 너무 멀리 도는 곳)은 그 구간만 다시 계산해요
+const TAGO_ROAD2 = new Map();
+const TAGO_ROAD_LS = "gjbis_road_v3";
+const VH_URL = "https://valhalla1.openstreetmap.de";
+function tagoHv(p, q) { const R = 6371000, r = Math.PI / 180, x = (q[1] - p[1]) * r * Math.cos((p[0] + q[0]) / 2 * r), y = (q[0] - p[0]) * r; return Math.hypot(x, y) * R; }
+function vhDecode(s) { let i = 0, la = 0, lo = 0; const o = []; while (i < s.length) { let b, sh = 0, r = 0; do { b = s.charCodeAt(i++) - 63; r |= (b & 31) << sh; sh += 5; } while (b >= 32); la += r & 1 ? ~(r >> 1) : r >> 1; sh = 0; r = 0; do { b = s.charCodeAt(i++) - 63; r |= (b & 31) << sh; sh += 5; } while (b >= 32); lo += r & 1 ? ~(r >> 1) : r >> 1; o.push([la / 1e6, lo / 1e6]); } return o; }
+let vhLast = 0;
+async function vhPost(path, body) {
+  // 공개 서버에 부담을 주지 않게 요청 사이 간격을 둬요
+  const wait = Math.max(0, vhLast + 700 - Date.now()); vhLast = Date.now() + wait;
+  if (wait) await new Promise(r => setTimeout(r, wait));
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 25000);
+  try {
+    const r = await fetch(`${VH_URL}/${path}`, { method: "POST", body: JSON.stringify(body), signal: ctl.signal });
+    const j = await r.json();
+    if (!j.trip) throw new Error((j && j.error) || "경로 없음");
+    return j.trip;
+  } finally { clearTimeout(t); }
+}
+async function vhTrace(pts) {
+  const trip = await vhPost("trace_route", { shape: pts.map(p => ({ lat: p[0], lon: p[1] })), costing: "bus", shape_match: "map_snap", directions_type: "none",
+    trace_options: { search_radius: 35, breakage_distance: 3000 } });
+  const g = [];
+  trip.legs.forEach(l => vhDecode(l.shape).forEach(p => { const z = g[g.length - 1]; if (!z || z[0] !== p[0] || z[1] !== p[1]) g.push(p); }));
+  const locs = trip.locations || [];
+  const end = locs.length ? Math.max(...locs.map(x => Number(x.original_index) || 0)) : pts.length - 1;
+  return { g, end };
+}
+async function vhRoute(p, q) {
+  const trip = await vhPost("route", { locations: [{ lat: p[0], lon: p[1], radius: 30 }, { lat: q[0], lon: q[1], radius: 30 }], costing: "bus", directions_type: "none" });
+  return { d: trip.summary.length * 1000, g: vhDecode(trip.legs[0].shape) };
+}
+// 경로 위에서 각 정류장과 가장 가까운 지점(앞으로만 찾음)
+function tagoStopIdx(stops, g) {
+  let j = 0; const idx = [], off = [];
+  stops.forEach(p => {
+    let best = 1e12, bi = j;
+    for (let i = j; i < g.length; i++) { const d = tagoHv(p, g[i]); if (d < best) { best = d; bi = i; } if (d > best + 4000) break; }
+    idx.push(bi); off.push(best); j = bi;
+  });
+  return { idx, off };
+}
+function tagoRoadLoad() { try { return JSON.parse(localStorage.getItem(TAGO_ROAD_LS) || "{}"); } catch { return {}; } }
+function tagoRoadSave(key, path) {
+  try {
+    const all = tagoRoadLoad();
+    all[key] = { t: Date.now(), p: path.map(([a, b]) => [+a.toFixed(5), +b.toFixed(5)]) };
+    Object.keys(all).sort((a, b) => all[b].t - all[a].t).slice(20).forEach(k => delete all[k]);
+    localStorage.setItem(TAGO_ROAD_LS, JSON.stringify(all));
+  } catch {}
+}
+async function tagoRoadPath(lid, a, b, pts) {
+  const ok = pts.slice(a, b + 1).filter(Boolean);
+  if (ok.length < 2) return ok;
+  const key = `${lid}:${a}:${b}:${ok.length}:${ok[0].join(",")}:${ok[ok.length - 1].join(",")}`;
+  if (TAGO_ROAD2.has(key)) return TAGO_ROAD2.get(key);
+  const cached = tagoRoadLoad()[key];
+  if (cached && Date.now() - cached.t < 14 * 864e5 && cached.p && cached.p.length > 1) { const pr = Promise.resolve(cached.p); TAGO_ROAD2.set(key, pr); return pr; }
+  const p = (async () => {
+    // 1) 정류장 순서대로 도로에 맞추기 (중간에 끊기면 끊긴 곳부터 이어서)
+    let g = [], start = 0, guard = 0;
+    while (start < ok.length - 1 && guard++ < 12) {
+      let r = null;
+      try { r = await vhTrace(ok.slice(start)); } catch {}
+      if (r && r.g.length > 1 && r.end > 0) {
+        g.push(...(g.length ? r.g.slice(1) : r.g));
+        start += r.end;
+      } else {
+        let leg; try { leg = await vhRoute(ok[start], ok[start + 1]); } catch { leg = { g: [ok[start], ok[start + 1]] }; }
+        g.push(...(g.length ? leg.g.slice(1) : leg.g));
+        start += 1;
+      }
+    }
+    // 2) 구간 점검: 정류장에서 너무 멀거나(60m+) 정류장 사이를 크게 돌아가면 그 구간만 다시 계산
+    const { idx, off } = tagoStopIdx(ok, g);
+    const cum = [0]; for (let i = 1; i < g.length; i++) cum.push(cum[i - 1] + tagoHv(g[i - 1], g[i]));
+    const out = [];
+    const push = arr => arr.forEach(pt => { const z = out[out.length - 1]; if (!z || z[0] !== pt[0] || z[1] !== pt[1]) out.push(pt); });
+    for (let k = 0; k < ok.length - 1; k++) {
+      const s = tagoHv(ok[k], ok[k + 1]);
+      const d = cum[idx[k + 1]] - cum[idx[k]];
+      const bad = off[k] > 60 || off[k + 1] > 60 || idx[k + 1] < idx[k] || d > Math.max(1.6 * s, s + 300);
+      if (!bad) { push(g.slice(idx[k], idx[k + 1] + 1)); continue; }
+      let alt = null;
+      try { alt = await vhRoute(ok[k], ok[k + 1]); } catch {}
+      if (alt && alt.g.length > 1 && (alt.d < Math.max(d, 1) || off[k] > 60 || off[k + 1] > 60) && alt.d < Math.max(3 * s, s + 1500)) push(alt.g);
+      else if (off[k] <= 60 && off[k + 1] <= 60 && d < Math.max(3 * s, s + 1500)) push(g.slice(idx[k], idx[k + 1] + 1));
+      else push([ok[k], ok[k + 1]]);
+    }
+    if (out.length > 1) tagoRoadSave(key, out);
+    return out;
+  })();
+  TAGO_ROAD2.set(key, p);
+  p.catch(() => TAGO_ROAD2.delete(key));
+  return p;
+}
+// 「양방향 함께」 탭은 없애요 (방면별로만 보기)
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `#tagoDirTabs [data-d="all"]{display:none !important;}`;
+  document.head.appendChild(st);
+  const s0 = tagoSetDir;
+  tagoSetDir = function (d) { return s0.call(this, d === "all" ? 0 : d); };
+})();
+// 🚌 광주 버스정보시스템(BIS) 공식 노선 경로를 우선 사용해요 (lineshape.json: BIS 노선 링크 좌표를 줄여 담은 파일)
+let LSHAPE = null;
+function lshapeLoad() {
+  if (!LSHAPE) LSHAPE = fetch(`lineshape.json?t=${Math.floor(Date.now() / 864e5)}`).then(r => r.ok ? r.json() : null).catch(() => null);
+  return LSHAPE;
+}
+function lshapeDecode(s) { let i = 0, la = 0, lo = 0; const o = []; while (i < s.length) { let b, sh = 0, r = 0; do { b = s.charCodeAt(i++) - 63; r |= (b & 31) << sh; sh += 5; } while (b >= 32); la += r & 1 ? ~(r >> 1) : r >> 1; sh = 0; r = 0; do { b = s.charCodeAt(i++) - 63; r |= (b & 31) << sh; sh += 5; } while (b >= 32); lo += r & 1 ? ~(r >> 1) : r >> 1; o.push([la / 1e5, lo / 1e5]); } return o; }
+// 정류장마다 경로 위 가장 가까운 지점(선분 위 투영점)을 앞으로만 찾아요
+function lshapeLocate(stops, g) {
+  const cs = Math.cos(35.15 * Math.PI / 180), M = 111320;
+  const P = g.map(p => [p[1] * M * cs, p[0] * M]);
+  let j = 0; const res = [];
+  stops.forEach(s => {
+    if (!s) { res.push(null); return; }
+    const x = s[1] * M * cs, y = s[0] * M;
+    let best = 1e12, bi = j, bt = 0;
+    for (let i = j; i < P.length - 1; i++) {
+      const [x1, y1] = P[i], [x2, y2] = P[i + 1], dx = x2 - x1, dy = y2 - y1, L = dx * dx + dy * dy;
+      let t = L ? ((x - x1) * dx + (y - y1) * dy) / L : 0; t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+      if (d < best) { best = d; bi = i; bt = t; }
+      if (d > best + 5000) break;
+    }
+    j = bi;
+    res.push({ i: bi, t: bt, d: best, p: [g[bi][0] + (g[bi + 1][0] - g[bi][0]) * bt, g[bi][1] + (g[bi + 1][1] - g[bi][1]) * bt] });
+  });
+  return res;
+}
+const LSHAPE_LOC = new Map();
+async function lshapePath(lid, a, b, pts) {
+  const db = await lshapeLoad();
+  const enc = db && db.s && db.s[String(lid)];
+  if (!enc) return null;
+  const key = `${lid}:${pts.length}:${pts[0] && pts[0].join(",")}`;
+  let st = LSHAPE_LOC.get(key);
+  if (!st) {
+    const g = lshapeDecode(enc);
+    if (g.length < 2) return null;
+    const loc = lshapeLocate(pts, g);
+    const valid = loc.filter(Boolean);
+    const far = valid.filter(x => x.d > 80).length;
+    // 정류장 대부분이 경로 가까이에 있어야 믿고 써요 (노선이 바뀐 경우 대비)
+    st = { g, loc, ok: valid.length > 1 && far <= Math.max(2, valid.length * 0.08) };
+    LSHAPE_LOC.set(key, st);
+  }
+  if (!st.ok) return null;
+  const A = st.loc[a], B = st.loc[b];
+  if (!A || !B || B.i < A.i || (B.i === A.i && B.t < A.t)) return null;
+  const out = [A.p];
+  for (let i = A.i + 1; i <= B.i; i++) out.push(st.g[i]);
+  out.push(B.p);
+  return out;
+}
+(() => {
+  const _vh = tagoRoadPath;
+  tagoRoadPath = async function (lid, a, b, pts) {
+    try { const s = await lshapePath(lid, a, b, pts); if (s && s.length > 1) return s; } catch {}
+    return _vh(lid, a, b, pts);
+  };
+})();
