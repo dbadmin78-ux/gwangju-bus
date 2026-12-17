@@ -1080,14 +1080,14 @@ function attachPoi(m, listId, centerFn) {
       const label = on ? `${ctl.grp === "all" ? "🏪 전체" : POI_GROUPS[ctl.grp]} · 상세 보기 ▾` : "🏪 주변 편의시설 상세 보기 ▾";
       bar.innerHTML = `<button type="button" data-barg="open" style="flex:none;border:none;border-radius:20px;padding:9px 14px;min-height:40px;background:${on ? (POI_COLOR[ctl.grp] || "#1e3a8a") : "#fff"};color:${on ? "#fff" : "#111827"};box-shadow:0 1px 4px rgba(0,0,0,.3);font-size:14px;font-weight:800;cursor:pointer;white-space:nowrap;">${label}</button>`;
     } else {
-      bar.style.cssText = "position:absolute;top:8px;left:8px;right:8px;z-index:900;display:grid;grid-template-columns:repeat(auto-fill,72px);justify-content:center;gap:6px;padding:8px;background:rgba(255,255,255,.96);border-radius:14px;box-shadow:0 2px 10px rgba(0,0,0,.25);max-height:calc(100% - 24px);overflow-y:auto;";
+      bar.style.cssText = "position:absolute;top:8px;left:72px;width:min(272px,calc(100% - 84px));z-index:900;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:8px;background:rgba(255,255,255,.97);border-radius:14px;box-shadow:0 2px 10px rgba(0,0,0,.25);max-height:calc(100% - 24px);overflow-y:auto;";
       const items = [["close", "▴ 접기"]].concat(Object.entries(POI_GROUPS).map(([g, n]) => [g, g === "all" ? "🏪 전체" : n])).concat(ctl.on ? [["off", "✕ 끄기"]] : []);
       bar.innerHTML = items.map(([g, n]) => {
         const sp = n.indexOf(" "), ic = sp > 0 ? n.slice(0, sp) : "", tx = sp > 0 ? n.slice(sp + 1) : n;
         const on = ctl.on && g === ctl.grp;
         const bg = on ? (POI_COLOR[g] || "#1e3a8a") : g === "close" || g === "off" ? "#f1f5f9" : "#fff";
-        return `<button type="button" data-barg="${g}" style="width:72px;height:64px;border:1px solid ${on ? bg : "#e5e7eb"};border-radius:12px;background:${bg};color:${on ? "#fff" : "#111827"};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:2px;cursor:pointer;touch-action:manipulation;">
-          <span style="font-size:22px;line-height:1;">${ic}</span><span style="font-size:12px;font-weight:800;line-height:1.15;text-align:center;word-break:keep-all;">${tx}</span></button>`;
+        return `<button type="button" data-barg="${g}" style="width:100%;min-height:46px;border:1px solid ${on ? bg : "#e5e7eb"};border-radius:12px;background:${bg};color:${on ? "#fff" : "#111827"};display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:6px;padding:4px 8px;cursor:pointer;touch-action:manipulation;text-align:left;">
+          <span style="font-size:20px;line-height:1;flex-shrink:0;">${ic}</span><span style="font-size:13px;font-weight:800;line-height:1.2;word-break:keep-all;">${tx}</span></button>`;
       }).join("");
     }
     erNote.style.top = (ctl.open ? 8 : bar.offsetHeight + 12) + "px";
