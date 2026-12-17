@@ -4164,3 +4164,279 @@ function srchGoPlan() {
     sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === act.dataset.tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
   }
 })();
+
+
+// =====================================================================
+// 🚇 광주 지하철 1호선 열차 시간표 (광주교통공사 grtcTimetable · grtcRequiretime)
+//   - 역·요일·방향별 시간표, 다음 열차까지 남은 시간, 도착역을 고르면 소요시간·도착 시각
+//   - 자료는 자주 바뀌지 않아서 한 번 받으면 이 기기에 7일간 보관해요
+// =====================================================================
+const SUBWAY_STORE = "gjbis_subway_tt_v1";
+const subwayState = { data: null, req: null, loading: null };
+const swHm = v => { v = String(v || "").replace(/\D/g, "").padStart(4, "0"); return Number(v.slice(0, 2)) * 60 + Number(v.slice(2)); };
+const swFmt = m => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const swShort = n => String(n || "").replace(/\(.*\)/, "").replace(/역$/, "");
+async function swFetchAll(path, rows) {
+  const get = async (page, tries = 3) => {
+    for (let k = 0; k < tries; k++) {
+      try { return medItems(await fetchApi(path, { pageNo: page, numOfRows: rows })); }
+      catch (e) { if (k === tries - 1) throw e; await new Promise(r => setTimeout(r, 1200)); }
+    }
+  };
+  const first = await fetchApi(path, { pageNo: 1, numOfRows: rows });
+  const doc = new DOMParser().parseFromString(first, "text/xml");
+  const total = Number(doc.querySelector("totalCount")?.textContent || 0);
+  let items = medItems(first);
+  const pages = Math.ceil(total / rows);
+  if (pages > 1) {
+    const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) => get(i + 2)));
+    rest.forEach(a => items = items.concat(a));
+  }
+  return items;
+}
+async function subwayLoad(force) {
+  if (subwayState.data && !force) return subwayState.data;
+  if (!force) {
+    try {
+      const s = JSON.parse(localStorage.getItem(SUBWAY_STORE) || "null");
+      if (s && s.v === 1 && Date.now() - s.t < 7 * 864e5 && s.st && Object.keys(s.st).length > 5) { subwayState.data = s; swApplyHours(s); return s; }
+    } catch {}
+  }
+  if (subwayState.loading) return subwayState.loading;
+  subwayState.loading = (async () => {
+    const [tt, rq] = await Promise.all([
+      swFetchAll("/B551232/grtcTimetable/timetable", 3000),
+      swFetchAll("/B551232/grtcRequiretime/requiretime", 1000).catch(() => [])
+    ]);
+    // st: { 역코드: { n: 역이름, d: { 요일: { 방향: [[분, 종착역코드], ...] } } } }
+    const st = {}, names = {};
+    tt.forEach(x => {
+      const c = x.subwayCord, day = x.day || "평일", dir = x.direction || "1";
+      if (!c || !x.time) return;
+      names[c] = x.subwayName; if (x.endCord) names[x.endCord] = names[x.endCord] || x.endName;
+      let m = swHm(x.time); if (m < 180) m += 1440; // 자정 넘어 다니는 열차
+      const o = st[c] || (st[c] = { n: x.subwayName, d: {} });
+      ((o.d[day] || (o.d[day] = {}))[dir] || (o.d[day][dir] = [])).push([m, x.endCord]);
+    });
+    Object.values(st).forEach(o => Object.values(o.d).forEach(dd => Object.values(dd).forEach(a => a.sort((p, q) => p[0] - q[0]))));
+    // rq: { "출발-도착": [초, 통과역수] }
+    const req = {};
+    rq.forEach(x => {
+      const t = String(x.time || "").split(":").map(Number);
+      if (x.startCord && x.endCord && t.length === 2) req[`${x.startCord}-${x.endCord}`] = [t[0] * 60 + t[1], Number(x.transfer) || 0];
+      if (x.startCord) names[x.startCord] = names[x.startCord] || x.startName;
+      if (x.endCord) names[x.endCord] = names[x.endCord] || x.endName;
+    });
+    const data = { v: 1, t: Date.now(), st, req, names, upd: (tt[0] && tt[0].updateDt) || "" };
+    try { localStorage.setItem(SUBWAY_STORE, JSON.stringify(data)); } catch {}
+    subwayState.data = data;
+    swApplyHours(data);
+    return data;
+  })();
+  try { return await subwayState.loading; } finally { subwayState.loading = null; }
+}
+// 길찾기에서 쓰는 지하철 운행 시간(첫차·막차)을 실제 시간표로 맞춰요
+function swApplyHours(d) {
+  try {
+    let lo = 1e9, hi = 0;
+    Object.values(d.st).forEach(o => Object.values(o.d["평일"] || {}).forEach(a => a.forEach(([m]) => { lo = Math.min(lo, m); hi = Math.max(hi, m); })));
+    if (lo < 1e9 && typeof SUBWAY_HOURS !== "undefined") { SUBWAY_HOURS[0] = lo; SUBWAY_HOURS[1] = hi + 1; }
+  } catch {}
+}
+function swTodayDay(days) {
+  const w = new Date().getDay();
+  if (w === 6 && days.includes("토요일")) return "토요일";
+  if (w === 0 || w === 6) return days.find(d => /휴일|공휴|일요/.test(d)) || days.find(d => d !== "평일") || "평일";
+  return days.includes("평일") ? "평일" : days[0];
+}
+function swReq(d, a, b) {
+  const r = d.req[`${a}-${b}`] || d.req[`${b}-${a}`];
+  if (r) return r;
+  // 자료에 없으면 한 역에 약 2분으로 어림잡아요
+  const n = Math.abs(Number(a) - Number(b));
+  return [n * 125, n];
+}
+function subwayRender() {
+  const d = subwayState.data, box = document.getElementById("swResult");
+  if (!d || !box) return;
+  const from = document.getElementById("swFrom").value, to = document.getElementById("swTo").value;
+  const day = document.getElementById("swDay").value, showPast = document.getElementById("swPast").checked;
+  const o = d.st[from];
+  if (!o) { box.innerHTML = `<p class="muted">역을 골라 주세요.</p>`; return; }
+  const now = new Date(), nowM = now.getHours() * 60 + now.getMinutes() + (now.getHours() < 3 ? 1440 : 0);
+  const isToday = day === swTodayDay(Object.keys(o.d));
+  const codes = Object.keys(d.st).sort();
+  const lowName = swShort(d.names[codes[0]]), highName = swShort(d.names[codes[codes.length - 1]]);
+  const dirInfo = { "1": `⬅ ${lowName} 방면`, "2": `${highName} 방면 ➡` };
+  // 도착역을 골랐으면 그쪽으로 가는 방향의 열차만
+  let dirs = ["1", "2"], rq = null;
+  if (to && to !== from) {
+    dirs = [Number(to) < Number(from) ? "1" : "2"];
+    rq = swReq(d, from, to);
+  }
+  const reach = (dir, end) => !to || to === from || !end || (dir === "1" ? Number(end) <= Number(to) : Number(end) >= Number(to));
+  const col = dir => {
+    const all = ((o.d[day] || {})[dir] || []).filter(([, e]) => reach(dir, e));
+    if (!all.length) return `<div class="sw-col"><div class="sw-h">${dirInfo[dir]}</div><p class="muted">이 방향 열차가 없어요 (종착역).</p></div>`;
+    const next = isToday ? all.find(([m]) => m >= nowM) : null;
+    const nextTwo = isToday ? all.filter(([m]) => m >= nowM).slice(0, 2) : [];
+    const head = nextTwo.length ? nextTwo.map(([m, e], k) => `<div class="sw-next${k ? " s2" : ""}"><b>${k ? "다음" : "이번"} 열차 ${swFmt(m)}</b> <span>${m - nowM <= 0 ? "곧 도착" : `${m - nowM}분 후`}</span> <small>${esc(swShort(d.names[e]) || "")}행</small>${rq ? ` <small>→ ${esc(swShort(d.names[to]))} ${swFmt(m + Math.round(rq[0] / 60))} 도착</small>` : ""}</div>`).join("")
+      : isToday ? `<div class="sw-next none">🌙 오늘 열차가 끝났어요 · 첫차 ${swFmt(all[0][0])}</div>` : "";
+    // 시간대별 표
+    const byH = {};
+    all.forEach(([m, e]) => { if (isToday && !showPast && m < nowM) return; (byH[Math.floor(m / 60)] = byH[Math.floor(m / 60)] || []).push([m, e]); });
+    const lastEnd = all.length ? all[all.length - 1][1] : "";
+    const rows = Object.keys(byH).map(Number).sort((a, b) => a - b).map(h => `<div class="sw-row"><div class="sw-hh">${String(h % 24).padStart(2, "0")}</div><div class="sw-mm">${byH[h].map(([m, e]) => {
+      const past = isToday && m < nowM, isNext = next && m === next[0];
+      const short = e && e !== lastEnd && e !== (dir === "1" ? codes[0] : codes[codes.length - 1]);
+      return `<span class="${past ? "past" : ""}${isNext ? " nx" : ""}" title="${esc(swShort(d.names[e]) || "")}행">${String(m % 60).padStart(2, "0")}${short ? `<sup>${esc(swShort(d.names[e]).slice(0, 2))}</sup>` : ""}</span>`;
+    }).join("")}</div></div>`).join("");
+    return `<div class="sw-col"><div class="sw-h">${dirInfo[dir]} <small>첫차 ${swFmt(all[0][0])} · 막차 ${swFmt(all[all.length - 1][0])}</small></div>${head}
+      <div class="sw-tbl">${rows || `<p class="muted" style="padding:8px;">남은 열차가 없어요.</p>`}</div></div>`;
+  };
+  const trip = rq ? `<div class="sw-trip">🚇 <b>${esc(swShort(o.n))}</b> → <b>${esc(swShort(d.names[to]))}</b> · ${rq[1]}개 역 · 약 <b>${Math.floor(rq[0] / 60)}분${rq[0] % 60 ? ` ${rq[0] % 60}초` : ""}</b></div>` : "";
+  box.innerHTML = `${trip}<div class="sw-cols">${dirs.map(col).join("")}</div>
+    <p class="muted" style="font-size:12px;margin-top:8px;">* 광주교통공사 열차 시간표(기준일 ${esc(String(d.upd).replace(/(\d{4})(\d{2})(\d{2})/, "$1.$2.$3"))}) · 작은 글씨(예: <sup>소태</sup>)는 그 역까지만 가는 열차예요. 실제 운행과 조금 다를 수 있어요.</p>`;
+  const nx = box.querySelector(".sw-mm .nx");
+  if (nx && isToday) setTimeout(() => nx.scrollIntoView({ block: "nearest" }), 50);
+}
+async function subwayOpen(force) {
+  const box = document.getElementById("swResult");
+  box.innerHTML = `<p class="muted">🚇 광주 지하철 시간표를 불러오는 중이에요... (처음 한 번만 조금 걸려요)</p>`;
+  let d;
+  try { d = await subwayLoad(force); }
+  catch (e) { box.innerHTML = `<div class="status-note err">시간표를 불러오지 못했어요: ${esc(e.message)}<br><button type="button" class="btn small" style="margin-top:6px;" onclick="subwayOpen(true)">다시 시도</button></div>`; return; }
+  const codes = Object.keys(d.st).sort();
+  const fromSel = document.getElementById("swFrom"), toSel = document.getElementById("swTo"), daySel = document.getElementById("swDay");
+  if (!fromSel.options.length) {
+    let last = "109";
+    try { last = localStorage.getItem("gjbis_sw_from") || last; } catch {}
+    fromSel.innerHTML = codes.map(c => `<option value="${c}"${c === last ? " selected" : ""}>${esc(swShort(d.st[c].n))}</option>`).join("");
+    toSel.innerHTML = `<option value="">(선택 안 함)</option>` + codes.map(c => `<option value="${c}">${esc(swShort(d.st[c].n))}</option>`).join("");
+    const days = [...new Set(codes.flatMap(c => Object.keys(d.st[c].d)))];
+    daySel.innerHTML = days.map(x => `<option${x === swTodayDay(days) ? " selected" : ""}>${esc(x)}</option>`).join("");
+  }
+  subwayRender();
+}
+function subwaySwap() {
+  const f = document.getElementById("swFrom"), t = document.getElementById("swTo");
+  if (!t.value) return;
+  const a = f.value; f.value = t.value; t.value = a;
+  subwayRender();
+}
+(() => {
+  if (document.getElementById("tab-subway")) return;
+  const st = document.createElement("style");
+  st.textContent = `
+  .sw-sel{display:grid;grid-template-columns:1fr 40px 1fr;gap:8px;align-items:end;}
+  .sw-sel select{width:100%;font-size:16px;padding:10px;border-radius:10px;}
+  .sw-sel .sw-swap{height:44px;border-radius:50%;border:1px solid var(--border);background:#f8f9fa;font-size:18px;cursor:pointer;}
+  .sw-opt{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;}
+  .sw-opt select{font-size:15px;padding:8px 10px;border-radius:10px;}
+  .sw-trip{margin:12px 0 4px;padding:10px 12px;border-radius:12px;background:#e6f6f4;color:#05665f;font-size:15px;}
+  .sw-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-top:10px;}
+  .sw-col{border:1px solid var(--border);border-radius:14px;overflow:hidden;background:#fff;}
+  .sw-h{background:#009088;color:#fff;font-weight:800;padding:10px 12px;font-size:15px;}
+  .sw-h small{font-weight:600;opacity:.9;font-size:12px;margin-left:4px;}
+  .sw-next{padding:9px 12px;border-bottom:1px solid var(--border);font-size:14px;display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;}
+  .sw-next b{font-size:16px;} .sw-next span{color:#e03131;font-weight:800;} .sw-next small{color:var(--muted);}
+  .sw-next.s2{background:#fafafa;} .sw-next.s2 b{font-size:14px;} .sw-next.none{color:var(--muted);}
+  .sw-tbl{max-height:420px;overflow:auto;}
+  .sw-row{display:flex;border-bottom:1px solid #f1f3f5;}
+  .sw-hh{flex:0 0 44px;text-align:center;font-weight:800;background:#f8f9fa;padding:6px 0;font-size:14px;}
+  .sw-mm{flex:1;display:flex;flex-wrap:wrap;gap:2px 10px;padding:6px 10px;font-size:14px;font-variant-numeric:tabular-nums;}
+  .sw-mm .past{color:#c0c4ca;}
+  .sw-mm .nx{background:#009088;color:#fff;border-radius:6px;padding:0 5px;font-weight:800;}
+  .sw-mm sup{font-size:9px;color:#e8590c;margin-left:1px;}
+  `;
+  document.head.appendChild(st);
+  const sec = document.createElement("section");
+  sec.id = "tab-subway";
+  sec.className = "tab-panel hidden";
+  sec.innerHTML = `<div class="card">
+    <h2 style="margin-top:0;font-size:20px;">🚇 광주 지하철 시간표 <span class="muted" style="font-size:13px;font-weight:400;">(1호선 · 광주교통공사)</span></h2>
+    <div class="sw-sel">
+      <div><label class="lbl">🟢 타는 역</label><select id="swFrom"></select></div>
+      <button type="button" class="sw-swap" title="바꾸기" onclick="subwaySwap()">⇄</button>
+      <div><label class="lbl">🔴 내릴 역 <span class="muted" style="font-weight:400;">(선택)</span></label><select id="swTo"></select></div>
+    </div>
+    <div class="sw-opt">
+      <label class="lbl" style="margin:0;">요일</label><select id="swDay"></select>
+      <label style="font-size:14px;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="swPast"> 지난 열차도 보기</label>
+      <button type="button" class="btn secondary small" onclick="subwayRender()">↻ 지금 시각으로</button>
+    </div>
+    <div id="swResult" style="margin-top:6px;"></div>
+  </div>`;
+  const after = document.getElementById("tab-train") || document.querySelector("main .tab-panel:last-of-type");
+  after.after(sec);
+  sec.querySelector("#swFrom").addEventListener("change", e => { try { localStorage.setItem("gjbis_sw_from", e.target.value); } catch {} subwayRender(); });
+  ["swTo", "swDay", "swPast"].forEach(id => sec.querySelector("#" + id).addEventListener("change", subwayRender));
+  // 열차 메뉴에 「광주 지하철 시간표」 추가
+  const g = MAIN_NAV.find(x => x.k === "train");
+  if (g && !g.subs.some(s => s[0] === "tab-subway")) { g.subs.push(["tab-subway", "🚇 광주 지하철 시간표"]); g.d = "KTX·SRT·광주 지하철"; }
+  const dd = document.querySelector('#mainNav .mn[data-g="train"] .d');
+  if (dd && g) dd.textContent = g.d;
+  const tabs = document.querySelector("header .tabs");
+  const b = document.createElement("button");
+  b.className = "tab-btn"; b.dataset.tab = "tab-subway"; b.textContent = "🚇 광주 지하철 시간표";
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn[data-tab]").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+    b.classList.add("active");
+    sec.classList.remove("hidden");
+    document.querySelectorAll("#mainNav .mn").forEach(x => x.classList.toggle("on", x.dataset.g === "train"));
+    const sub = document.getElementById("subNav");
+    if (sub && g) sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === "tab-subway" ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+    try { localStorage.setItem("gjbis_nav_tab", "tab-subway"); } catch {}
+    subwayOpen();
+  });
+  if (tabs) tabs.appendChild(b);
+  // 열차 시간표 화면에서도 하위 메뉴가 보이게
+  const tr = document.querySelector('.tab-btn[data-tab="tab-train"]');
+  if (tr) tr.addEventListener("click", () => setTimeout(() => {
+    const sub = document.getElementById("subNav");
+    if (sub && g) sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === "tab-train" ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+  }, 0));
+  const act = document.querySelector(".tab-btn.active");
+  const sub = document.getElementById("subNav");
+  if (act && act.dataset.tab === "tab-train" && sub && g) sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === "tab-train" ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+  // 1분마다 「몇 분 후」 갱신
+  setInterval(() => { if (!sec.classList.contains("hidden") && subwayState.data) subwayRender(); }, 60000);
+  // 저장된 시간표가 있으면 길찾기 지하철 운행 시간에 바로 반영
+  try { const s = JSON.parse(localStorage.getItem(SUBWAY_STORE) || "null"); if (s && s.st) { subwayState.data = s; swApplyHours(s); } } catch {}
+})();
+
+// =====================================================================
+// 🧭 길찾기: 출발지·도착지 칸 옆에 「경로 찾기」 버튼
+// =====================================================================
+async function planGoBtn() {
+  const a = document.getElementById("planStartText"), b = document.getElementById("planEndText");
+  const need = (inp, st) => inp && inp.value.trim() && (!st || (st.name && st.name !== inp.value.trim() && !inp.value.includes(st.name)));
+  try {
+    if (need(a, planState.start)) await planPickByName("start");
+    if (need(b, planState.end)) await planPickByName("end");
+  } catch {}
+  findShortestRoute();
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .plan-od2{grid-template-columns:1fr 42px 68px !important;}
+  .plan-od2 .plan-go{grid-column:3;grid-row:1 / span 2;display:flex;align-items:stretch;padding:6px 0;}
+  .plan-od2 .plan-go button{width:100%;border:none;border-radius:12px;background:#03c75a;color:#fff;font-weight:800;font-size:13px;line-height:1.3;cursor:pointer;}
+  .plan-od2 .plan-go button span{display:block;font-size:20px;}
+  .plan-od2 .plan-go button:active{transform:scale(.97);}
+  #shortestBtn{display:none !important;}
+  `;
+  document.head.appendChild(st);
+  const fix = () => {
+    const g = document.querySelector(".plan-od2");
+    if (!g || g.querySelector(".plan-go")) return !!g;
+    const d = document.createElement("div");
+    d.className = "plan-go";
+    d.innerHTML = `<button type="button" title="경로 찾기" onclick="planGoBtn()"><span>🔍</span>경로<br>찾기</button>`;
+    g.appendChild(d);
+    return true;
+  };
+  if (!fix()) { setTimeout(fix, 600); setTimeout(fix, 2500); }
+})();
