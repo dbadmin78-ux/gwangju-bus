@@ -5787,3 +5787,61 @@ MT_ICON.traffic = '<rect x="8" y="2.5" width="8" height="19" rx="3"/><circle cx=
   `;
   document.head.appendChild(st);
 })();
+
+// =====================================================================
+// 📱 편의시설 정보 창(팝업): 스마트폰에서 누르기 편한 카드 모양 (큰 버튼 2×2 + 바로가기)
+// =====================================================================
+function poiPopup(p) {
+  const t = p.t || {}, cz = t.cuisine ? String(t.cuisine).split(/[;,]/).map(c => CUISINE[c.trim()] || "").filter(Boolean).join("·") : "";
+  const addr = [t["addr:street"], t["addr:housenumber"]].filter(Boolean).join(" ") || t["addr:full"] || "";
+  const name = p.name || p.cat, q = encodeURIComponent(name), enc = encodeURIComponent(name).replace(/'/g, "%27");
+  const phone = t.phone || t["contact:phone"] || "";
+  const tags = [p.cat, cz, t.brand && t.brand !== p.name ? t.brand : ""].filter(Boolean);
+  const st = p.med ? (p.med.er ? `<span class="pp-st er">● 24시간 응급실</span>` : p.med.open === true ? `<span class="pp-st on">● 영업 중</span>` : p.med.open === false ? `<span class="pp-st off">● 영업 종료</span>` : "") : "";
+  const rows = [
+    t.opening_hours ? `<div class="pp-row"><span>🕘</span><div>${esc(t.opening_hours)}</div></div>` : "",
+    addr ? `<div class="pp-row"><span>📍</span><div>${esc(addr)}</div></div>` : "",
+    phone ? `<div class="pp-row"><span>📞</span><div>${esc(phone)}</div></div>` : ""
+  ].join("");
+  return `<div class="pp">
+    <div class="pp-h"><div class="pp-ic">${p.ic || "📍"}</div><div class="pp-t"><b>${esc(name)}</b><div class="pp-tags">${tags.map(x => `<span>${esc(x)}</span>`).join("")}${st}</div></div></div>
+    ${rows ? `<div class="pp-rows">${rows}</div>` : ""}
+    <div class="pp-btns">
+      <button type="button" class="pp-b end" onclick="poiSetPlan('end', ${p.lat}, ${p.lng}, '${enc}')">🔴<span>도착지로</span></button>
+      <button type="button" class="pp-b" onclick="poiSetPlan('start', ${p.lat}, ${p.lng}, '${enc}')">🟢<span>출발지로</span></button>
+      ${phone ? `<a class="pp-b" href="tel:${esc(phone)}">📞<span>전화</span></a>` : `<a class="pp-b" href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener">ℹ️<span>상세 정보</span></a>`}
+      <a class="pp-b" href="${roadviewUrl(p.lat, p.lng)}" target="_blank" rel="noopener">📷<span>거리뷰</span></a>
+    </div>
+    <div class="pp-links">
+      <a href="https://map.naver.com/p/search/${q}" target="_blank" rel="noopener"><b style="background:#03c75a">N</b>네이버 리뷰</a>
+      <a href="https://map.kakao.com/link/search/${q}" target="_blank" rel="noopener"><b style="background:#fee500;color:#191919">K</b>카카오 리뷰</a>
+      ${t.website ? `<a href="${esc(t.website)}" target="_blank" rel="noopener"><b style="background:#495057">🔗</b>홈페이지</a>` : ""}
+    </div>
+  </div>`;
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .leaflet-popup-content:has(.pp){margin:14px 14px 12px !important;width:auto !important;min-width:236px;max-width:min(290px,calc(100vw - 70px));}
+  .leaflet-popup-content-wrapper:has(.pp){border-radius:18px !important;box-shadow:0 6px 24px rgba(0,0,0,.22) !important;}
+  .leaflet-container a.leaflet-popup-close-button{width:34px !important;height:34px !important;font-size:24px !important;line-height:32px !important;color:#8b95a1 !important;top:4px !important;right:4px !important;}
+  .pp{font-family:inherit;color:#191f28;}
+  .pp-h{display:flex;gap:10px;align-items:flex-start;padding-right:22px;}
+  .pp-ic{flex:0 0 40px;height:40px;border-radius:12px;background:#f2f4f6;display:flex;align-items:center;justify-content:center;font-size:22px;}
+  .pp-t{min-width:0;} .pp-t b{display:block;font-size:16.5px;font-weight:800;line-height:1.3;letter-spacing:-.3px;word-break:keep-all;}
+  .pp-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;}
+  .pp-tags span{font-size:11.5px;background:#f2f4f6;color:#4e5968;border-radius:6px;padding:2px 7px;font-weight:600;}
+  .pp-tags .pp-st{background:none;padding:2px 0;font-weight:800;} .pp-st.on{color:#03b26c;} .pp-st.off{color:#8b95a1;} .pp-st.er{color:#f04452;}
+  .pp-rows{margin-top:10px;border-top:1px solid #f2f4f6;padding-top:8px;}
+  .pp-row{display:flex;gap:8px;font-size:13.5px;line-height:1.45;padding:3px 0;color:#333d4b;} .pp-row span{flex:0 0 18px;}
+  .pp-btns{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px;}
+  .pp-b{display:flex;align-items:center;justify-content:center;gap:5px;min-height:46px;border:none;border-radius:12px;background:#f2f4f6;color:#191f28 !important;font-size:15px;font-weight:700;text-decoration:none !important;cursor:pointer;font-family:inherit;-webkit-tap-highlight-color:transparent;}
+  .pp-b span{font-size:14px;}
+  .pp-b:active{transform:scale(.97);background:#e5e8eb;}
+  .pp-b.end{background:#f04452;color:#fff !important;}
+  .pp-links{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;}
+  .pp-links a{flex:1;display:flex;align-items:center;justify-content:center;gap:5px;min-height:38px;border:1px solid #e5e8eb;border-radius:10px;font-size:12.5px;font-weight:700;color:#333d4b !important;text-decoration:none !important;white-space:nowrap;padding:0 6px;}
+  .pp-links a b{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:5px;color:#fff;font-size:11px;}
+  `;
+  document.head.appendChild(st);
+})();
