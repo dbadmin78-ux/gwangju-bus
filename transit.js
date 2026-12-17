@@ -1773,7 +1773,7 @@ function planCardHtml(j, i, tags) {
     else if (l.type === "bus") {
       const nm = isSub(l.ln) ? "🚇1호선" : esc(l.ln.line.LINE_NAME);
       const no = isSub(l.ln) ? "1호선" : `${esc(l.ln.line.LINE_NAME)}번`;
-      segs.push({ m: l.minutes + l.wait, c: planLineColor(l.ln), cls: "bus", t: `(${no}) ${Math.round(l.minutes)}분`, full: `${isSub(l.ln) ? "🚇" : "🚌"} (${no}) ${Math.round(l.minutes)}분` });
+      segs.push({ m: l.minutes + l.wait, c: planLineColor(l.ln), cls: "bus", t: `${isSub(l.ln) ? "🚇" : "🚌"}(${no}) ${Math.round(l.minutes)}분`, full: `${isSub(l.ln) ? "🚇" : "🚌"} (${no}) ${Math.round(l.minutes)}분` });
     }
   });
   const sum = segs.reduce((a, s) => a + s.m, 0) || 1;
@@ -4501,20 +4501,20 @@ async function wxLoad() {
   let f, a = null;
   try {
     const [r1, r2] = await Promise.all([
-      fetch(`https://api.open-meteo.com/v1/forecast?${q}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day&hourly=temperature_2m,precipitation_probability,precipitation,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,uv_index_max&forecast_days=7&wind_speed_unit=ms`),
+      fetch(`https://api.open-meteo.com/v1/forecast?${q}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,uv_index_max&forecast_days=7&wind_speed_unit=ms`),
       fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?${q}&current=pm10,pm2_5`).catch(() => null)
     ]);
     f = await r1.json();
     if (r2) a = await r2.json().catch(() => null);
     if (!f.current) throw new Error(f.reason || "자료 없음");
   } catch (e) { box.innerHTML = `<div class="status-note err">날씨를 불러오지 못했어요: ${esc(e.message)} <button type="button" class="btn small" onclick="wxLoad()">다시 시도</button></div>`; return; }
-  const c = f.current, [ic, nm] = wxCode(c.weather_code), d = f.daily;
+  const c = f.current, [ic, nm] = wxNight(c.weather_code, c.is_day), d = f.daily;
   const pm10 = a && a.current ? a.current.pm10 : null, pm25 = a && a.current ? a.current.pm2_5 : null;
   const g10 = wxPm(pm10), g25 = wxPm(pm25, true);
   // 앞으로 24시간
   const nowIdx = Math.max(0, f.hourly.time.findIndex(t => t >= c.time.slice(0, 13)));
   const hrs = f.hourly.time.slice(nowIdx, nowIdx + 24).map((t, k) => {
-    const i = nowIdx + k, [hi] = wxCode(f.hourly.weather_code[i]);
+    const i = nowIdx + k, [hi] = wxNight(f.hourly.weather_code[i], f.hourly.is_day[i]);
     return `<div class="wx-h"><div class="t">${k ? `${Number(t.slice(11, 13))}시` : "지금"}</div><div class="i">${hi}</div><div class="v">${Math.round(f.hourly.temperature_2m[i])}°</div><div class="p">${f.hourly.precipitation_probability[i] ? `💧${f.hourly.precipitation_probability[i]}%` : "&nbsp;"}</div></div>`;
   }).join("");
   const days = d.time.map((t, i) => {
@@ -4683,3 +4683,6 @@ async function wxYearLoad() {
     if (tabs) tabs.appendChild(b);
   });
 })();
+
+// 밤에는 맑음·구름 조금을 달 아이콘으로
+function wxNight(code, day) { const x = wxCode(code); return day === 0 && code <= 2 ? ["🌙", x[1]] : x; }
