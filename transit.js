@@ -5363,6 +5363,7 @@ function addMapTools(m) {
       else m.closePopup();
     });
     if (vworldKey()) {
+      mk("traffic", "교통", "실시간 교통 정보 보기/끄기 (국가교통정보센터)", b => trToggle(m, b));
       mk("d3", "3D", "3D 지도로 보기 (지도 가운데)", () => { const c0 = m.getCenter(); vwOpen3D(c0.lat, c0.lng); });
       mk("save", "저장", "지금 보이는 지도를 그림으로 저장", () => vwStaticImage(m));
     }
@@ -5659,4 +5660,129 @@ async function wxSearchArea() {
   }
   const d = document.querySelector('#mainNav .mn[data-g="map"] .d');
   if (d) d.textContent = "길찾기·지도 검색·교통";
+})();
+
+
+// =====================================================================
+// 🚦 실시간 교통 (국가교통정보센터 ITS 교통소통정보) → 브이월드 도로 링크에 초록·주황·빨강
+//   ITS 키는 로그인한 사람의 공공데이터포털 키로만 풀리도록 암호화되어 있어요
+// =====================================================================
+const ITS_ENC = { salt: "xEMWFs1QV0KKBPJlyc+NLA==", iv: "JTb6Vmc5VgOQeUQE", ct: "QfVOnqXtqyamwcXlMRp6tj/IzRVRmcTHUEHzJP3G6xhYulRzsHPa6xG2g9cNmn1g", iter: 100000 };
+let itsKeyCache = null;
+async function itsKey() {
+  if (itsKeyCache) return itsKeyCache;
+  const pass = getEncodedServiceKey();
+  if (!pass) throw new Error("로그인한 뒤에 볼 수 있어요");
+  const enc = new TextEncoder(), b = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const base = await crypto.subtle.importKey("raw", enc.encode(pass), "PBKDF2", false, ["deriveKey"]);
+  const k = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b(ITS_ENC.salt), iterations: ITS_ENC.iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  itsKeyCache = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b(ITS_ENC.iv) }, k, b(ITS_ENC.ct)));
+  return itsKeyCache;
+}
+const trLinkGeo = new Map(); // 링크 모양 기억 (link_id → [[lat,lng]...] 여러 줄)
+const TR_LV = [["원활", "#12b886"], ["서행", "#fd7e14"], ["정체", "#e03131"]];
+const trLevel = sp => sp >= 30 ? 0 : sp >= 15 ? 1 : 2;
+function trVworldLinks(b, page) {
+  const key = vworldKey();
+  const url = `https://api.vworld.kr/req/data?service=data&request=GetFeature&data=LT_L_MOCTLINK&key=${key}&domain=${location.hostname}&geomFilter=BOX(${b.getWest().toFixed(5)},${b.getSouth().toFixed(5)},${b.getEast().toFixed(5)},${b.getNorth().toFixed(5)})&size=1000&page=${page}&geometry=true&attribute=true&columns=link_id,road_name&format=json&crs=EPSG:4326`;
+  return new Promise(res => {
+    const cb = "__tr" + Math.random().toString(36).slice(2), s = document.createElement("script");
+    const done = v => { clearTimeout(tm); try { delete window[cb]; } catch {} s.remove(); res(v); };
+    const tm = setTimeout(() => done(null), 15000);
+    window[cb] = d => done(d && d.response);
+    s.onerror = () => done(null);
+    s.src = url + "&callback=" + cb;
+    document.head.appendChild(s);
+  });
+}
+async function trLoadGeo(b) {
+  const first = await trVworldLinks(b, 1);
+  const take = r => {
+    const fs = r && r.status === "OK" && r.result ? r.result.featureCollection.features : [];
+    fs.forEach(f => {
+      const id = String(f.properties.link_id);
+      if (trLinkGeo.has(id)) return;
+      const lines = f.geometry.type === "MultiLineString" ? f.geometry.coordinates : [f.geometry.coordinates];
+      trLinkGeo.set(id, { name: f.properties.road_name || "", lines: lines.map(ln => ln.map(([x, y]) => [y, x])) });
+    });
+  };
+  take(first);
+  const pages = Math.min(Number(first && first.page && first.page.total) || 1, 5);
+  if (pages > 1) (await Promise.all(Array.from({ length: pages - 1 }, (_, i) => trVworldLinks(b, i + 2)))).forEach(take);
+}
+function trInfo(m, html) {
+  if (!m._trInfo) {
+    const c = L.control({ position: "bottomleft" });
+    c.onAdd = () => { const d = L.DomUtil.create("div", "tr-info"); L.DomEvent.disableClickPropagation(d); return d; };
+    c.addTo(m); m._trInfo = c;
+  }
+  const el = m._trInfo.getContainer();
+  el.style.display = html ? "" : "none";
+  el.innerHTML = html || "";
+}
+async function trRefresh(m) {
+  const T = m._tr; if (!T || !T.on) return;
+  const seq = ++T.seq;
+  // 멀리서 볼 때(확대 14 미만)는 국가교통정보센터 실시간 교통 타일, 가까이서는 도로별 선
+  if (!T.tile) T.tile = L.tileLayer("https://its.go.kr:9443/geoserver/gwc/service/wmts/rest/ntic:N_LEVEL_{z}/ntic:REALTIME/EPSG:3857/EPSG:3857:{z}/{y}/{x}?format=image/png8", { minZoom: 7, maxNativeZoom: 15, maxZoom: 21, opacity: 0.9, zIndex: 350, attribution: "국가교통정보센터" });
+  if (m.getZoom() < 14) {
+    if (T.group) T.group.clearLayers();
+    if (!m.hasLayer(T.tile)) T.tile.addTo(m);
+    trInfo(m, `🚦 실시간 교통 <span class="lg"><b style="background:#12b886"></b>원활</span><span class="lg"><b style="background:#fd7e14"></b>서행</span><span class="lg"><b style="background:#e03131"></b>정체</span> <span style="opacity:.7">· 확대하면 도로별 속도</span>`);
+    return;
+  }
+  if (m.hasLayer(T.tile)) m.removeLayer(T.tile);
+  trInfo(m, `🚦 실시간 교통 불러오는 중...`);
+  const b = m.getBounds().pad(0.15);
+  let items = [];
+  try {
+    const key = await itsKey();
+    const u = `https://openapi.its.go.kr:9443/trafficInfo?apiKey=${key}&type=all&drcType=all&minX=${b.getWest().toFixed(5)}&maxX=${b.getEast().toFixed(5)}&minY=${b.getSouth().toFixed(5)}&maxY=${b.getNorth().toFixed(5)}&getType=json`;
+    const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 15000);
+    const j = await (await fetch(u, { signal: ctl.signal })).json();
+    clearTimeout(tm);
+    items = (j.body && j.body.items) || [];
+  } catch (e) { if (seq === T.seq) trInfo(m, `🚦 실시간 교통을 불러오지 못했어요: ${esc(e.message || "")}`); return; }
+  await trLoadGeo(b);
+  if (seq !== T.seq || !T.on) return;
+  if (!T.group) T.group = L.layerGroup().addTo(m);
+  T.group.clearLayers();
+  const rend = T.rend || (T.rend = L.canvas({ padding: 0.3 }));
+  const cnt = [0, 0, 0]; let at = "";
+  items.forEach(x => {
+    const g = trLinkGeo.get(String(x.linkId)); if (!g) return;
+    const sp = +x.speed; if (!(sp >= 0)) return;
+    const lv = trLevel(sp), [nm, c] = TR_LV[lv]; cnt[lv]++;
+    at = at || String(x.createdDate || "");
+    g.lines.forEach(ll => {
+      L.polyline(ll, { renderer: rend, color: "#fff", weight: 8, opacity: 0.9, lineCap: "round", interactive: false }).addTo(T.group);
+      L.polyline(ll, { renderer: rend, color: c, weight: 4.5, opacity: 1, lineCap: "round" }).bindTooltip(`${esc(x.roadName || g.name || "도로")} · ${nm} (시속 ${sp}km)`, { sticky: true }).addTo(T.group);
+    });
+  });
+  const hm = at.length >= 12 ? `${at.slice(8, 10)}:${at.slice(10, 12)}` : "";
+  trInfo(m, `🚦 실시간 교통 ${hm ? hm + " 기준" : ""} <span class="lg"><b style="background:#12b886"></b>원활 ${cnt[0]}</span><span class="lg"><b style="background:#fd7e14"></b>서행 ${cnt[1]}</span><span class="lg"><b style="background:#e03131"></b>정체 ${cnt[2]}</span>`);
+}
+function trToggle(m, btn) {
+  const T = m._tr || (m._tr = { on: false, seq: 0 });
+  T.on = !T.on;
+  if (btn) btn.classList.toggle("on", T.on);
+  if (T.on) {
+    if (!T.bound) { T.bound = true; let tm = null; m.on("moveend", () => { if (T.on) { clearTimeout(tm); tm = setTimeout(() => trRefresh(m), 600); } }); }
+    T.timer = setInterval(() => { if (T.tile) T.tile.setUrl(T.tile._url.split("&_=")[0] + "&_=" + Date.now()); trRefresh(m); }, 5 * 60 * 1000);
+    trRefresh(m);
+  } else {
+    clearInterval(T.timer); T.seq++;
+    if (T.group) T.group.clearLayers();
+    if (T.tile && m.hasLayer(T.tile)) m.removeLayer(T.tile);
+    trInfo(m, "");
+  }
+}
+MT_ICON.traffic = '<rect x="8" y="2.5" width="8" height="19" rx="3"/><circle cx="12" cy="7" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="17" r="1.6"/>';
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .tr-info{background:rgba(255,255,255,.95);border-radius:10px;padding:5px 9px;font-size:12px;font-weight:600;color:#333d4b;box-shadow:0 1px 4px rgba(0,0,0,.25);margin-bottom:4px !important;max-width:calc(100vw - 120px);}
+  .tr-info .lg{margin-left:8px;white-space:nowrap;} .tr-info .lg b{display:inline-block;width:14px;height:5px;border-radius:3px;margin-right:3px;vertical-align:middle;}
+  `;
+  document.head.appendChild(st);
 })();
