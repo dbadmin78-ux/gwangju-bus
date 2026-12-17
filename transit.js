@@ -5510,3 +5510,7 @@ async function citsTraffic() {
     });
   }, 1000);
 })();
+
+// 교통·주차: 처음 열 때 스쿨존은 꺼 둬요 (418곳이라 지도가 복잡해져서) · 표시 크기 줄이기
+citsState.on.school = false;
+(() => { const st = document.createElement("style"); st.textContent = `.cits-dot{width:18px !important;height:18px !important;font-size:10px !important;}`; document.head.appendChild(st); })();
