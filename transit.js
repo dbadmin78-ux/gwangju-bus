@@ -2476,16 +2476,22 @@ async function tagoBisFallback(routeNo) {
       .tg-arr:empty{display:none;}
       .tg-more{margin-left:auto;font-size:12px;color:var(--muted, #6b7280);white-space:nowrap;flex:none;}
     </style>
-    <div style="font-size:24px; font-weight:800; color:var(--primary);">${esc(lineLabel(line))} 버스</div>
-    <div class="muted">${esc(line.DIR_UP_NAME)} ↔ ${esc(line.DIR_DOWN_NAME)}${line.RUN_INTERVAL ? ` · 배차 약 ${esc(line.RUN_INTERVAL)}분` : ""}${line.FIRST_RUN_TIME ? ` · 첫차 ${esc(line.FIRST_RUN_TIME)} · 막차 ${esc(line.LAST_RUN_TIME || "")}` : ""}</div>
-    <div class="status-note ${buses.length ? "ok" : ""}" style="font-size:15px;">
+    <div class="tg-head">
+      <div class="tg-title"><span class="tg-ic" style="background:${NV_KIND_COLOR[String(line.LINE_KIND)] || "#2068e3"};">🚌</span><b>${esc(line.LINE_NAME)}</b><span class="tg-kind" style="color:${NV_KIND_COLOR[String(line.LINE_KIND)] || "#2068e3"};">${({ "1": "급행간선", "2": "간선", "3": "지선", "4": "마을버스" })[String(line.LINE_KIND)] || "시내버스"}</span></div>
+      <dl class="tg-info">
+        <dt>운행지역</dt><dd><b>광주</b> · ${esc(first.BUSSTOP_NAME)} ↔ ${esc(mid.BUSSTOP_NAME)}</dd>
+        ${line.FIRST_RUN_TIME ? `<dt>운행시간</dt><dd>첫차 ${esc(line.FIRST_RUN_TIME)}, 막차 ${esc(line.LAST_RUN_TIME || "")}</dd>` : ""}
+        ${line.RUN_INTERVAL ? `<dt>배차간격</dt><dd>약 ${esc(line.RUN_INTERVAL)}분</dd>` : ""}
+      </dl>
+    </div>
+    <div class="tg-live">
       <span id="tagoCount">${buses.length ? `지금 <strong>${buses.length}대</strong>가 운행 중이에요.` : "지금 운행 중인 버스가 없어요. (운행 시간이 아니거나 정보가 없음)"}</span>
       <span class="muted" style="font-size:12px;" id="tagoTime"> · ${new Date().toLocaleTimeString("ko-KR")} 기준 (광주 BIS)</span>
     </div>
     ${stops.length > 1 && turn < stops.length - 1 ? `
     <div class="nv-tabs" id="tagoDirTabs" style="margin-top:10px;">
-      <button type="button" class="nv-tab" data-d="0">① ${esc(first.BUSSTOP_NAME)} → ${esc(mid.BUSSTOP_NAME)}</button>
-      <button type="button" class="nv-tab" data-d="1">② ${esc(mid.BUSSTOP_NAME)} → ${esc(last.BUSSTOP_NAME)}</button>
+      <button type="button" class="nv-tab" data-d="0">${esc(mid.BUSSTOP_NAME)} 방면</button>
+      <button type="button" class="nv-tab" data-d="1">${esc(last.BUSSTOP_NAME)} 방면</button>
       <button type="button" class="nv-tab" data-d="all">양방향 함께</button>
     </div>` : ""}
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-top:12px;">
@@ -2572,10 +2578,11 @@ function tagoRenderList() {
     const bs = busAt.get(k) || [];
     // 양방향을 함께 볼 때 회차 정류장 버스는 한 번만
     const showBus = bs.filter(x => !(hasTurn && k === turn && sel === "all" && d === 1));
-    return `<div class="tg-stop" data-k="${k}" onclick="tagoStopArr(${k})">
-      <span class="tg-no" style="background:${TAGO_DIR_COLOR[d]};">${k + 1}</span>
+    return `<div class="tg-stop${k === a ? " first" : ""}${k === b ? " last" : ""}" data-k="${k}" onclick="tagoStopArr(${k})" style="--lc:${TAGO_DIR_COLOR[d]};">
+      <span class="tg-node${showBus.length ? " bus" : ""}">${showBus.length ? "🚌" : ""}</span>
       <div style="flex:1; min-width:0;">
         <div class="tg-name">${esc(s.BUSSTOP_NAME)}${tag ? `<span class="tg-tag">${tag}</span>` : ""}</div>
+        ${s.ARS_ID ? `<div class="tg-ars">${esc(s.ARS_ID)}</div>` : ""}
         ${showBus.map(x => `<div class="tg-bus">🚌 지금 여기 · ${esc(x.CARNO || "운행 버스")}${String(x.LOW_BUS) === "1" ? " ♿" : ""}</div>`).join("")}
         <div class="tg-arr" data-arr="${k}"></div>
       </div>
@@ -6909,4 +6916,41 @@ function splitApply() {
   document.addEventListener("click", () => setTimeout(splitApply, 250), true);
   setTimeout(splitApply, 800);
   setInterval(() => { if (window.innerWidth >= SPLIT.min) splitApply(); }, 1500);
+})();
+
+// 🚌 버스 노선 화면(버스 위치): 네이버 지도처럼 노선 정보 + 세로 선 정류장 목록, 넓은 화면에서는 지도가 바로 오른쪽에
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .tg-head{padding:4px 2px 12px;border-bottom:1px solid #eef0f2;}
+  .tg-title{display:flex;align-items:center;gap:8px;} .tg-title b{font-size:26px;font-weight:900;letter-spacing:-.5px;color:#191f28;}
+  .tg-ic{width:30px;height:30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:16px;}
+  .tg-kind{font-size:13px;font-weight:800;}
+  .tg-info{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:12px 0 0;font-size:14px;}
+  .tg-info dt{color:#5d6876;font-weight:600;} .tg-info dd{margin:0;color:#191f28;font-weight:600;}
+  .tg-live{display:flex;align-items:center;justify-content:flex-end;gap:4px;font-size:13px;color:#333d4b;padding:10px 2px;border-bottom:1px solid #eef0f2;}
+  .tg-live strong{color:#d6303f;}
+  #tagoDirTabs{display:flex;gap:6px;margin:12px 0 4px !important;border:none !important;background:none !important;}
+  #tagoDirTabs .nv-tab{flex:1;min-height:40px;border-radius:20px !important;font-size:14px;font-weight:800;}
+  #tagoStopList .tg-stop{position:relative;padding:12px 8px 12px 48px;border-bottom:1px solid #f2f4f6;align-items:center;}
+  #tagoStopList .tg-stop::before{content:"";position:absolute;left:22px;top:0;bottom:0;width:4px;background:var(--lc,#2068e3);opacity:.9;}
+  #tagoStopList .tg-stop.first::before{top:50%;} #tagoStopList .tg-stop.last::before{bottom:50%;}
+  #tagoStopList .tg-node{position:absolute;left:13px;top:50%;transform:translateY(-50%);width:22px;height:22px;border-radius:50%;background:#fff;border:2.5px solid var(--lc,#2068e3);box-sizing:border-box;
+    display:flex;align-items:center;justify-content:center;font-size:12px;z-index:1;}
+  #tagoStopList .tg-node:not(.bus)::after{content:"";width:6px;height:6px;border-right:2px solid var(--lc,#2068e3);border-bottom:2px solid var(--lc,#2068e3);transform:translateY(-2px) rotate(45deg);}
+  #tagoStopList .tg-node.bus{width:28px;height:28px;left:10px;background:#d6303f;border-color:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);font-size:14px;}
+  #tagoStopList .tg-name{font-size:16px;font-weight:700;color:#191f28;}
+  #tagoStopList .tg-ars{font-size:13px;color:#5d6876;margin-top:2px;}
+  #tagoStopList .tg-bus{display:inline-block;margin-top:5px;font-size:12.5px;font-weight:800;color:#fff;background:#d6303f;border-radius:6px;padding:2px 8px;}
+  #tagoStopList .tg-tag{background:#e8f3ff;color:#1d64d8;border-radius:6px;font-size:11.5px;padding:1px 6px;}
+  #tagoStopList .tg-more{font-size:12.5px;color:#5d6876;}
+  `;
+  document.head.appendChild(st);
+  // 넓은 화면에서는 노선을 열자마자 지도를 오른쪽에 바로 보여 줘요
+  const _tbf0 = tagoBisFallback;
+  tagoBisFallback = async function () {
+    const r = await _tbf0.apply(this, arguments);
+    try { if (window.innerWidth >= SPLIT.min && tagoMapState.stops && tagoMapState.stops.length) tagoToggleMap(true); } catch {}
+    return r;
+  };
 })();
