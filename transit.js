@@ -6864,3 +6864,49 @@ function mapPhotoPopup(m, ll) {
   .leaflet-container:has(.leaflet-popup) .leaflet-control-layers{visibility:hidden !important;}}`;
   document.head.appendChild(st);
 })();
+
+// =====================================================================
+// 🖥 넓은 화면(PC·태블릿 가로)에서는 네이버 지도처럼: 왼쪽은 검색·목록, 오른쪽은 지도 꽉 차게
+//    (휴대폰처럼 좁은 화면은 지금처럼 위아래로 보여요)
+// =====================================================================
+const SPLIT = { min: 1000, left: 440, el: null, busy: false };
+function splitPickMap(panel) {
+  const known = ["map", "srchMap", "foodMap", "citsMap", "gasMap", "planMap", "xferMap", "medMap"];
+  const els = [...panel.querySelectorAll(".leaflet-container")].filter(el => !el.closest("#navUi") && getComputedStyle(el).display !== "none" && el.offsetParent !== null);
+  return els.find(el => known.includes(el.id)) || els.sort((a, b) => b.offsetHeight - a.offsetHeight)[0] || null;
+}
+function splitPlace() {
+  if (!SPLIT.el) return;
+  const hd = document.querySelector("header"), top = Math.max(0, hd ? hd.getBoundingClientRect().bottom : 0);
+  document.documentElement.style.setProperty("--split-top", top + "px");
+}
+function splitApply() {
+  if (SPLIT.busy) return;
+  const panel = document.querySelector(".tab-panel:not(.hidden)");
+  const wide = window.innerWidth >= SPLIT.min && !document.body.classList.contains("map-full-body") && !document.body.classList.contains("nav-open");
+  const next = wide && panel ? splitPickMap(panel) : null;
+  if (next === SPLIT.el && (!next || next.classList.contains("split-map"))) { splitPlace(); return; }
+  if (SPLIT.el) SPLIT.el.classList.remove("split-map");
+  SPLIT.el = next;
+  document.body.classList.toggle("split-on", !!next);
+  if (next) { next.classList.add("split-map"); splitPlace(); }
+  SPLIT.busy = true;
+  setTimeout(() => { window.dispatchEvent(new Event("resize")); SPLIT.busy = false; }, 30);
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  body.split-on main.container{max-width:none !important;width:${SPLIT.left}px !important;margin-left:0 !important;margin-right:0 !important;padding-left:16px !important;padding-right:12px !important;box-sizing:border-box;}
+  body.split-on main.container .card{max-width:100%;}
+  .leaflet-container.split-map:not(.map-full){position:fixed !important;top:var(--split-top,0px) !important;left:${SPLIT.left}px !important;right:0 !important;bottom:0 !important;
+    width:auto !important;height:auto !important;min-height:0 !important;max-height:none !important;margin:0 !important;border-radius:0 !important;border:0 !important;border-left:1px solid #e5e8eb !important;z-index:20;}
+  body.split-on .leaflet-container.split-map [title="지도 크게/작게"]{display:none !important;}
+  `;
+  document.head.appendChild(st);
+  let raf = 0;
+  window.addEventListener("scroll", () => { if (!SPLIT.el || raf) return; raf = requestAnimationFrame(() => { raf = 0; splitPlace(); }); }, { passive: true });
+  window.addEventListener("resize", () => { if (!SPLIT.busy) setTimeout(splitApply, 60); });
+  document.addEventListener("click", () => setTimeout(splitApply, 250), true);
+  setTimeout(splitApply, 800);
+  setInterval(() => { if (window.innerWidth >= SPLIT.min) splitApply(); }, 1500);
+})();
