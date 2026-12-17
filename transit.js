@@ -3594,7 +3594,7 @@ function phs() { return window.__phsSet || (window.__phsSet = new Set()); }
 function planHistoryToggle(at, on) { at = Number(at); if (on) phs().add(at); else phs().delete(at); planHistoryRender(); }
 function planHistoryToggleAll(on) {
   const box = document.getElementById("planHistory");
-  const shown = planHistLoad().slice(0, box && box.dataset.open === "1" ? 30 : 5);
+  const shown = planHistLoad().slice(0, 30);
   shown.forEach(x => on ? phs().add(x.at) : phs().delete(x.at));
   planHistoryRender();
 }
@@ -3612,8 +3612,8 @@ function planHistoryRender() {
   const list = planHistLoad();
   [...phs()].forEach(at => { if (!list.some(x => x.at === at)) phs().delete(at); });
   const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "방금" : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${new Date(t).getMonth() + 1}/${new Date(t).getDate()}`; };
-  const open = box.dataset.open === "1";
-  const shown = list.slice(0, open ? 30 : 5);
+  const prevSc = box.querySelector(".ph-scroll"), keepTop = prevSc ? prevSc.scrollTop : 0;
+  const shown = list.slice(0, 30);
   const allOn = shown.length && shown.every(x => phs().has(x.at));
   const n = phs().size;
   box.innerHTML = !list.length ? "" : `
@@ -3627,7 +3627,7 @@ function planHistoryRender() {
         <button type="button" class="btn secondary small" onclick="planHistoryClear()">전체 삭제</button>
       </span>
     </div>
-    <div style="display:flex; flex-direction:column; gap:4px;">
+    <div class="ph-scroll" style="display:flex; flex-direction:column; gap:4px; max-height:232px; overflow-y:auto; overscroll-behavior:contain; padding-right:4px;">
       ${shown.map((x, k) => `
         <label style="display:flex; align-items:center; gap:8px; border:1px solid ${phs().has(x.at) ? "var(--primary)" : "var(--border)"}; background:${phs().has(x.at) ? "rgba(31,111,235,.06)" : "transparent"}; border-radius:10px; padding:7px 10px; cursor:pointer;">
           <input type="checkbox" ${phs().has(x.at) ? "checked" : ""} onchange="planHistoryToggle(${x.at}, this.checked)" style="width:18px;height:18px;flex:none;" />
@@ -3638,9 +3638,16 @@ function planHistoryRender() {
           <button type="button" class="btn secondary small" onclick="event.preventDefault(); planHistoryUse(${k})" title="이 경로 다시 찾기" style="flex:none;">다시 찾기</button>
         </label>`).join("")}
     </div>
-    ${list.length > 5 ? `<button type="button" class="btn secondary small" style="margin-top:6px;" onclick="const b=document.getElementById('planHistory'); b.dataset.open=b.dataset.open==='1'?'0':'1'; planHistoryRender();">${open ? "접기" : `더 보기 (${list.length - 5}개)`}</button>` : ""}
+    ${shown.length > 5 ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">↕ 목록을 위아래로 밀어서 더 볼 수 있어요</div>` : ""}
     <div class="muted" style="font-size:11px; margin-top:4px;">체크한 내역만 「선택 삭제」로 지울 수 있어요. 검색 내역은 이 기기(브라우저)에만 저장돼요.</div>`;
+  const sc = box.querySelector(".ph-scroll"); if (sc) sc.scrollTop = keepTop;
 }
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.ph-scroll{scrollbar-width:thin;scrollbar-color:#b0b8c1 transparent;}
+  .ph-scroll::-webkit-scrollbar{width:6px;} .ph-scroll::-webkit-scrollbar-thumb{background:#b0b8c1;border-radius:3px;} .ph-scroll::-webkit-scrollbar-track{background:transparent;}`;
+  document.head.appendChild(st);
+})();
 planHistoryRender();
 
 
