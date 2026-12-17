@@ -4513,12 +4513,12 @@ async function wxLoad() {
   const nowIdx = Math.max(0, f.hourly.time.findIndex(t => t >= c.time.slice(0, 13)));
   const hrs = f.hourly.time.slice(nowIdx, nowIdx + 24).map((t, k) => {
     const i = nowIdx + k, [hi] = wxNight(f.hourly.weather_code[i], f.hourly.is_day[i]);
-    return `<div class="wx-h"><div class="t">${k ? `${Number(t.slice(11, 13))}시` : "지금"}</div><div class="i">${hi}</div><div class="v">${Math.round(f.hourly.temperature_2m[i])}°</div><div class="p">${f.hourly.precipitation_probability[i] ? `💧${f.hourly.precipitation_probability[i]}%` : "&nbsp;"}</div></div>`;
+    return `<div class="wx-h"><div class="t">${k ? `${Number(t.slice(11, 13))}시` : "지금"}</div><div class="i">${hi}</div><div class="v">${Math.round(f.hourly.temperature_2m[i])}°</div><div class="p">${f.hourly.precipitation_probability[i] ? `💧${f.hourly.precipitation_probability[i]}%` : "&nbsp;"}</div><div class="mm${f.hourly.precipitation[i] > 0 ? " on" : ""}">${f.hourly.precipitation[i] > 0 ? `${f.hourly.precipitation[i] < 1 ? f.hourly.precipitation[i].toFixed(1) : Math.round(f.hourly.precipitation[i] * 10) / 10}mm` : "0mm"}</div></div>`;
   }).join("");
   const days = d.time.map((t, i) => {
     const dt = new Date(t + "T00:00"), [di, dn] = wxCode(d.weather_code[i]);
     const wd = i === 0 ? "오늘" : i === 1 ? "내일" : "일월화수목금토"[dt.getDay()] + "요일";
-    return `<div class="wx-d"><div class="w">${wd}<small>${dt.getMonth() + 1}/${dt.getDate()}</small></div><div class="i" title="${dn}">${di}</div><div class="r">${d.precipitation_probability_max[i] ? `💧${d.precipitation_probability_max[i]}%` : ""}</div><div class="tt"><span class="lo">${Math.round(d.temperature_2m_min[i])}°</span> / <span class="hi">${Math.round(d.temperature_2m_max[i])}°</span></div></div>`;
+    return `<div class="wx-d"><div class="w">${wd}<small>${dt.getMonth() + 1}/${dt.getDate()}</small></div><div class="i" title="${dn}">${di}</div><div class="r">${d.precipitation_probability_max[i] ? `💧${d.precipitation_probability_max[i]}%` : ""}${d.precipitation_sum[i] > 0 ? ` <b class="rmm">☔ ${Math.round(d.precipitation_sum[i] * 10) / 10}mm</b>` : ""}</div><div class="tt"><span class="lo">${Math.round(d.temperature_2m_min[i])}°</span> / <span class="hi">${Math.round(d.temperature_2m_max[i])}°</span></div></div>`;
   }).join("");
   box.innerHTML = `
     <div class="wx-now">
@@ -4529,7 +4529,7 @@ async function wxLoad() {
     <div class="wx-grid">
       <div><span>습도</span><b>${c.relative_humidity_2m}%</b></div>
       <div><span>바람</span><b>${wxDir(c.wind_direction_10m)} ${c.wind_speed_10m.toFixed(1)}m/s</b></div>
-      <div><span>강수</span><b>${c.precipitation}mm</b></div>
+      <div><span>강수량 (지금)</span><b>${c.precipitation}mm</b><small>오늘 하루 ${Math.round((d.precipitation_sum[0] || 0) * 10) / 10}mm</small></div>
       <div><span>미세먼지</span><b style="color:${g10[1]}">${g10[0]}</b><small>${pm10 != null ? Math.round(pm10) + "㎍/㎥" : ""}</small></div>
       <div><span>초미세먼지</span><b style="color:${g25[1]}">${g25[0]}</b><small>${pm25 != null ? Math.round(pm25) + "㎍/㎥" : ""}</small></div>
       <div><span>자외선(최대)</span><b>${d.uv_index_max[0] != null ? d.uv_index_max[0].toFixed(0) : "-"}</b></div>
@@ -5068,3 +5068,11 @@ async function subwayOpen(force) {
   `;
   document.head.appendChild(st);
 })();
+
+// 날씨: 시간별·일별 강수량 표시
+(() => { const st = document.createElement("style"); st.textContent = `
+  .wx-h{flex-basis:58px !important;}
+  .wx-h .mm{font-size:11px;color:#adb5bd;margin-top:1px;} .wx-h .mm.on{color:#1c7ed6;font-weight:800;}
+  .wx-d .rmm{color:#1c7ed6;font-weight:800;margin-left:4px;}
+  .wx-d{grid-template-columns:86px 36px 1fr auto !important;}
+  `; document.head.appendChild(st); })();
