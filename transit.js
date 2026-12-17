@@ -1118,7 +1118,7 @@ function attachPoi(m, listId, centerFn) {
     const C = { LATITUDE: ctr.lat, LONGITUDE: ctr.lng };
     const arr = pois.filter(p => p.name && (ctl.grp === "all" || p.grp === ctl.grp)).map(p => ({ p, d: distM(C, { LATITUDE: p.lat, LONGITUDE: p.lng }) })).sort((a, b) => a.d - b.d).slice(0, 40);
     const cnt = g => pois.filter(p => p.name && (g === "all" || p.grp === g)).length;
-    listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">${ctl.grp === "all" ? "🏪 가게·편의시설" : POI_GROUPS[ctl.grp]} <span style="color:var(--primary);">${cnt(ctl.grp)}곳</span> <span class="muted" style="font-size:12px; font-weight:400;">${c ? "내 위치" : "지도 가운데"} 기준 가까운 순 · ${["er", "hosp", "pharm"].includes(ctl.grp) ? "국립중앙의료원 자료" : typeof vworldKey === "function" && vworldKey() ? "브이월드 자료" : "OpenStreetMap 자료"}</span></h3>
+    listBox.innerHTML = `<h3 style="font-size:16px; margin:14px 0 6px;">${ctl.grp === "all" ? "🏪 가게·편의시설" : POI_GROUPS[ctl.grp]} <span style="color:var(--primary);">${cnt(ctl.grp)}곳</span> <span class="muted" style="font-size:12px; font-weight:400;">${c ? "내 위치" : "지도 가운데"} 기준 가까운 순 · ${ctl.grp === "cinema" ? "운영 확인한 광주 영화관 17곳" : ["er", "hosp", "pharm"].includes(ctl.grp) ? "국립중앙의료원 자료" : typeof vworldKey === "function" && vworldKey() ? "브이월드 자료" : "OpenStreetMap 자료"}</span></h3>
       ${ctl.grp === "er" ? `<p style="font-size:13px; margin:2px 0 8px; color:#dc2626; font-weight:700;">🚨 위급하면 바로 119에 전화하세요. 아래는 24시간 응급실을 운영하는 광주 병원(응급의료기관)이에요. 가까운 순이에요.</p>` : ""}
       ${(ctl.grp === "pharm" || ctl.grp === "hosp") && typeof medSearch === "function" ? `<div style="margin:2px 0 8px;"><button type="button" class="btn small" data-poimed="1">${ctl.grp === "pharm" ? "💊 이 주변 약국" : "🏥 이 주변 병원·의원"} 영업시간·전화번호까지 자세히 보기 →</button></div>` : ""}
       ${arr.length ? `<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px;">${arr.map(({ p, d }) => p.med ? poiMedRow(p, d) : `<div data-poiid="${p.id}" style="cursor:pointer; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:13px;">
@@ -1169,7 +1169,7 @@ function attachPoi(m, listId, centerFn) {
       ctl.fitNext = false;
       const pts = sel.slice(0, 10).map(p => [p.lat, p.lng]).concat([[cc.lat, cc.lng]]);
       const fz = Math.min(17, m.getBoundsZoom(L.latLngBounds(pts), false, L.point(60, 60)));
-      if (ctl.grp !== "er" && fz < 16) m.setView([cc.lat, cc.lng], 16); else m.fitBounds(pts, { padding: [30, 30], maxZoom: 17 });
+      if (ctl.grp !== "er" && ctl.grp !== "cinema" && fz < 16) m.setView([cc.lat, cc.lng], 16); else m.fitBounds(pts, { padding: [30, 30], maxZoom: 17 });
       m.getContainer().scrollIntoView({ behavior: "smooth", block: "center" });
     }
     renderList(pois);
@@ -1177,11 +1177,11 @@ function attachPoi(m, listId, centerFn) {
   const refresh = async () => {
     const my = ++ctl.seq;
     if (!ctl.on) { draw([]); return; }
-    if (["er", "hosp", "pharm"].includes(ctl.grp) && m.getZoom() < 16) {
+    if (["er", "hosp", "pharm", "cinema"].includes(ctl.grp) && m.getZoom() < 16) {
       // 병·의원·약국·응급진료는 지도를 축소해도 국립중앙의료원 자료로 바로 보여 줘요
       renderList([], ctl.grp === "er" ? "24시간 응급진료 병원을 찾는 중이에요..." : `${POI_GROUPS[ctl.grp]} 정보를 불러오는 중이에요...`);
       const ctr = (centerFn && centerFn()) || m.getCenter();
-      const list = ctl.grp === "er" ? await erFetch(ctr.lat, ctr.lng) : await nmcPoiFetch(ctl.grp, ctr.lat, ctr.lng);
+      const list = ctl.grp === "er" ? await erFetch(ctr.lat, ctr.lng) : ctl.grp === "cinema" ? cineList() : await nmcPoiFetch(ctl.grp, ctr.lat, ctr.lng);
       if (my === ctl.seq) draw(list);
       return;
     }
@@ -1196,10 +1196,10 @@ function attachPoi(m, listId, centerFn) {
     if (my !== ctl.seq) return;
     if (parts.every(v => v === null)) { renderList([], "가게 정보 서버가 바빠요. 잠시 후 지도를 조금 움직이면 다시 불러와요."); return; }
     let all = parts.flat().filter(Boolean);
-    if (ctl.grp === "er" || ctl.grp === "hosp" || ctl.grp === "pharm") {
+    if (ctl.grp === "er" || ctl.grp === "hosp" || ctl.grp === "pharm" || ctl.grp === "cinema") {
       renderList([], ctl.grp === "er" ? "24시간 응급진료 병원을 찾는 중이에요..." : `${POI_GROUPS[ctl.grp]} 정보를 불러오는 중이에요...`);
       const ctr = (centerFn && centerFn()) || m.getCenter();
-      const extra = ctl.grp === "er" ? await erFetch(ctr.lat, ctr.lng) : await nmcPoiFetch(ctl.grp, ctr.lat, ctr.lng);
+      const extra = ctl.grp === "er" ? await erFetch(ctr.lat, ctr.lng) : ctl.grp === "cinema" ? cineList() : await nmcPoiFetch(ctl.grp, ctr.lat, ctr.lng);
       if (my !== ctl.seq) return;
       // 병·의원·약국은 국립중앙의료원 자료(영업시간·전화 포함)로 바꿔서 보여 줘요
       if (extra.length) all = all.filter(p => p.grp !== ctl.grp).concat(extra);
@@ -6557,3 +6557,40 @@ convIcon = function (p) { return cineIcon(p) || _convIcon0(p); };
   const sub = document.getElementById("subNav"), act = document.querySelector(".tab-btn.active");
   if (sub && act && g.subs.some(s => s[0] === act.dataset.tab)) sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === act.dataset.tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
 })();
+
+// =====================================================================
+// 🎬 광주 영화관: 실제 운영 중인 곳만 (2026년 12월 각 사 지점 목록·보도로 확인한 17곳)
+//    지도 자료(브이월드·OSM)의 영화관·공연장은 쓰지 않고 이 목록만 보여 줘요
+// =====================================================================
+const CINEMAS = [
+  ["CGV", "광주금남로", "동구 중앙로160번길 16-7", 35.14682, 126.91465], ["CGV", "광주충장로", "동구 중앙로 163", 35.14878, 126.91314],
+  ["CGV", "광주상무", "서구 시청로 67", 35.15429, 126.85101], ["CGV", "광주용봉", "북구 문화소통로 170", 35.18251, 126.91209],
+  ["CGV", "광주첨단", "광산구 임방울대로826번길 29-31", 35.21641, 126.85067], ["CGV", "광주하남", "광산구 용아로400번길 30", 35.17798, 126.80647],
+  ["롯데시네마", "광주(백화점)", "동구 독립로 268 롯데백화점", 35.15456, 126.91218], ["롯데시네마", "충장로", "동구 충장로안길 12", 35.14805, 126.91452],
+  ["롯데시네마", "수완(아울렛)", "광산구 장신로 98", 35.18981, 126.82013], ["롯데시네마", "광주광산", "광산구 무진대로 272-8", 35.16010, 126.80968],
+  ["롯데시네마", "광주첨단", "광산구 첨단중앙로182번길 8", 35.22122, 126.84202],
+  ["메가박스", "광주상무", "서구 시청로60번길 21-6", 35.15461, 126.85389], ["메가박스", "광주하남", "광산구 풍영철길로 15", 35.16290, 126.81166],
+  ["메가박스", "전대(광주)", "북구 우치로 60", 35.17264, 126.91256], ["메가박스", "첨단", "광산구 앰코로 35", 35.22153, 126.85239],
+  ["독립·예술", "광주극장", "동구 충장로46번길 10", 35.14991, 126.91208], ["독립·예술", "광주독립영화관", "동구 제봉로 96", 35.14692, 126.92227]
+].map(([b, n, a, lat, lng], i) => ({ id: "cine" + i, lat, lng, grp: "cinema", ic: "🎬", brand: b,
+  name: b === "독립·예술" ? n : `${b} ${n}`, label: b === "독립·예술" ? n : `${b === "롯데시네마" ? "롯데시네마" : b} ${n.replace(/^광주(?=[가-힣])/, "")}`,
+  cat: b === "독립·예술" ? "독립·예술영화관" : "영화관", t: { "addr:full": "광주 " + a } }));
+function cineList() { return CINEMAS.map(c => ({ ...c, t: { ...c.t } })); }
+// 지도 자료의 영화관·공연장은 빼고, 그 칸 안에 있는 확인된 영화관만 넣어요
+const _vwPoiCell1 = vwPoiCell;
+vwPoiCell = async function (bb) {
+  const r = await _vwPoiCell1(bb);
+  if (!Array.isArray(r)) return r;
+  const [x1, y1, x2, y2] = bb.split(",").map(Number);
+  return r.filter(p => p.grp !== "cinema").concat(cineList().filter(c => c.lng >= x1 && c.lng < x2 && c.lat >= y1 && c.lat < y2));
+};
+delete POI_CAT["amenity:cinema"]; delete POI_CAT["amenity:theatre"]; delete POI_CAT["amenity:arts_centre"];
+// 극장 아이콘: 브랜드 색 + 지점 이름까지 크게
+cineIcon = function (p) {
+  if (!p || p.grp !== "cinema") return null;
+  const b = CINE_BRANDS.find(([re]) => re.test(p.name || ""));
+  const bg = p.brand === "독립·예술" ? "#7a4b1e" : b ? b[2] : "#0e7490";
+  const txt = p.label || p.name;
+  return L.divIcon({ className: "", iconSize: [170, 28], iconAnchor: [85, 14], popupAnchor: [0, -12], tooltipAnchor: [0, -14],
+    html: `<div style="width:max-content;max-width:170px;margin:0 auto;height:24px;padding:0 9px;border-radius:12px;background:${bg};color:#fff;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.45);font:800 12.5px/20px -apple-system,'Pretendard','Noto Sans KR',sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.3px;">🎬 ${esc(txt)}</div>` });
+};
