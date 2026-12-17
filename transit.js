@@ -4981,3 +4981,90 @@ async function subwayOpen(force) {
   new MutationObserver(fix).observe(document.querySelector("main") || document.body, { childList: true, subtree: true });
   fix();
 })();
+
+
+// =====================================================================
+// 🎨 전체 디자인 정리: 글꼴(Pretendard)·색·카드·입력칸·버튼을 한 가지 스타일로
+// =====================================================================
+(() => {
+  if (document.getElementById("designV2")) return;
+  const ln = document.createElement("link");
+  ln.rel = "stylesheet";
+  ln.href = "https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css";
+  document.head.appendChild(ln);
+  const st = document.createElement("style");
+  st.id = "designV2";
+  st.textContent = `
+  :root{--bg:#f2f4f6;--card:#fff;--primary:#3182f6;--primary-soft:#e8f3ff;--text:#191f28;--muted:#6b7684;--border:#e5e8eb;--ok:#03b26c;--warn:#f59f00;--err:#f04452;}
+  body{font-family:"Pretendard Variable",Pretendard,-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;background:var(--bg);color:var(--text);letter-spacing:-.2px;-webkit-font-smoothing:antialiased;}
+  /* 머리글 */
+  header{background:linear-gradient(160deg,#1b64da 0%,#3182f6 100%);padding:18px 20px 16px;box-shadow:0 2px 12px rgba(27,100,218,.18);}
+  header h1{font-size:21px !important;font-weight:800;letter-spacing:-.5px;margin:0;}
+  header .badge{background:rgba(255,255,255,.2);font-weight:600;}
+  #mainNav{gap:8px !important;margin-top:14px !important;}
+  #mainNav .mn{border-radius:16px !important;background:rgba(255,255,255,.13) !important;padding:12px 6px 10px !important;transition:background .15s,transform .1s;}
+  #mainNav .mn:hover{background:rgba(255,255,255,.22) !important;}
+  #mainNav .mn.on{background:#fff !important;color:#1b64da !important;box-shadow:0 6px 18px rgba(0,0,0,.14) !important;}
+  #mainNav .mn .t{font-weight:800 !important;}
+  #subNav{gap:6px !important;margin-top:12px !important;}
+  #subNav .sn{border:none !important;background:rgba(255,255,255,.16) !important;color:#fff !important;border-radius:999px !important;padding:8px 14px !important;font-weight:600 !important;}
+  #subNav .sn.on{background:#fff !important;color:#1b64da !important;font-weight:800 !important;}
+  /* 본문 카드 */
+  .container{padding:16px;}
+  .card{border:none !important;border-radius:20px !important;padding:20px !important;box-shadow:0 1px 2px rgba(0,0,0,.04),0 6px 20px rgba(15,23,42,.05) !important;margin-bottom:14px;}
+  .card h2{font-size:19px !important;font-weight:800;letter-spacing:-.4px;margin-bottom:12px;}
+  .card h3{font-weight:800;letter-spacing:-.3px;}
+  /* 입력칸 */
+  input:not([type=checkbox]):not([type=radio]):not([type=range]),select{border:1.5px solid var(--border) !important;border-radius:12px !important;font-size:15px;padding:11px 14px;background:#fff;transition:border-color .15s,box-shadow .15s;font-family:inherit;}
+  input:not([type=checkbox]):not([type=radio]):focus,select:focus{outline:none;border-color:var(--primary) !important;box-shadow:0 0 0 3px rgba(49,130,246,.15) !important;}
+  .easy-input{border:1.5px solid var(--border) !important;}
+  .easy-input:focus{border-color:var(--primary) !important;}
+  .plan-od2 input{border:none !important;box-shadow:none !important;}
+  .plan-od2{border:1.5px solid var(--border) !important;border-radius:16px !important;}
+  /* 버튼 */
+  button,.btn{font-family:inherit;letter-spacing:-.2px;}
+  button.btn{background:var(--primary);border-radius:12px !important;font-weight:700;padding:11px 18px;transition:filter .15s,transform .05s;}
+  button.btn:hover{filter:brightness(.95);}
+  button.btn:active{transform:scale(.98);}
+  button.btn.secondary{background:#f2f4f6 !important;color:#333d4b !important;}
+  button.btn.secondary:hover{background:#e5e8eb !important;filter:none;}
+  button.btn.small{border-radius:10px !important;padding:7px 12px;font-size:13px;}
+  .chip{border:none !important;background:#f2f4f6 !important;color:#333d4b;border-radius:999px !important;font-weight:600;padding:8px 14px;}
+  .chip:hover{background:#e8f3ff !important;color:#1b64da;}
+  /* 안내·목록 */
+  .status-note{border:none !important;background:#f9fafb !important;border-radius:12px !important;color:#4e5968;padding:11px 14px;}
+  .status-note.err{background:#fff0f1 !important;color:#d22030 !important;}
+  .status-note.ok{background:#e8faf1 !important;color:#028a55 !important;}
+  .list-item,.easy-card{border:1px solid #eef0f2 !important;border-radius:14px !important;}
+  .easy-card:hover{background:#f7fafe !important;border-color:#cfe2ff !important;}
+  .easy-card .big{color:var(--primary);}
+  .line-tag{background:var(--primary-soft);color:#1b64da;border-radius:8px;}
+  .stop-pill{background:#f2f4f6;border:none;border-radius:999px;}
+  .muted{color:var(--muted);}
+  /* 길찾기·결과 카드 */
+  .nv-card{border:1px solid #eef0f2 !important;border-radius:18px !important;box-shadow:0 1px 3px rgba(0,0,0,.03);}
+  .nv-card.sel{border-color:var(--primary) !important;box-shadow:0 0 0 3px rgba(49,130,246,.14) !important;}
+  .nv-tab.on{border-bottom-color:var(--primary) !important;}
+  .nv-tags span{background:#e8f3ff !important;color:#1b64da !important;}
+  #planModes button{border-radius:14px !important;}
+  #planModes button[style*="#1d4ed8"]{background:var(--primary) !important;border-color:var(--primary) !important;}
+  .plan-od2 .plan-go button{background:var(--primary) !important;}
+  /* 지도 */
+  .leaflet-container{border-radius:16px;font-family:inherit;}
+  [id$="Map"],#map{border-radius:16px !important;border:none !important;box-shadow:0 1px 3px rgba(0,0,0,.08);}
+  /* 지하철·날씨 */
+  .sw-pk{border-radius:16px !important;}
+  .sw-line{background:#f4fbfa !important;border:none !important;border-radius:16px !important;}
+  .sw-col,.wx-days,.wy-bars,.wy-c,.wx-grid div,.wx-h{border-color:#eef0f2 !important;}
+  .wx-now{background:linear-gradient(150deg,#3182f6,#1b64da) !important;border-radius:20px !important;}
+  /* 로그인 화면 */
+  body.locked main > .card:first-child{border-radius:24px !important;box-shadow:0 10px 40px rgba(15,23,42,.10) !important;}
+  @media (max-width:560px){
+    .container{padding:12px;}
+    .card{padding:16px !important;border-radius:18px !important;}
+    header{padding:14px 14px 12px;}
+    header h1{font-size:18px !important;}
+  }
+  `;
+  document.head.appendChild(st);
+})();
