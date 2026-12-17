@@ -4960,3 +4960,24 @@ async function subwayOpen(force) {
 
 // 길찾기 출발지·도착지 입력 상자 가로 길이 줄이기
 (() => { const st = document.createElement("style"); st.textContent = `.plan-od2{max-width:520px;}`; document.head.appendChild(st); })();
+
+// 지하철 노선도 버튼: 한 줄에 4개(휴대폰 3개), 긴 역 이름은 자연스러운 곳에서 두 줄로
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .sw-line{grid-template-columns:repeat(4,1fr) !important;gap:8px !important;}
+  .sw-st{min-height:56px !important;font-size:15px !important;white-space:normal !important;word-break:keep-all !important;overflow-wrap:anywhere;line-height:1.25 !important;padding:6px 4px !important;}
+  .sw-pk b{display:block;white-space:normal;word-break:keep-all;overflow-wrap:anywhere;line-height:1.25;font-size:16px;}
+  @media (max-width:560px){.sw-line{grid-template-columns:repeat(3,1fr) !important;} .sw-st{font-size:14px !important;}}
+  `;
+  document.head.appendChild(st);
+  const BR = { "학동·증심사입구": "학동·<wbr>증심사입구", "김대중컨벤션센터": "김대중<wbr>컨벤션센터" };
+  const fix = () => {
+    document.querySelectorAll("#tab-subway .sw-st, #swFromName, #swToName").forEach(el => {
+      const t = el.textContent;
+      if (BR[t] && !el.querySelector("wbr")) el.innerHTML = BR[t];
+    });
+  };
+  new MutationObserver(fix).observe(document.querySelector("main") || document.body, { childList: true, subtree: true });
+  fix();
+})();
