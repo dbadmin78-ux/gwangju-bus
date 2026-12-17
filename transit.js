@@ -4957,3 +4957,6 @@ async function subwayOpen(force) {
     }
   }, 8000);
 })();
+
+// 길찾기 출발지·도착지 입력 상자 가로 길이 줄이기
+(() => { const st = document.createElement("style"); st.textContent = `.plan-od2{max-width:520px;}`; document.head.appendChild(st); })();
