@@ -4171,27 +4171,43 @@ function srchGoPlan() {
 //   - 역·요일·방향별 시간표, 다음 열차까지 남은 시간, 도착역을 고르면 소요시간·도착 시각
 //   - 자료는 자주 바뀌지 않아서 한 번 받으면 이 기기에 7일간 보관해요
 // =====================================================================
-const SUBWAY_STORE = "gjbis_subway_tt_v1";
+const SUBWAY_STORE = "gjbis_subway_tt_v2";
 const subwayState = { data: null, req: null, loading: null };
 const swHm = v => { v = String(v || "").replace(/\D/g, "").padStart(4, "0"); return Number(v.slice(0, 2)) * 60 + Number(v.slice(2)); };
 const swFmt = m => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 const swShort = n => String(n || "").replace(/\(.*\)/, "").replace(/역$/, "");
-async function swFetchAll(path, rows) {
-  const get = async (page, tries = 3) => {
-    for (let k = 0; k < tries; k++) {
-      try { return medItems(await fetchApi(path, { pageNo: page, numOfRows: rows })); }
-      catch (e) { if (k === tries - 1) throw e; await new Promise(r => setTimeout(r, 1200)); }
-    }
-  };
-  const first = await fetchApi(path, { pageNo: 1, numOfRows: rows });
-  const doc = new DOMParser().parseFromString(first, "text/xml");
-  const total = Number(doc.querySelector("totalCount")?.textContent || 0);
-  let items = medItems(first);
-  const pages = Math.ceil(total / rows);
-  if (pages > 1) {
-    const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) => get(i + 2)));
-    rest.forEach(a => items = items.concat(a));
+// 광주교통공사 API는 가끔 응답이 멈춰서, 6초 안에 안 오면 다시 요청해요 (최대 6번)
+async function swGet(path, params) {
+  const key = getEncodedServiceKey();
+  if (!key) throw new Error("로그인 후 이용할 수 있어요 (인증키 없음)");
+  const qs = new URLSearchParams(params).toString();
+  let last;
+  for (let k = 0; k < 6; k++) {
+    const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 6000 + k * 1500);
+    try {
+      const r = await fetch(`${API_BASE}${path}?serviceKey=${key}&${qs}`, { signal: ctl.signal });
+      const t = await r.text();
+      const items = medItems(t);
+      return { t, items };
+    } catch (e) { last = e; await new Promise(r => setTimeout(r, 400)); }
+    finally { clearTimeout(tm); }
   }
+  throw new Error(last && last.name === "AbortError" ? "응답 시간 초과" : (last && last.message) || "요청 실패");
+}
+async function swFetchAll(path, rows) {
+  rows = Math.min(rows, 500); // 한 번에 최대 500건
+  const first = await swGet(path, { pageNo: 1, numOfRows: rows });
+  const doc = new DOMParser().parseFromString(first.t, "text/xml");
+  const total = Number(doc.querySelector("totalCount")?.textContent || 0);
+  const pages = Math.ceil(total / rows), todo = [], res = [];
+  for (let p = 2; p <= pages; p++) todo.push(p);
+  let fail = 0;
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (todo.length) { const p = todo.shift(); try { res[p] = (await swGet(path, { pageNo: p, numOfRows: rows })).items; } catch { fail++; } }
+  }));
+  let items = first.items;
+  res.forEach(a => { if (a) items = items.concat(a); });
+  items.partial = fail > 0;
   return items;
 }
 async function subwayLoad(force) {
@@ -4227,8 +4243,9 @@ async function subwayLoad(force) {
       if (x.startCord) names[x.startCord] = names[x.startCord] || x.startName;
       if (x.endCord) names[x.endCord] = names[x.endCord] || x.endName;
     });
-    const data = { v: 1, t: Date.now(), st, req, names, upd: (tt[0] && tt[0].updateDt) || "" };
-    try { localStorage.setItem(SUBWAY_STORE, JSON.stringify(data)); } catch {}
+    const data = { v: 1, t: Date.now(), st, req, names, upd: (tt[0] && tt[0].updateDt) || "", partial: !!tt.partial };
+    // 일부만 받았으면 저장하지 않고 다음에 다시 받아요
+    if (!tt.partial) try { localStorage.setItem(SUBWAY_STORE, JSON.stringify(data)); } catch {}
     subwayState.data = data;
     swApplyHours(data);
     return data;
@@ -4295,7 +4312,7 @@ function subwayRender() {
       <div class="sw-tbl">${rows || `<p class="muted" style="padding:8px;">남은 열차가 없어요.</p>`}</div></div>`;
   };
   const trip = rq ? `<div class="sw-trip">🚇 <b>${esc(swShort(o.n))}</b> → <b>${esc(swShort(d.names[to]))}</b> · ${rq[1]}개 역 · 약 <b>${Math.floor(rq[0] / 60)}분${rq[0] % 60 ? ` ${rq[0] % 60}초` : ""}</b></div>` : "";
-  box.innerHTML = `${trip}<div class="sw-cols">${dirs.map(col).join("")}</div>
+  box.innerHTML = `${d.partial ? `<div class="status-note err" style="margin-top:8px;">서버 응답이 느려 시간표 일부만 받았어요. <button type="button" class="btn small" onclick="subwayOpen(true)">다시 받기</button></div>` : ""}${trip}<div class="sw-cols">${dirs.map(col).join("")}</div>
     <p class="muted" style="font-size:12px;margin-top:8px;">* 광주교통공사 열차 시간표(기준일 ${esc(String(d.upd).replace(/(\d{4})(\d{2})(\d{2})/, "$1.$2.$3"))}) · 작은 글씨(예: <sup>소태</sup>)는 그 역까지만 가는 열차예요. 실제 운행과 조금 다를 수 있어요.</p>`;
   const nx = box.querySelector(".sw-mm .nx");
   if (nx && isToday) setTimeout(() => nx.scrollIntoView({ block: "nearest" }), 50);
@@ -4422,7 +4439,7 @@ async function planGoBtn() {
   const st = document.createElement("style");
   st.textContent = `
   .plan-od2{grid-template-columns:1fr 42px 68px !important;}
-  .plan-od2 .plan-go{grid-column:3;grid-row:1 / span 2;display:flex;align-items:stretch;padding:6px 0;}
+  .plan-od2 > div.plan-go{grid-column:3;grid-row:1 / span 2;display:flex;align-items:stretch;padding:6px 0;border:none;min-height:0;}
   .plan-od2 .plan-go button{width:100%;border:none;border-radius:12px;background:#03c75a;color:#fff;font-weight:800;font-size:13px;line-height:1.3;cursor:pointer;}
   .plan-od2 .plan-go button span{display:block;font-size:20px;}
   .plan-od2 .plan-go button:active{transform:scale(.97);}
