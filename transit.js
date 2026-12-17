@@ -6954,3 +6954,143 @@ function splitApply() {
     return r;
   };
 })();
+
+// 🚌 노선 경로를 실제 도로를 따라 그려요 (정류장끼리 직선 연결 → 도로 경로) + 넓은 화면 지도 고정 오류 수정
+const TAGO_ROAD = new Map();
+async function tagoRoadPath(lid, a, b, pts) {
+  const key = `${lid}:${a}:${b}`;
+  if (TAGO_ROAD.has(key)) return TAGO_ROAD.get(key);
+  const p = (async () => {
+    const seg = pts.slice(a, b + 1);
+    const out = [];
+    for (let i = 0; i < seg.length - 1; i += 79) {
+      const part = seg.slice(i, Math.min(seg.length, i + 80));
+      if (part.length < 2) break;
+      const c = part.map(q => `${q[1].toFixed(6)},${q[0].toFixed(6)}`).join(";");
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+      try {
+        const r = await fetch(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${c}?overview=full&geometries=geojson&continue_straight=true&approaches=${part.map(() => "curb").join(";")}`, { signal: ctl.signal });
+        const j = await r.json();
+        if (j.code !== "Ok" || !j.routes || !j.routes[0]) throw new Error(j.message || "경로 없음");
+        const g = j.routes[0].geometry.coordinates.map(([x, y]) => [y, x]);
+        out.push(...(out.length ? g.slice(1) : g));
+      } finally { clearTimeout(t); }
+    }
+    return out;
+  })();
+  TAGO_ROAD.set(key, p);
+  p.catch(() => TAGO_ROAD.delete(key));
+  return p;
+}
+// 선을 따라 일정 간격(m)마다 방향 화살표
+function tagoArrows(lay, path, color, every) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dist = (p, q) => { const x = (q[1] - p[1]) * rad * Math.cos((p[0] + q[0]) / 2 * rad), y = (q[0] - p[0]) * rad; return Math.sqrt(x * x + y * y) * R; };
+  let acc = every / 2;
+  for (let i = 1; i < path.length; i++) {
+    const p = path[i - 1], q = path[i], d = dist(p, q);
+    if (d <= 0) continue;
+    let left = d;
+    while (acc <= left) {
+      const f = 1 - (left - acc) / d;
+      const pos = [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+      const deg = tagoBearing(p, q);
+      L.marker(pos, { interactive: false, zIndexOffset: 200, icon: L.divIcon({ className: "", iconSize: [14, 14], iconAnchor: [7, 7],
+        html: `<div style="width:14px;height:14px;display:flex;align-items:center;justify-content:center;transform:rotate(${deg - 90}deg);color:#fff;font-size:11px;font-weight:900;line-height:1;text-shadow:0 0 2px ${color};">➤</div>` }) }).addTo(lay);
+      left -= acc; acc = every;
+    }
+    acc -= left;
+  }
+}
+function tagoFit() {
+  const m = tagoMapState.map, b = tagoMapState.bounds;
+  if (!m || !b || !b.length || tagoMapState.userView) return;
+  m.invalidateSize();
+  m.fitBounds(b, { padding: [30, 30] });
+}
+function tagoDrawRoute(line, stops) {
+  const el = document.getElementById("tagoMap");
+  if (!el || !window.L) return;
+  if (tagoMapState.map) { try { tagoMapState.map.remove(); } catch {} tagoMapState.map = null; }
+  const m = L.map(el).setView([35.1595, 126.8526], 12);
+  addBaseLayers(m);
+  L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+  tagoMapState.map = m; tagoMapState.line = line; tagoMapState.stops = stops;
+  addLocateButton(m, "tago");
+  const routeLay = L.layerGroup().addTo(m);
+  const lay = L.layerGroup().addTo(m);
+  const pts = stops.map(s => stopLatLng(s));
+  const turn = tagoSplit(stops);
+  const parts = turn < stops.length - 1 ? [[0, turn], [turn, stops.length - 1]] : [[0, stops.length - 1]];
+  const all = [];
+  const sel = tagoMapState.dir;
+  const lid = String(line && line.LINE_ID);
+  const draw = (path, d, a, b, road) => {
+    const c = TAGO_DIR_COLOR[d];
+    L.polyline(path, { color: "#fff", weight: road ? 11 : 9, opacity: 0.95, lineJoin: "round" }).addTo(routeLay);
+    L.polyline(path, { color: c, weight: road ? 7 : 5, opacity: road ? 0.95 : 0.55, dashArray: road ? null : "6 8", lineJoin: "round" }).addTo(routeLay)
+      .bindTooltip(`${esc(stops[b].BUSSTOP_NAME)} 방면`, { sticky: true });
+    if (road) tagoArrows(routeLay, path, c, 450);
+  };
+  const jobs = [];
+  parts.forEach(([a, b], d) => {
+    if (sel !== "all" && sel !== d) return;
+    const path = pts.slice(a, b + 1).filter(Boolean);
+    if (path.length < 2) return;
+    all.push(...path);
+    jobs.push({ a, b, d, path });
+  });
+  // 먼저 정류장끼리 점선으로 보여 주고, 도로 경로를 받으면 실제 길을 따라 다시 그려요
+  jobs.forEach(j => draw(j.path, j.d, j.a, j.b, false));
+  Promise.all(jobs.map(j => tagoRoadPath(lid, j.a, j.b, pts).then(g => ({ j, g })).catch(() => ({ j, g: null })))).then(res => {
+    if (tagoMapState.map !== m) return;
+    if (!res.some(r => r.g && r.g.length > 1)) return;
+    routeLay.clearLayers();
+    res.forEach(({ j, g }) => draw(g && g.length > 1 ? g : j.path, j.d, j.a, j.b, !!(g && g.length > 1)));
+  });
+  stops.forEach((s, k) => {
+    const p = pts[k];
+    if (!p) return;
+    if (sel !== "all" && turn < stops.length - 1 && (sel === 0 ? k > turn : k < turn)) return;
+    const key = k === 0 || k === turn || k === stops.length - 1;
+    const c = k <= turn ? TAGO_DIR_COLOR[0] : TAGO_DIR_COLOR[1];
+    const mk = L.marker(p, { icon: busSignIcon(key ? "#111827" : c, key), zIndexOffset: key ? 300 : 0 }).addTo(lay);
+    mk.bindTooltip(`${k + 1}. ${esc(s.BUSSTOP_NAME)}${k === 0 ? " (기점)" : k === turn && turn < stops.length - 1 ? (sel === "all" ? " (회차)" : sel === 0 ? " (종점)" : " (기점)") : k === stops.length - 1 ? " (종점)" : ""}`, { direction: "top", offset: [0, -14] });
+    mk.bindPopup(() => stopPopupHtml(state.stationById.get(String(s.BUSSTOP_ID)) || s));
+    mk.on("popupopen", () => fillPopupArrivals(s.BUSSTOP_ID));
+  });
+  tagoMapState.busLayer = L.layerGroup().addTo(m);
+  tagoMapState.bounds = all; tagoMapState.userView = false;
+  if (all.length) m.fitBounds(all, { padding: [30, 30] });
+  setTimeout(tagoFit, 120);
+  setTimeout(tagoFit, 700);
+}
+// 넓은 화면: 오른쪽에 고정된 지도(position:fixed)를 '안 보임'으로 잘못 판단해 켜졌다 꺼졌다 하던 문제 수정
+function splitPickMap(panel) {
+  const known = ["map", "srchMap", "foodMap", "citsMap", "gasMap", "planMap", "xferMap", "medMap", "tagoMap"];
+  const els = [...panel.querySelectorAll(".leaflet-container")].filter(el => !el.closest("#navUi") && !el.closest(".hidden")
+    && getComputedStyle(el).display !== "none" && (el.classList.contains("split-map") || el.offsetParent !== null));
+  return els.find(el => known.includes(el.id)) || els.sort((a, b) => b.offsetHeight - a.offsetHeight)[0] || null;
+}
+function splitApply() {
+  if (SPLIT.busy) return;
+  const panel = document.querySelector(".tab-panel:not(.hidden)");
+  const wide = window.innerWidth >= SPLIT.min && !document.body.classList.contains("map-full-body") && !document.body.classList.contains("nav-open");
+  const next = wide && panel ? splitPickMap(panel) : null;
+  if (next === SPLIT.el && (!next || next.classList.contains("split-map"))) { splitPlace(); return; }
+  if (SPLIT.el) SPLIT.el.classList.remove("split-map");
+  SPLIT.el = next;
+  document.body.classList.toggle("split-on", !!next);
+  if (next) { next.classList.add("split-map"); splitPlace(); }
+  SPLIT.busy = true;
+  setTimeout(() => {
+    window.dispatchEvent(new Event("resize")); SPLIT.busy = false;
+    if (next && next.id === "tagoMap") setTimeout(tagoFit, 80);
+  }, 30);
+}
+// 정류장·버스를 눌러 지도를 옮긴 뒤에는 자동으로 전체 노선으로 되돌리지 않아요
+(() => {
+  const f0 = tagoFocusStop, b0 = tagoFocusBus;
+  tagoFocusStop = function () { const r = f0.apply(this, arguments); tagoMapState.userView = true; return r; };
+  tagoFocusBus = function () { const r = b0.apply(this, arguments); tagoMapState.userView = true; return r; };
+})();
