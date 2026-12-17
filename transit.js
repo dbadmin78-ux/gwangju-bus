@@ -5845,3 +5845,10 @@ function poiPopup(p) {
   `;
   document.head.appendChild(st);
 })();
+
+// 선택된 분류(칩) 글씨가 안 보이던 문제: 선택 칩은 파란 바탕 + 흰 글씨로 확실하게
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.chip.on,.chip.on:hover{background:#3182f6 !important;color:#fff !important;font-weight:700;box-shadow:0 2px 6px rgba(49,130,246,.3);}`;
+  document.head.appendChild(st);
+})();
