@@ -5076,3 +5076,234 @@ async function subwayOpen(force) {
   .wx-d .rmm{color:#1c7ed6;font-weight:800;margin-left:4px;}
   .wx-d{grid-template-columns:86px 36px 1fr auto !important;}
   `; document.head.appendChild(st); })();
+
+
+// =====================================================================
+// 🚦 광주 C-ITS (6290000/gjcitsdata): 스쿨존 · 주정차 단속구간 · 공영주차장(실시간) · 도로 소통
+//   브이월드 지도에 표시하고, 이름·주소로 검색하면 그 위치로 이동해요
+// =====================================================================
+const citsState = { map: null, data: {}, layers: {}, on: { school: true, pz: false, lot: true, traffic: false }, hl: null, trafficAt: null, traffic: null };
+const CITS_KIND = {
+  school: { ic: "🚸", nm: "스쿨존", color: "#f59f00" },
+  pz: { ic: "🚫", nm: "주정차 단속구간", color: "#e03131" },
+  lot: { ic: "🅿️", nm: "공영주차장 (실시간)", color: "#1c7ed6" },
+  traffic: { ic: "🚦", nm: "도로 소통", color: "#2b9a3e" }
+};
+async function citsGet(op, params) {
+  const t = await fetchApi(`/6290000/gjcitsdata/${op}`, params || {});
+  const j = JSON.parse(t);
+  if (j.resultCode !== 0 && j.resultCode !== "0") throw new Error(j.resultMsg || "오류");
+  return j.data || [];
+}
+// "경도,위도 경도,위도 ..." → 링 여러 개 (첫 점으로 돌아오면 링 하나가 끝나요)
+function citsRings(offset) {
+  const pts = String(offset || "").trim().split(/\s+/).map(p => p.split(",").map(Number)).filter(p => p.length === 2 && p[0] > 120 && p[1] > 30);
+  const rings = []; let cur = [];
+  pts.forEach(p => {
+    cur.push([p[1], p[0]]);
+    if (cur.length > 2 && p[0] === cur[0][1] && p[1] === cur[0][0]) { rings.push(cur); cur = []; }
+  });
+  if (cur.length > 2) rings.push(cur);
+  return rings;
+}
+async function citsLoad(kind) {
+  if (citsState.data[kind]) return citsState.data[kind];
+  let list = [];
+  if (kind === "school") list = (await citsGet("getSchoolZone", { offerDate: "20211231" })).map(x => ({ kind, id: x.zoneId, name: x.name, addr: x.address || "", rings: citsRings(x.offset), lat: +x.latitude, lng: +x.longitude }));
+  if (kind === "pz") list = (await citsGet("getParkingZone")).map(x => ({ kind, id: x.zoneId, name: x.name, addr: "", rings: citsRings(x.offset), lat: +x.latitude, lng: +x.longitude }));
+  if (kind === "lot") list = (await citsGet("getFreeParkingSpace")).map(x => ({ kind, id: x.id, name: x.name, addr: x.address || "", total: +x.totalAbleCnt || 0, able: +x.ableCnt || 0, upd: x.modifyDate, lat: +x.latitude, lng: +x.longitude }));
+  list.forEach(x => {
+    if ((!x.lat || !x.lng) && x.rings && x.rings[0]) { const r = x.rings[0]; x.lat = r.reduce((a, p) => a + p[0], 0) / r.length; x.lng = r.reduce((a, p) => a + p[1], 0) / r.length; }
+  });
+  citsState.data[kind] = list;
+  return list;
+}
+function citsLotColor(x) { const r = x.total ? x.able / x.total : 0; return x.able === 0 ? "#e03131" : r < 0.2 ? "#f08c00" : "#2b9a3e"; }
+function citsPopup(x) {
+  const K = CITS_KIND[x.kind];
+  if (x.kind === "lot") return `<b>${K.ic} ${esc(x.name)}</b><br>${esc(x.addr)}<br>
+    빈자리 <b style="color:${citsLotColor(x)};font-size:15px;">${x.able}</b> / 전체 ${x.total}면${x.upd ? `<br><span class="muted">${esc(String(x.upd).slice(5, 16))} 기준</span>` : ""}
+    <br><button type="button" class="btn small" style="margin-top:4px;" onclick="poiSetPlan && poiSetPlan('end',${x.lat},${x.lng},'${encodeURIComponent(x.name).replace(/'/g, "%27")}')">🔴 도착지로</button>`;
+  return `<b>${K.ic} ${esc(x.name)}</b>${x.addr ? `<br>${esc(x.addr)}` : ""}<br><span class="muted">${K.nm}${x.kind === "school" ? " · 시속 30km 제한, 주정차 금지" : " · 주정차 단속 구역"}</span>`;
+}
+function citsDraw(kind) {
+  const m = citsState.map; if (!m) return;
+  if (citsState.layers[kind]) { m.removeLayer(citsState.layers[kind]); citsState.layers[kind] = null; }
+  if (!citsState.on[kind] || kind === "traffic") return;
+  const list = citsState.data[kind] || [], K = CITS_KIND[kind], g = L.layerGroup();
+  list.forEach(x => {
+    if (kind === "lot") {
+      const c = citsLotColor(x);
+      x.layer = L.marker([x.lat, x.lng], { icon: L.divIcon({ className: "", iconSize: [54, 34], iconAnchor: [27, 34],
+        html: `<div class="cits-lot" style="border-color:${c}"><b style="background:${c}">P</b>${x.able}</div>` }) }).bindPopup(citsPopup(x)).addTo(g);
+    } else {
+      x.layer = L.polygon(x.rings, { color: K.color, weight: 2, fillColor: K.color, fillOpacity: 0.18 }).bindPopup(citsPopup(x)).addTo(g);
+    }
+  });
+  g.addTo(m);
+  citsState.layers[kind] = g;
+}
+async function citsToggle(kind) {
+  citsState.on[kind] = !citsState.on[kind];
+  citsPaintBar();
+  if (kind === "traffic") return citsTraffic();
+  if (citsState.on[kind]) {
+    const note = document.getElementById("citsNote");
+    note.textContent = `${CITS_KIND[kind].nm} 불러오는 중...`;
+    try { await citsLoad(kind); note.textContent = ""; } catch (e) { note.textContent = `${CITS_KIND[kind].nm}를 불러오지 못했어요: ${e.message}`; citsState.on[kind] = false; citsPaintBar(); return; }
+  }
+  citsDraw(kind);
+  citsSearch();
+}
+function citsPaintBar() {
+  const bar = document.getElementById("citsBar"); if (!bar) return;
+  bar.innerHTML = Object.entries(CITS_KIND).map(([k, K]) => `<button type="button" data-k="${k}" class="${citsState.on[k] ? "on" : ""}" style="--c:${K.color}">${K.ic} ${K.nm}${citsState.data[k] ? ` <small>${citsState.data[k].length}</small>` : ""}</button>`).join("");
+}
+// ---- 도로 소통 (속도) : 최근 자료가 있는 시간을 찾아 링크를 색칠 ----
+async function citsTrafficFind() {
+  if (citsState.traffic) return citsState.traffic;
+  const p = n => String(n).padStart(2, "0");
+  for (let h = 0; h <= 12; h++) {
+    const d = new Date(Date.now() - h * 3600e3), key = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}`;
+    try {
+      const list = await citsGet("getTrafficStatistic", { offerDate: key });
+      if (list.length) { const map = new Map(); list.forEach(x => map.set(String(x.linkId), +x.speed)); citsState.traffic = { map, at: list[0].prcnDtm || key }; return citsState.traffic; }
+    } catch {}
+  }
+  return null;
+}
+async function citsTraffic() {
+  const m = citsState.map, note = document.getElementById("citsNote");
+  if (citsState.layers.traffic) { m.removeLayer(citsState.layers.traffic); citsState.layers.traffic = null; }
+  if (!citsState.on.traffic) { note.textContent = ""; return; }
+  note.textContent = "🚦 최근 도로 소통 자료를 찾는 중...";
+  const tr = await citsTrafficFind();
+  if (!tr) { note.textContent = "🚦 광주 C-ITS 서버에 최근 12시간 도로 소통 자료가 없어요. 잠시 후 다시 켜 보세요."; return; }
+  if (m.getZoom() < 14) { note.textContent = `🚦 도로 소통(${tr.at} 기준)은 지도를 조금 더 확대하면 보여요.`; return; }
+  const b = m.getBounds(), key = vworldKey();
+  const url = `https://api.vworld.kr/req/data?service=data&request=GetFeature&data=LT_L_MOCTLINK&key=${key}&domain=${location.hostname}&geomFilter=BOX(${b.getWest().toFixed(5)},${b.getSouth().toFixed(5)},${b.getEast().toFixed(5)},${b.getNorth().toFixed(5)})&size=1000&geometry=true&attribute=true&format=json&crs=EPSG:4326`;
+  const d = await new Promise(res => { const cb = "__cits" + Math.random().toString(36).slice(2); window[cb] = x => { res(x); delete window[cb]; }; const s = document.createElement("script"); s.src = url + "&callback=" + cb; s.onerror = () => res(null); document.head.appendChild(s); setTimeout(() => res(null), 12000); });
+  const feats = d && d.response && d.response.result ? d.response.result.featureCollection.features : [];
+  const g = L.layerGroup(); let n = 0;
+  feats.forEach(f => {
+    const sp = tr.map.get(String(f.properties.link_id)); if (sp == null) return;
+    const c = sp >= 40 ? "#2b9a3e" : sp >= 20 ? "#f08c00" : "#e03131";
+    const lines = f.geometry.type === "MultiLineString" ? f.geometry.coordinates : [f.geometry.coordinates];
+    lines.forEach(ln => L.polyline(ln.map(([x, y]) => [y, x]), { color: c, weight: 5, opacity: 0.85 }).bindTooltip(`${esc(f.properties.road_name || "도로")} · 시속 ${sp}km`).addTo(g));
+    n++;
+  });
+  if (citsState.on.traffic) { g.addTo(m); citsState.layers.traffic = g; }
+  note.innerHTML = `🚦 도로 소통 ${esc(tr.at)} 기준 · 이 화면 ${n}개 구간 <span style="color:#2b9a3e">■ 원활(40km↑)</span> <span style="color:#f08c00">■ 서행</span> <span style="color:#e03131">■ 정체(20km↓)</span>`;
+}
+// ---- 검색 ----
+function citsSearch() {
+  const q = (document.getElementById("citsQ") || {}).value || "", box = document.getElementById("citsList");
+  if (!box) return;
+  const norm = s => String(s).replace(/\s/g, "").toLowerCase(), qq = norm(q);
+  const all = Object.keys(CITS_KIND).filter(k => k !== "traffic" && citsState.data[k] && (qq || citsState.on[k])).flatMap(k => citsState.data[k]);
+  let list = qq ? all.filter(x => norm(x.name + x.addr).includes(qq)) : all.filter(x => x.kind === "lot");
+  if (!qq && !list.length) { box.innerHTML = `<p class="muted">학교·어린이집·주차장 이름이나 주소로 찾아보세요. 예: 만호초, 상무역, 금화로</p>`; return; }
+  const total = list.length; list = list.slice(0, 60);
+  box.innerHTML = `<div class="muted" style="font-size:13px;margin:8px 0 4px;">${qq ? `「${esc(q)}」 검색 결과 ${total}곳` : "🅿️ 공영주차장 빈자리 (실시간)"}</div>` + (list.length ? list.map((x, i) => {
+    const K = CITS_KIND[x.kind];
+    return `<button type="button" class="cits-item" data-i="${i}"><span class="ic">${K.ic}</span><span class="tx"><b>${esc(x.name)}</b><small>${K.nm}${x.addr ? " · " + esc(x.addr) : ""}</small></span>${x.kind === "lot" ? `<span class="cnt" style="color:${citsLotColor(x)}">${x.able}<small>/${x.total}</small></span>` : ""}</button>`;
+  }).join("") : `<p class="muted">찾는 곳이 없어요. 다른 이름으로 검색해 보세요.</p>`);
+  box.querySelectorAll(".cits-item").forEach(b => b.onclick = () => citsFocus(list[+b.dataset.i]));
+}
+function citsFocus(x) {
+  const m = citsState.map; if (!m || !x) return;
+  if (!citsState.on[x.kind]) { citsState.on[x.kind] = true; citsPaintBar(); citsDraw(x.kind); }
+  if (citsState.hl) { m.removeLayer(citsState.hl); citsState.hl = null; }
+  if (x.rings && x.rings.length) {
+    citsState.hl = L.polygon(x.rings, { color: "#1b64da", weight: 4, fillOpacity: 0.08, dashArray: "6 4" }).addTo(m);
+    m.fitBounds(citsState.hl.getBounds(), { padding: [40, 40], maxZoom: 18 });
+  } else m.setView([x.lat, x.lng], 17);
+  setTimeout(() => { if (x.layer) x.layer.openPopup(); }, 350);
+  m.getContainer().scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function citsEnsureMap() {
+  if (citsState.map) { setTimeout(() => citsState.map.invalidateSize(), 60); return true; }
+  if (!window.L) return false;
+  const m = L.map("citsMap").setView([35.1595, 126.8526], 12);
+  addBaseLayers(m);
+  L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+  addLocateButton(m, "plan");
+  citsState.map = m;
+  let tm = null;
+  m.on("moveend", () => { if (citsState.on.traffic) { clearTimeout(tm); tm = setTimeout(citsTraffic, 500); } });
+  setTimeout(() => m.invalidateSize(), 60);
+  return true;
+}
+async function citsOpen() {
+  citsEnsureMap();
+  citsPaintBar();
+  const note = document.getElementById("citsNote");
+  if (!getEncodedServiceKey()) { note.textContent = "로그인한 뒤에 볼 수 있어요."; return; }
+  note.textContent = "광주 C-ITS 자료를 불러오는 중...";
+  const kinds = Object.keys(CITS_KIND).filter(k => k !== "traffic");
+  await Promise.all(kinds.map(k => citsLoad(k).catch(() => null)));
+  note.textContent = "";
+  kinds.forEach(citsDraw);
+  citsPaintBar();
+  citsSearch();
+}
+(() => {
+  if (document.getElementById("tab-cits")) return;
+  const st = document.createElement("style");
+  st.textContent = `
+  #citsBar{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0;}
+  #citsBar button{border:1.5px solid var(--border);background:#fff;border-radius:999px;padding:8px 13px;font-size:14px;font-weight:700;cursor:pointer;color:#333d4b;}
+  #citsBar button.on{background:var(--c);border-color:var(--c);color:#fff;}
+  #citsBar small{opacity:.85;font-weight:600;}
+  .cits-find{display:flex;gap:8px;}
+  .cits-find input{flex:1;min-width:0;}
+  #citsNote{font-size:13px;color:#4e5968;min-height:18px;margin-top:6px;}
+  .cits-lot{display:flex;align-items:center;gap:3px;background:#fff;border:2px solid;border-radius:10px;padding:2px 6px 2px 2px;font-weight:800;font-size:13px;box-shadow:0 2px 6px rgba(0,0,0,.25);white-space:nowrap;width:max-content;}
+  .cits-lot b{color:#fff;border-radius:7px;padding:1px 6px;font-size:12px;}
+  #citsList{max-height:420px;overflow:auto;margin-top:6px;}
+  .cits-item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:1px solid #eef0f2;background:#fff;border-radius:14px;padding:10px 12px;margin-top:6px;cursor:pointer;}
+  .cits-item:hover{background:#f7fafe;border-color:#cfe2ff;}
+  .cits-item .ic{font-size:22px;} .cits-item .tx{flex:1;min-width:0;} .cits-item .tx b{display:block;font-size:15px;} .cits-item .tx small{color:var(--muted);font-size:12.5px;}
+  .cits-item .cnt{font-size:20px;font-weight:800;white-space:nowrap;} .cits-item .cnt small{font-size:12px;color:var(--muted);font-weight:600;}
+  `;
+  document.head.appendChild(st);
+  const sec = document.createElement("section");
+  sec.id = "tab-cits";
+  sec.className = "tab-panel hidden";
+  sec.innerHTML = `<div class="card">
+    <h2 style="margin-top:0;font-size:20px;">🚦 교통·주차 정보 <span class="muted" style="font-size:13px;font-weight:400;">(광주 C-ITS)</span></h2>
+    <form class="cits-find" onsubmit="event.preventDefault();citsSearch();">
+      <input type="search" id="citsQ" placeholder="🔎 스쿨존·주차장·단속구간 검색 (예: 만호초, 상무역, 금화로)" autocomplete="off">
+      <button class="btn" type="submit">검색</button>
+    </form>
+    <div id="citsBar"></div>
+    <div id="citsNote"></div>
+    <div id="citsMap" style="height:min(60vh,500px);margin-top:6px;border-radius:16px;z-index:0;"></div>
+    <div id="citsList"></div>
+  </div>`;
+  const host = document.getElementById("tab-msearch") || document.getElementById("tab-map");
+  host.after(sec);
+  sec.querySelector("#citsBar").addEventListener("click", e => { const b = e.target.closest("[data-k]"); if (b) citsToggle(b.dataset.k); });
+  let tq = null;
+  sec.querySelector("#citsQ").addEventListener("input", () => { clearTimeout(tq); tq = setTimeout(citsSearch, 250); });
+  const g = MAIN_NAV.find(x => x.k === "map");
+  if (g && !g.subs.some(s => s[0] === "tab-cits")) g.subs.splice(2, 0, ["tab-cits", "🚦 교통·주차"]);
+  const tabs = document.querySelector("header .tabs");
+  const b = document.createElement("button");
+  b.className = "tab-btn"; b.dataset.tab = "tab-cits"; b.textContent = "🚦 교통·주차";
+  let opened = false;
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn[data-tab]").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+    b.classList.add("active");
+    sec.classList.remove("hidden");
+    document.querySelectorAll("#mainNav .mn").forEach(x => x.classList.toggle("on", x.dataset.g === "map"));
+    const sub = document.getElementById("subNav");
+    if (sub && g) sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === "tab-cits" ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+    try { localStorage.setItem("gjbis_nav_tab", "tab-cits"); } catch {}
+    if (!opened) { opened = true; citsOpen(); } else { citsEnsureMap(); if (citsState.data.lot) { citsState.data.lot = null; citsLoad("lot").then(() => { citsDraw("lot"); citsSearch(); }).catch(() => {}); } }
+  });
+  if (tabs) tabs.appendChild(b);
+  const act = document.querySelector(".tab-btn.active"), sub = document.getElementById("subNav");
+  if (sub && act && g && g.subs.some(s => s[0] === act.dataset.tab)) sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === act.dataset.tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+})();
