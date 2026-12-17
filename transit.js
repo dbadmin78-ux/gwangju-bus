@@ -5573,3 +5573,77 @@ new MutationObserver(_citsPaintBarLegend).observe(document.body, { childList: tr
 delete CITS_KIND.traffic;
 citsState.on.traffic = false;
 (() => { const st = document.createElement("style"); st.textContent = `.cits-legend .tr{display:none !important;}`; document.head.appendChild(st); })();
+
+// =====================================================================
+// 🌤 날씨: 구·동 이름으로 검색 (예: 치평동, 봉선동, 수완동, 서구) · 최근 검색한 곳 기억
+// =====================================================================
+const WX_CUSTOM_KEY = "gjbis_wx_custom";
+function wxCustomList() { try { return JSON.parse(localStorage.getItem(WX_CUSTOM_KEY) || "[]"); } catch { return []; } }
+function wxAddOption(v, name, select) {
+  const sel = document.getElementById("wxPlace"); if (!sel) return;
+  let o = [...sel.options].find(x => x.value === v);
+  if (!o) { o = document.createElement("option"); o.value = v; o.textContent = "🔎 " + name; sel.appendChild(o); }
+  if (select) sel.value = v;
+}
+async function wxGetPos(sel) {
+  if (sel !== "here") {
+    const [a, b] = sel.split(",").map(Number);
+    const opt = [...document.getElementById("wxPlace").options].find(x => x.value === sel);
+    return { lat: a, lng: b, name: opt ? opt.textContent.replace(/^🔎\s*/, "") : "" };
+  }
+  if (typeof mapState !== "undefined" && mapState.myPos) return { lat: mapState.myPos.lat, lng: mapState.myPos.lng, name: "내 위치" };
+  return new Promise(res => {
+    if (!navigator.geolocation) return res({ lat: 35.1601, lng: 126.8514, name: "광주 (시청)", fallback: true });
+    navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lng: p.coords.longitude, name: "내 위치" }),
+      () => res({ lat: 35.1601, lng: 126.8514, name: "광주 (시청)", fallback: true }), { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 });
+  });
+}
+async function wxFindArea(q) {
+  const box = "126.55,34.95,127.15,35.40";
+  const dist = async (query, cat) => {
+    const r = await vwJsonp({ query, type: "district", category: cat, size: 8, bbox: box });
+    return vwItems(r).map(i => ({ name: String(i.title || "").replace(/^(전남광주통합특별시|광주광역시)\s*/, ""), lat: +i.point.y, lng: +i.point.x }));
+  };
+  let list = await dist(q, "L4");
+  if (!list.length) list = await dist(q, "L3");
+  if (!list.length && !/[동구읍면리]$/.test(q)) list = await dist(q + "동", "L4");
+  if (!list.length) list = (await vwSearch(q, { lat: 35.1595, lng: 126.8526 })).slice(0, 6).map(x => ({ name: x.name + (x.addr && x.addr !== x.name ? ` (${x.addr.split(" ").slice(1, 3).join(" ")})` : ""), lat: x.lat, lng: x.lng }));
+  return list.filter(x => x.lat && x.lng);
+}
+async function wxSearchArea() {
+  const inp = document.getElementById("wxQ"), res = document.getElementById("wxHits");
+  const q = inp.value.trim(); if (!q) return;
+  res.innerHTML = `<span class="muted">「${esc(q)}」 찾는 중...</span>`;
+  let list = [];
+  try { list = await wxFindArea(q); } catch {}
+  if (!list.length) { res.innerHTML = `<span class="error">「${esc(q)}」을(를) 찾지 못했어요. 예: 치평동, 봉선동, 서구</span>`; return; }
+  const pick = x => {
+    const v = `${x.lat.toFixed(4)},${x.lng.toFixed(4)}`;
+    wxAddOption(v, x.name, true);
+    const saved = wxCustomList().filter(y => y.v !== v); saved.unshift({ v, n: x.name });
+    try { localStorage.setItem(WX_CUSTOM_KEY, JSON.stringify(saved.slice(0, 6))); } catch {}
+    res.innerHTML = ""; inp.value = "";
+    wxLoad();
+  };
+  if (list.length === 1) return pick(list[0]);
+  res.innerHTML = `<span class="muted" style="font-size:13px;">어느 곳인가요?</span> ` + list.map((x, i) => `<button type="button" class="chip" data-i="${i}">${esc(x.name)}</button>`).join("");
+  res.querySelectorAll("[data-i]").forEach(b => b.onclick = () => pick(list[+b.dataset.i]));
+}
+(() => {
+  const bar = document.querySelector("#tab-weather .wx-bar");
+  if (!bar || document.getElementById("wxQ")) return;
+  const f = document.createElement("form");
+  f.className = "wx-find";
+  f.innerHTML = `<input type="search" id="wxQ" placeholder="🔎 구·동 이름으로 날씨 찾기 (예: 치평동, 봉선동, 수완동)" autocomplete="off"><button class="btn" type="submit">찾기</button>`;
+  f.addEventListener("submit", e => { e.preventDefault(); wxSearchArea(); });
+  bar.before(f);
+  const hits = document.createElement("div"); hits.id = "wxHits"; hits.style.cssText = "margin:6px 0;display:flex;flex-wrap:wrap;gap:4px;align-items:center;";
+  f.after(hits);
+  // 최근 검색한 곳을 목록에 다시 넣어요
+  const savedSel = (() => { try { return localStorage.getItem("gjbis_wx_place"); } catch { return null; } })();
+  wxCustomList().forEach(x => wxAddOption(x.v, x.n, false));
+  if (savedSel && [...document.getElementById("wxPlace").options].some(o => o.value === savedSel)) document.getElementById("wxPlace").value = savedSel;
+  const st = document.createElement("style");
+  st.textContent = `.wx-find{display:flex;gap:8px;margin-bottom:4px;} .wx-find input{flex:1;min-width:0;}`;
+  document.head.appendChild(st);
+})();
