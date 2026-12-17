@@ -5568,3 +5568,8 @@ const _citsPaintBarLegend = () => {
   if (lg && !lg.dataset.sz) { lg.dataset.sz = "1"; lg.innerHTML = `<i class="sz">🚸</i>스쿨존(어린이보호구역)`; }
 };
 new MutationObserver(_citsPaintBarLegend).observe(document.body, { childList: true, subtree: true });
+
+// 교통·주차: 「도로 소통」 버튼과 그 색 안내 빼기
+delete CITS_KIND.traffic;
+citsState.on.traffic = false;
+(() => { const st = document.createElement("style"); st.textContent = `.cits-legend .tr{display:none !important;}`; document.head.appendChild(st); })();
