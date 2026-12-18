@@ -9571,3 +9571,124 @@ async function vhRoadRoutes(mode, s, e, opt) {
     return out;
   };
 })();
+
+// 🚶🚲 도보·자전거 3가지 코스를 미리 모두 계산하고, 서로 다른 길이 되도록 검증해서 나눠 줌
+//  - 코스마다 경로 계산(+다른 길 후보 2개)을 받아, 겹치는 비율이 80% 넘으면 같은 길로 보고 다른 후보로 바꿈
+//  - 최단거리 코스는 모든 후보 중 가장 짧은 길, 나머지는 각 조건에 맞는 후보 중 앞 코스와 다른 길
+//  - 정말 길이 하나뿐인 짧은 구간은 「같은 길」이라고 알려 줌
+//  - 지도에는 고른 코스를 진하게, 다른 코스는 옅은 회색으로 함께 보여 줌
+function roadOverlap(a, b) {
+  // a 경로 위 점들 중 b 경로 25m 안에 있는 비율
+  const G = 0.00025, cell = (la, lo) => `${Math.round(la / G)}:${Math.round(lo / G)}`;
+  const set = new Set();
+  const dens = (coords, f) => { for (let i = 0; i < coords.length - 1; i++) { const [x1, y1] = coords[i], [x2, y2] = coords[i + 1]; const n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 0.00012)); for (let k = 0; k <= n; k++) f(y1 + (y2 - y1) * k / n, x1 + (x2 - x1) * k / n); } };
+  dens(b.geometry.coordinates, (la, lo) => { const r = Math.round(la / G), c = Math.round(lo / G); for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) set.add(`${r + dr}:${c + dc}`); });
+  let tot = 0, hit = 0;
+  dens(a.geometry.coordinates, (la, lo) => { tot++; if (set.has(cell(la, lo))) hit++; });
+  return tot ? hit / tot : 1;
+}
+async function vhRoadList(mode, s, e, opt) {
+  const o = (ROAD_OPTS[mode] || []).find(x => x[0] === opt);
+  const costing = mode === "bike" ? "bicycle" : "pedestrian";
+  const body = { locations: [{ lat: s.lat, lon: s.lng }, { lat: e.lat, lon: e.lng }], costing, costing_options: o[2], directions_options: { language: "ko-KR" }, alternates: 2 };
+  const wait = Math.max(0, vhLast + 700 - Date.now()); vhLast = Date.now() + wait;
+  if (wait) await new Promise(r => setTimeout(r, wait));
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const j = await (await fetch(`${VH_URL}/route`, { method: "POST", body: JSON.stringify(body), signal: ctl.signal })).json();
+    if (!j.trip) throw new Error((j && j.error) || "경로 없음");
+    return [j.trip, ...(j.alternates || []).map(a => a.trip)].filter(Boolean).map(vhToOsrm).map(r => (r.__opt = opt, r));
+  } finally { clearTimeout(t); }
+}
+const ROAD_COURSES = new Map();
+function roadCourses(mode, s, e) {
+  const key = `${mode}:${s.lat.toFixed(5)},${s.lng.toFixed(5)}:${e.lat.toFixed(5)},${e.lng.toFixed(5)}`;
+  if (ROAD_COURSES.has(key)) return ROAD_COURSES.get(key);
+  const p = (async () => {
+    const opts = ROAD_OPTS[mode].map(o => o[0]);
+    const lists = {};
+    for (const o of opts) { try { lists[o] = await vhRoadList(mode, s, e, o); } catch { lists[o] = []; } }
+    const pool = opts.flatMap(o => lists[o]);
+    if (!pool.length) throw new Error("경로 없음");
+    const out = {}, picked = [];
+    const differs = r => picked.every(p => roadOverlap(r, p) < 0.8 && roadOverlap(p, r) < 0.8);
+    // 1) 최단거리: 모든 후보 중 가장 짧은 길
+    const shortest = [...pool].sort((a, b) => a.distance - b.distance)[0];
+    out.short = { route: shortest, same: null }; picked.push(shortest);
+    // 2) 나머지 코스: 자기 조건 후보 → (없으면) 다른 후보 중 앞 코스와 다른 길
+    opts.filter(o => o !== "short").forEach(o => {
+      let r = lists[o].find(differs);
+      if (!r) r = pool.filter(x => !picked.includes(x)).sort((a, b) => a.distance - b.distance).find(differs);
+      if (r) { out[o] = { route: r, same: null }; picked.push(r); }
+      else {
+        const base = lists[o][0] || shortest;
+        const sameAs = opts.find(q => out[q] && roadOverlap(base, out[q].route) >= 0.8);
+        out[o] = { route: base, same: sameAs || "short" };
+      }
+    });
+    return out;
+  })();
+  ROAD_COURSES.set(key, p);
+  p.catch(() => ROAD_COURSES.delete(key));
+  return p;
+}
+(() => {
+  const f1 = roadFetch;
+  roadFetch = async function (mode, s, e) {
+    if (mode !== "foot" && mode !== "bike") return f1.apply(this, arguments);
+    let cs;
+    try { cs = await roadCourses(mode, s, e); } catch { return f1.apply(this, arguments); }
+    const sel = planState.roadOpt[mode];
+    const order = [sel, ...ROAD_OPTS[mode].map(o => o[0]).filter(o => o !== sel)];
+    planState.roadCourse = { mode, cs, order };
+    // 고른 코스를 맨 앞에, 다른 코스는 같은 길이 아니면 뒤에 붙여요
+    const seen = [];
+    return order.map(o => cs[o] && Object.assign(cs[o].route, { __course: o, __same: cs[o].same }))
+      .filter(r => r && (seen.includes(r) ? false : (seen.push(r), true)));
+  };
+  const r1 = roadRender;
+  roadRender = function (mode, routes) {
+    const out = r1.apply(this, arguments);
+    const opts = ROAD_OPTS[mode], box = document.getElementById("roadResult");
+    if (!opts || !box) return out;
+    const nameOf = k => ((opts.find(o => o[0] === k) || [])[1] || "").replace(/^\S+\s/, "");
+    // 카드 이름표: 코스 이름
+    routes.slice(0, 3).forEach((r, i) => { const t = box.querySelector(`.nv-card[data-road="${i}"] .nv-tags span`); if (t && r.__course) t.textContent = nameOf(r.__course); });
+    // 코스 버튼에 거리·시간 표시
+    const rc = planState.roadCourse;
+    if (rc && rc.mode === mode) {
+      box.querySelectorAll(".road-opts [data-opt]").forEach(b => {
+        const c = rc.cs[b.dataset.opt]; if (!c) return;
+        const min = Math.round(c.route.duration / 60);
+        b.innerHTML = `${(opts.find(o => o[0] === b.dataset.opt) || [])[1]}<div style="font-size:11.5px;font-weight:600;opacity:.85;">${(c.route.distance / 1000).toFixed(1)}km · ${min}분</div>`;
+      });
+      const cur = rc.cs[planState.roadOpt[mode]];
+      if (cur && cur.same) {
+        const note = document.createElement("div");
+        note.className = "status-note";
+        note.style.cssText = "margin:0 0 10px;font-size:13px;";
+        note.textContent = `이 구간은 갈 수 있는 길이 하나뿐이라 「${nameOf(planState.roadOpt[mode])}」 코스가 「${nameOf(cur.same)}」 코스와 같은 길이에요.`;
+        const bar = box.querySelector(".road-opts"); if (bar) bar.insertAdjacentElement("afterend", note);
+      }
+    }
+    return out;
+  };
+  const m1 = roadShowOnMap;
+  roadShowOnMap = function (i) {
+    const out = m1.apply(this, arguments);
+    try {
+      const rs = planState.roadRoutes || [], lay = planState.layer;
+      if ((planState.mode === "foot" || planState.mode === "bike") && lay) {
+        rs.forEach((r, k) => {
+          if (k === i || !r || r === rs[i]) return;
+          const ll = r.geometry.coordinates.map(([x, y]) => [y, x]);
+          const pl = L.polyline(ll, { color: "#9aa4b2", weight: 5, opacity: 0.55, dashArray: planState.mode === "foot" ? "1 9" : null, lineCap: "round" }).addTo(lay);
+          pl.bindTooltip(`다른 코스: ${((ROAD_OPTS[planState.mode].find(o => o[0] === r.__course) || [])[1]) || ""}`, { sticky: true });
+          pl.on("click", () => roadShowOnMap(k));
+          pl.bringToBack();
+        });
+      }
+    } catch {}
+    return out;
+  };
+})();
