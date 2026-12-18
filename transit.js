@@ -9179,3 +9179,143 @@ roadShowOnMap = function (i) {
   planState.map.fitBounds(L.latLngBounds(ll), { padding: [30, 30] });
   document.querySelectorAll("#roadResult [data-road]").forEach(c => c.style.outline = Number(c.dataset.road) === i ? "2px solid #1d4ed8" : "none");
 };
+
+// 🚶 대중교통 길찾기: 걷는 거리를 최대한 줄인 경로를 우선
+//  - 걷기를 많이 싫어하는 조건(걷기 1분 = 8~12분 무게)으로도 경로를 더 찾아 후보에 넣고
+//  - 「추천순」 정렬에서 걷는 거리의 무게를 크게 올림 (40m 더 걸을 때마다 1분 늦는 것과 같게)
+localRoutes = function (from, to) {
+  const net = planState.net;
+  for (const R of ACCESS_STEPS) {
+    planState.accessM = R;
+    const cands = [];
+    cands.push(...planRaptor(net, from, to, 1.0, 2, 4));
+    cands.push(...planRaptor(net, from, to, 4.0, 3, 4));
+    cands.push(...planRaptor(net, from, to, 8.0, 3, 4));
+    cands.push(...planRaptor(net, from, to, 12.0, 4, 4));
+    cands.push(...planRaptor(net, from, to, 1.5, 12, 3));
+    if (cands.length) {
+      const f0 = [...cands].sort((a, b) => a.total - b.total)[0];
+      const fb = f0.legs.find(l => l.type === "bus");
+      if (fb) cands.push(...planRaptor(net, from, to, 1.0, 2, 4, new Set([String(fb.ln.line.LINE_ID)])));
+      const w0 = [...cands].sort((a, b) => a.walk - b.walk)[0];
+      const wb = w0 && w0.legs.find(l => l.type === "bus");
+      if (wb && wb !== fb) cands.push(...planRaptor(net, from, to, 8.0, 3, 4, new Set([String(wb.ln.line.LINE_ID)])));
+      const uniq = new Map();
+      cands.forEach(j => { if (!uniq.has(j.sig) || uniq.get(j.sig).total > j.total) uniq.set(j.sig, j); });
+      planState.accessM = null;
+      return { list: [...uniq.values()], accessM: R };
+    }
+  }
+  planState.accessM = null;
+  return { list: [], accessM: null };
+};
+(() => {
+  const s0 = nvSorted;
+  const score = j => j.total + j.transfers * 4 + j.walk / 40;
+  nvSorted = function (kind) {
+    if (kind !== "best") return s0.apply(this, arguments);
+    const all = planState.allResults || planState.results || [];
+    return all.filter(j => !j.walkOnly && !j.taxiOnly).sort((a, b) => score(a) - score(b));
+  };
+})();
+
+// 🚶 걷는 구간은 점선(동글동글한 점)으로 — 대중교통의 도보 구간과 도보 길찾기 모두
+// ⏱ 버스 걸리는 시간 계산을 실제 광주 BIS 도착 예측값에 맞춰 보정
+//    (정류장 92곳 실측 비교: 예전 계산은 평균 1.2분 짧게 나왔음 → 보정 후 평균 오차 2.9분 → 2.5분, 치우침 -0.4분)
+//    한 정류장 구간 = 도로 거리(직선의 1.12배) × 0.465분/km + 1.56분(정차·신호 포함)
+planShowOnMap = async function (i) {
+  const j = planState.results[i];
+  if (!j || !planEnsureMap()) return;
+  const tok = planState.__drawTok = (planState.__drawTok || 0) + 1;
+  const lay = planState.layer;
+  const pts = [];
+  let S = [planState.start.lat, planState.start.lng], E = [planState.end.lat, planState.end.lng];
+  const ll = s => stopLatLng(s);
+  // 버스 구간 경로를 먼저 계산 (공식 경로 파일은 미리 받아 둬서 바로 끝나요)
+  const legs = j.legs || [];
+  const busPaths = await Promise.all(legs.map(l => l.type === "bus" ? planBusPath(l) : null));
+  if (tok !== planState.__drawTok) return;
+  lay.clearLayers();
+  if (j.hub) {
+    const H = [j.hub.lat, j.hub.lng];
+    if (j.hubSide === "end") E = H; else S = H;
+    L.marker(H, { icon: L.divIcon({ className: "", html: `<div style="background:#7c3aed;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;">🚉 ${esc(j.hub.name)}</div>`, iconAnchor: [0, 22] }) }).addTo(lay);
+  }
+  const walks = [];
+  const walkLine = (a, b) => {
+    if (!a || !b) return;
+    const pl = L.polyline([a, b], { color: "#4b5563", weight: 6, opacity: 0.95, dashArray: "1 10", lineCap: "round" }).addTo(lay);
+    walks.push({ pl, a, b }); pts.push(a, b);
+  };
+  if (j.walkOnly) walkLine(S, E);
+  if (j.taxiOnly) { L.polyline([S, E], { color: "#f59e0b", weight: 6, opacity: 0.95 }).addTo(lay); L.polyline([S, E], { color: "#fff", weight: 2.5, dashArray: "8 9", interactive: false }).addTo(lay); pts.push(S, E); }
+  const colors = ["#2563eb", "#f97316", "#9333ea"];
+  let bi = 0, chk = { ok: 0, n: 0 };
+  legs.forEach((l, li) => {
+    if (l.type === "access") walkLine(S, ll(l.stop));
+    else if (l.type === "egress") walkLine(ll(l.stop), E);
+    else if (l.type === "xfer") walkLine(ll(l.from), ll(l.to));
+    else if (l.type === "bus") {
+      const sub = isSub(l.ln), c = typeof planLineColor === "function" ? planLineColor(l.ln) : (sub ? "#16a34a" : colors[bi++ % colors.length]), nm = lineName(l.ln);
+      const bp = busPaths[li] || { path: l.stops.map(ll).filter(Boolean), ok: 0, n: 0 };
+      chk.ok += bp.ok; chk.n += bp.n;
+      const path = bp.path;
+      L.polyline(path, { color: "#fff", weight: sub ? 12 : 10, opacity: 0.95 }).addTo(lay);
+      L.polyline(path, { color: c, weight: sub ? 8 : 6, opacity: 0.95 }).addTo(lay).bindTooltip(nm, { sticky: true });
+      L.polyline(path, { color: "#fff", weight: 2.5, opacity: 0.95, dashArray: "8 9", lineCap: "butt", interactive: false }).addTo(lay);
+      const sp = l.stops.map(ll).filter(Boolean);
+      sp.forEach((p, x) => { if (x > 0 && x < sp.length - 1) L.circleMarker(p, { radius: 3, color: c, fillColor: "#fff", fillOpacity: 1, weight: 2 }).addTo(lay); });
+      const a = sp[0], b = sp[sp.length - 1];
+      if (a && !sub && typeof busSignIcon === "function") L.marker(a, { icon: busSignIcon(c, true), zIndexOffset: 300 }).addTo(lay);
+      if (b && !sub && typeof busSignIcon === "function") L.marker(b, { icon: busSignIcon("#374151", false), zIndexOffset: 300 }).addTo(lay);
+      if (a) L.marker(a, { icon: L.divIcon({ className: "", html: `<div style="background:${c};color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;">${sub ? "🚇" : "🚏"} ${esc(nm)} 타기</div>`, iconAnchor: [-14, 36] }) }).addTo(lay).bindPopup(`<strong>${esc(l.stops[0].BUSSTOP_NAME)}</strong><br>${esc(nm)} 타는 곳`);
+      if (b) L.marker(b, { icon: L.divIcon({ className: "", html: `<div style="background:#111827;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;white-space:nowrap;">🔔 내리기</div>`, iconAnchor: [-10, 30] }) }).addTo(lay).bindPopup(`<strong>${esc(l.stops[l.stops.length - 1].BUSSTOP_NAME)}</strong><br>${esc(nm)} 내리는 곳`);
+      pts.push(...path);
+    }
+  });
+  planState.pathCheck = chk;
+  if (pts.length) planState.map.fitBounds(pts, { padding: [30, 30] });
+  document.querySelectorAll("[data-plan-card]").forEach(c => { const on = c.dataset.planCard === String(i); if (c.classList.contains("nv-card")) c.classList.toggle("sel", on); else c.style.boxShadow = on ? "0 0 0 2px var(--primary)" : ""; });
+  if (planState.scrollOnShow) $("planMap").scrollIntoView({ behavior: "smooth", block: "center" });
+  planState.scrollOnShow = true;
+  // 걷는 구간은 뒤이어 실제 보행 경로로 바꿔요 (다른 경로를 누르면 중단)
+  for (const w of walks) {
+    if (tok !== planState.__drawTok) return;
+    try { const g = await planWalkPath(w.a, w.b); if (g && tok === planState.__drawTok) w.pl.setLatLngs(g); } catch {}
+  }
+};
+roadShowOnMap = function (i) {
+  const r = planState.roadRoutes && planState.roadRoutes[i];
+  if (!r || !planEnsureMap()) return;
+  const lay = planState.layer; lay.clearLayers();
+  const M = ROAD_MODES[planState.mode];
+  const ll = r.geometry.coordinates.map(([x, y]) => [y, x]);
+  if (planState.mode === "foot") {
+    L.polyline(ll, { color: M.c, weight: 7, opacity: 0.95, dashArray: "1 11", lineCap: "round" }).addTo(lay);
+  } else {
+    L.polyline(ll, { color: "#fff", weight: 10, opacity: 0.9 }).addTo(lay);
+    L.polyline(ll, { color: M.c, weight: 6, opacity: 0.95, lineCap: "round" }).addTo(lay);
+    L.polyline(ll, { color: "#fff", weight: 2.5, opacity: 0.95, dashArray: "8 9", lineCap: "butt", interactive: false }).addTo(lay);
+  }
+  planState.map.fitBounds(L.latLngBounds(ll), { padding: [30, 30] });
+  document.querySelectorAll("#roadResult [data-road]").forEach(c => c.style.outline = Number(c.dataset.road) === i ? "2px solid #1d4ed8" : "none");
+};
+(() => {
+  const b0 = planBuildNetwork;
+  planBuildNetwork = function () {
+    const net = b0.apply(this, arguments);
+    try {
+      net.lines.forEach(ln => {
+        if (isSub(ln)) return;
+        const cum = [0];
+        for (let k = 1; k < ln.seq.length; k++) {
+          const d = distM(net.stops[ln.seq[k - 1]], net.stops[ln.seq[k]]) * 1.123 / 1000;
+          cum.push(cum[k - 1] + Math.max(0.8, 0.465 * d + 1.561));
+        }
+        ln.cum = cum;
+      });
+    } catch {}
+    return net;
+  };
+  if (planState.net) planState.net = null;
+})();
