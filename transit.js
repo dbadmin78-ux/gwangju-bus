@@ -9085,3 +9085,19 @@ roadFetch = async function (mode, s, e) {
   p.catch(() => roadCache.delete(key));
   return p;
 };
+
+// 🚗 자동차·자전거 경로: 선 안에 흰 점선을 넣어 가는 길이 잘 보이게 (도보는 원래 점선)
+(() => {
+  const r0 = roadShowOnMap;
+  roadShowOnMap = function (i) {
+    const out = r0.apply(this, arguments);
+    try {
+      const r = planState.roadRoutes && planState.roadRoutes[i];
+      if (r && planState.mode !== "foot" && planState.layer) {
+        const ll = r.geometry.coordinates.map(([x, y]) => [y, x]);
+        L.polyline(ll, { color: "#fff", weight: 2.5, opacity: 0.95, dashArray: "8 9", lineCap: "butt", interactive: false }).addTo(planState.layer);
+      }
+    } catch {}
+    return out;
+  };
+})();
