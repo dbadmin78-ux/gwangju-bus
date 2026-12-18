@@ -7956,3 +7956,37 @@ tagoArrows = function (lay, path, color, every) {
     acc -= left;
   }
 };
+
+// ➤ 방향 화살표를 정류장마다 표시: 각 정류장 표지판 바로 위에 '진행 방향 화살표'를 띄워요
+tagoArrows = function (lay, path, color, every) {
+  const d = TAGO_DIR_COLOR.indexOf(color);
+  const stops = tagoMapState.stops || [];
+  if (d < 0 || !stops.length || !path || path.length < 2) return;
+  const turn = tagoSplit(stops);
+  const [a, b] = turn < stops.length - 1 ? (d === 0 ? [0, turn] : [turn, stops.length - 1]) : [0, stops.length - 1];
+  const cs = Math.cos(35.15 * Math.PI / 180), M = 111320;
+  const P = path.map(p => [p[1] * M * cs, p[0] * M]);
+  let j = 0;
+  for (let k = a; k <= b; k++) {
+    const s = stops[k], p = stopLatLng(s);
+    if (!p) continue;
+    const x = p[1] * M * cs, y = p[0] * M;
+    let best = 1e12, bi = j;
+    for (let i = j; i < P.length - 1; i++) {
+      const [x1, y1] = P[i], [x2, y2] = P[i + 1], dx = x2 - x1, dy = y2 - y1, L2 = dx * dx + dy * dy;
+      let t = L2 ? ((x - x1) * dx + (y - y1) * dy) / L2 : 0; t = Math.max(0, Math.min(1, t));
+      const dd = Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+      if (dd < best) { best = dd; bi = i; }
+      if (dd > best + 3000) break;
+    }
+    if (best <= 60) j = bi;
+    // 진행 방향: 정류장 근처 경로의 앞뒤 점으로 계산
+    let i0 = bi, i1 = Math.min(P.length - 1, bi + 1);
+    while (i1 < P.length - 1 && Math.hypot(P[i1][0] - P[i0][0], P[i1][1] - P[i0][1]) < 25) i1++;
+    const deg = tagoBearing(path[i0], path[i1]);
+    const key = k === a || k === b;
+    const mk = L.marker(p, { zIndexOffset: 500, interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [22, 22], iconAnchor: [11, key ? 52 : 40],
+      html: `<div style="width:22px;height:22px;border-radius:50%;background:#fff;border:2.5px solid ${color};box-shadow:0 1px 4px rgba(0,0,0,.4);box-sizing:border-box;display:flex;align-items:center;justify-content:center;transform:rotate(${deg}deg);">
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 L11 9 L6 7 L1 9 Z" fill="${color}" stroke="${color}" stroke-width="1" stroke-linejoin="round"/></svg></div>` }) }).addTo(lay);
+  }
+};
