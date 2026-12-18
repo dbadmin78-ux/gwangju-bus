@@ -8770,3 +8770,50 @@ function tagoBusLabels() {
   const d0 = tagoDrawBuses;
   tagoDrawBuses = function () { const r = d0.apply(this, arguments); try { tagoBusLabels(); } catch {} return r; };
 })();
+
+// 🚌 왼쪽 노선 목록 버스 표시를 네이버처럼: 선 왼쪽에 차량번호 뒤 4자리 말풍선 + 선 위에 버스 아이콘 (함께 이동)
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+#tagoStopList .tg-stop{padding-left:92px !important;}
+#tagoStopList .tg-stop::before{left:66px !important;}
+#tagoStopList .tg-node{left:57px !important;}
+#tagoStopList .tg-node.bus{left:54px !important;}
+#tagoStopList .tg-segbus{left:55px !important;width:26px !important;height:26px !important;display:block !important;}
+#tagoStopList .tg-segbus .ic{position:absolute;left:0;top:0;width:26px;height:26px;border-radius:7px;background:var(--lc,#1f6feb);border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.3);display:flex;align-items:center;justify-content:center;box-sizing:border-box;}
+#tagoStopList .tg-segbus .ic svg{width:15px;height:15px;display:block;}
+#tagoStopList .tg-segbus .cnt{position:absolute;right:-7px;top:-7px;min-width:15px;height:15px;border-radius:8px;background:#d6303f;color:#fff;font-size:10px;font-weight:800;line-height:15px;text-align:center;padding:0 3px;border:1.5px solid #fff;box-sizing:content-box;}
+#tagoStopList .tg-segbus .lb{position:absolute;right:calc(100% + 7px);top:50%;transform:translateY(-50%);background:#fff;color:#333d4b;border:1px solid #c9d1db;border-radius:6px;padding:1px 5px;font-size:12px;font-weight:600;line-height:1.45;box-shadow:0 1px 2px rgba(0,0,0,.08);white-space:nowrap;}
+#tagoStopList .tg-segbus .lb::after{content:"";position:absolute;right:-5px;top:50%;width:7px;height:7px;background:#fff;border-right:1px solid #c9d1db;border-top:1px solid #c9d1db;transform:translateY(-50%) rotate(45deg);}`;
+  document.head.appendChild(st);
+})();
+const TG_BUS_SVG = `<svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M4 16c0 .88.39 1.67 1 2.22V20a1 1 0 0 0 1 1h1a1 1 0 0 0 1-1v-1h8v1a1 1 0 0 0 1 1h1a1 1 0 0 0 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm9 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zM18 11H6V6h12v5z"/></svg>`;
+tagoListBusOnSeg = function () {
+  const box = document.getElementById("tagoStopList");
+  const stops = tagoMapState.stops || [];
+  if (!box || !stops.length) return;
+  const busAt = tagoBusAt();
+  const turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+  box.querySelectorAll(".tg-stop").forEach(row => {
+    const k = Number(row.dataset.k);
+    const bs = busAt.get(k) || [];
+    const node = row.querySelector(".tg-node");
+    const isEnd = row.classList.contains("last") || k === stops.length - 1 || (hasTurn && k === turn && !row.classList.contains("first"));
+    let seg = row.querySelector(".tg-segbus");
+    if (!bs.length || isEnd) { if (seg) seg.remove(); row.classList.remove("has-seg"); return; }
+    if (node) { node.classList.remove("bus"); node.textContent = ""; }
+    const p = bs[0].__pct != null ? bs[0].__pct : 0.3;
+    const pct = Math.max(0.3, Math.min(0.7, p));
+    const no4 = String(bs[0].CARNO || "").replace(/\D/g, "").slice(-4) || "운행";
+    const key = no4 + "|" + bs.length;
+    if (!seg) { seg = document.createElement("span"); seg.className = "tg-segbus"; row.appendChild(seg); }
+    if (seg.dataset.lb !== key) {
+      seg.dataset.lb = key;
+      seg.innerHTML = `<span class="lb">${esc(no4)}</span><span class="ic">${TG_BUS_SVG}</span>${bs.length > 1 ? `<span class="cnt">${bs.length}</span>` : ""}`;
+    }
+    seg.title = bs.map(x => `${x.CARNO}${String(x.LOW_BUS) === "1" ? " (저상)" : ""}`).join(", ") + " · 이 정류장 지남";
+    seg.style.top = `calc(50% + ${Math.round(pct * 100)}%)`;
+    row.classList.add("has-seg");
+  });
+};
+setTimeout(() => { try { tagoListBusOnSeg(); } catch {} }, 0);
