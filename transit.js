@@ -8715,3 +8715,58 @@ function tagoListBusOnSeg() {
 #tagoDirTabs .nv-tab.on .muted{color:rgba(255,255,255,.85) !important;}`;
   document.head.appendChild(st);
 })();
+
+// 🚌 ① 왼쪽 노선 목록: 버스 아이콘과 차량 정보 글자를 한 덩어리로 묶어 같이 움직이게
+//    ② 지도: 버스를 누르지 않아도 차량번호를 항상 표시
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+#tagoStopList .tg-segbus{width:auto !important;height:auto !important;border-radius:16px !important;padding:0 !important;background:none !important;border:none !important;box-shadow:none !important;gap:6px;justify-content:flex-start !important;white-space:nowrap;}
+#tagoStopList .tg-segbus .ic{width:28px;height:28px;border-radius:50%;background:#d6303f;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;font-size:14px;flex:none;box-sizing:border-box;}
+#tagoStopList .tg-segbus .lb{font-size:12px;font-weight:800;color:#fff;background:#d6303f;border-radius:6px;padding:2px 8px;box-shadow:0 1px 3px rgba(0,0,0,.25);line-height:1.5;}
+#tagoStopList .tg-stop.has-seg .tg-bus{display:none !important;}
+.leaflet-tooltip.tg-carlbl{background:#d6303f;color:#fff;border:2px solid #fff;border-radius:8px;padding:1px 7px;font-size:12px;font-weight:800;box-shadow:0 1px 4px rgba(0,0,0,.35);white-space:nowrap;pointer-events:none;}
+.leaflet-tooltip.tg-carlbl:before{display:none;}`;
+  document.head.appendChild(st);
+})();
+const tagoCarShort = c => String(c || "").replace(/^(광주|전남)\s*/, "") || "운행 버스";
+tagoListBusOnSeg = function () {
+  const box = document.getElementById("tagoStopList");
+  const stops = tagoMapState.stops || [];
+  if (!box || !stops.length) return;
+  const busAt = tagoBusAt();
+  const turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+  box.querySelectorAll(".tg-stop").forEach(row => {
+    const k = Number(row.dataset.k);
+    const bs = busAt.get(k) || [];
+    const node = row.querySelector(".tg-node");
+    const isEnd = row.classList.contains("last") || k === stops.length - 1 || (hasTurn && k === turn && !row.classList.contains("first"));
+    let seg = row.querySelector(".tg-segbus");
+    if (!bs.length || isEnd) { if (seg) seg.remove(); row.classList.remove("has-seg"); return; }
+    if (node) { node.classList.remove("bus"); node.textContent = ""; }
+    const p = bs[0].__pct != null ? bs[0].__pct : 0.3;
+    const pct = Math.max(0.3, Math.min(0.7, p));
+    const label = `${tagoCarShort(bs[0].CARNO)}${String(bs[0].LOW_BUS) === "1" ? " ♿" : ""}${bs.length > 1 ? ` 외 ${bs.length - 1}대` : ""}`;
+    if (!seg) { seg = document.createElement("span"); seg.className = "tg-segbus"; row.appendChild(seg); }
+    if (seg.dataset.lb !== label) { seg.dataset.lb = label; seg.innerHTML = `<span class="ic">🚌</span><span class="lb">${esc(label)}</span>`; }
+    seg.title = bs.map(x => x.CARNO).join(", ") + " · 이 정류장 지남";
+    seg.style.top = `calc(50% + ${Math.round(pct * 100)}%)`;
+    row.classList.add("has-seg");
+  });
+};
+// 지도 버스 아이콘 옆에 차량번호 항상 표시
+function tagoBusLabels() {
+  (tagoMapState.last || []).forEach((b, i) => {
+    const mk = (tagoMapState.buses || [])[i];
+    if (!mk || !mk.bindTooltip) return;
+    const txt = tagoCarShort(b.CARNO);
+    const tt = mk.getTooltip && mk.getTooltip();
+    if (tt && tt.options && tt.options.className === "tg-carlbl") { if (tt.getContent() !== txt) mk.setTooltipContent(txt); return; }
+    if (tt) mk.unbindTooltip();
+    mk.bindTooltip(txt, { permanent: true, direction: "top", offset: [0, -16], className: "tg-carlbl", interactive: false });
+  });
+}
+(() => {
+  const d0 = tagoDrawBuses;
+  tagoDrawBuses = function () { const r = d0.apply(this, arguments); try { tagoBusLabels(); } catch {} return r; };
+})();
