@@ -8458,3 +8458,152 @@ function tagoMoveRefreshBtn() {
   const r0 = tagoRenderList;
   tagoRenderList = function () { const r = r0.apply(this, arguments); try { tagoMoveRefreshBtn(); } catch {} return r; };
 })();
+
+// 🚏 정류장 정보: 네이버 지도 스타일(정류장 이름 · 번호 · 방면 / 실시간 버스정보 / 노선 종류 배지 · 번호 · 방향 · 도착시간)
+const NV_KIND_NAME = { "1": "급행", "2": "간선", "3": "지선", "4": "마을", "5": "공항" };
+const NV_KIND_BG = { "1": "#e5484d", "2": "#5b6cf0", "3": "#3aa23a", "4": "#e8892b", "5": "#7c3aed" };
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+.nvs{width:290px;max-width:100%;font-size:14px;color:#111;}
+.nvs-h{padding:2px 2px 10px;}
+.nvs-name{font-size:19px;font-weight:800;letter-spacing:-.3px;line-height:1.3;}
+.nvs-sub{font-size:12.5px;color:#777;margin-top:3px;}
+.nvs-bar{display:flex;align-items:center;justify-content:space-between;background:#f5f6f8;border-top:1px solid #e6e8eb;border-bottom:1px solid #e6e8eb;padding:7px 10px;margin:0 -2px;font-size:12.5px;color:#333;font-weight:600;}
+.nvs-bar .t{color:#888;font-weight:400;display:flex;align-items:center;gap:6px;}
+.nvs-ref{border:none;background:none;cursor:pointer;font-size:16px;line-height:1;padding:2px;color:#444;}
+.nvs-ref:hover{color:#1f6feb;}
+.nvs-list{max-height:300px;overflow-y:auto;margin:0 -2px;overscroll-behavior:contain;}
+.nvs-row{display:flex;align-items:center;gap:8px;padding:10px 10px;border-bottom:1px solid #eef0f2;}
+.nvs-row.me{background:#eef5ff;}
+.nvs-l{flex:1;min-width:0;}
+.nvs-top{display:flex;align-items:center;gap:6px;}
+.nvs-kind{display:inline-block;font-size:10.5px;font-weight:700;color:#fff;border-radius:3px;padding:1px 5px;line-height:1.5;flex:none;}
+.nvs-no{font-size:16px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.nvs-dir{font-size:12.5px;color:#777;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.nvs-r{text-align:right;flex:none;font-size:13px;line-height:1.45;}
+.nvs-min{color:#e03131;font-weight:700;}
+.nvs-min.soon{color:#e03131;}
+.nvs-st{color:#999;font-size:11.5px;margin-left:3px;}
+.nvs-none{color:#666;}
+.nvs-empty{padding:16px 10px;color:#888;font-size:13px;}
+.nvs-foot{padding:8px 10px 0;font-size:12.5px;}
+.tg-arr .nvs{width:auto;}
+.tg-arr .nvs-list{max-height:none;}`;
+  document.head.appendChild(st);
+})();
+function nvsKind(a) {
+  let k = a.LINE_KIND;
+  if (k == null || k === "") { const l = (state.lines || []).find(x => String(x.LINE_ID) === String(a.LINE_ID) || x.LINE_NAME === a.LINE_NAME); k = l && l.LINE_KIND; }
+  return String(k || "2");
+}
+function nvsArrText(a) {
+  if (!a) return `<span class="nvs-none">정보없음</span>`;
+  const soon = String(a.ARRIVE_FLAG) === "1" || Number(a.REMAIN_MIN) <= 1;
+  return `<span class="nvs-min${soon ? " soon" : ""}">${soon ? "곧 도착" : `${esc(a.REMAIN_MIN)}분`}</span><span class="nvs-st">${esc(a.REMAIN_STOP)}정거장 전</span>`;
+}
+// 같은 노선·같은 방향은 한 줄로 묶고, 첫 번째/두 번째 버스 도착을 보여줘요
+function nvsRowsHtml(list, curLine) {
+  const groups = new Map();
+  list.slice().sort((a, b) => Number(a.REMAIN_MIN) - Number(b.REMAIN_MIN)).forEach(a => {
+    const key = (a.LINE_ID || a.LINE_NAME) + "|" + (a.DIR_END || "");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(a);
+  });
+  const rows = [...groups.values()];
+  const isMe = a => curLine && (String(a.LINE_ID) === String(curLine.LINE_ID) || String(a.LINE_NAME).replace(/\s/g, "") === String(curLine.LINE_NAME).replace(/\s/g, ""));
+  rows.sort((x, y) => (isMe(y[0]) - isMe(x[0])) || (Number(x[0].REMAIN_MIN) - Number(y[0].REMAIN_MIN)));
+  if (!rows.length) return `<div class="nvs-empty">지금 이 정류장으로 오는 버스 정보가 없어요.<br>(운행 시간이 아니거나 정보 없음)</div>`;
+  return rows.map(g => {
+    const a = g[0], k = nvsKind(a);
+    return `<div class="nvs-row${isMe(a) ? " me" : ""}">
+      <div class="nvs-l">
+        <div class="nvs-top"><span class="nvs-kind" style="background:${NV_KIND_BG[k] || "#5b6cf0"};">${NV_KIND_NAME[k] || "시내"}</span><span class="nvs-no">${esc(a.LINE_NAME)}</span>${String(a.LOW_BUS) === "1" ? `<span title="저상버스" style="font-size:12px;">♿</span>` : ""}</div>
+        <div class="nvs-dir">${a.DIR_END ? `${esc(a.DIR_END)} 방향` : "&nbsp;"}</div>
+      </div>
+      <div class="nvs-r"><div>${nvsArrText(g[0])}</div><div>${nvsArrText(g[1])}</div></div>
+    </div>`;
+  }).join("");
+}
+function nvsNow() {
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+// 지도 정류장 말풍선
+stopPopupHtml = function (s) {
+  s = s || {};
+  if (s.BUSSTOP_ID != null) setTimeout(() => fillPopupArrivals(s.BUSSTOP_ID), 30);
+  const st = state.stationById.get(String(s.BUSSTOP_ID)) || s;
+  const ars = st.ARS_ID || s.ARS_ID, nx = st.NEXT_BUSSTOP || s.NEXT_BUSSTOP;
+  return `<div class="nvs">
+    <div class="nvs-h"><div class="nvs-name">${esc(st.BUSSTOP_NAME || s.BUSSTOP_NAME || "")}</div>
+      <div class="nvs-sub">${ars ? esc(ars) : "번호 없음"}${nx ? ` <span style="color:#ccc;">|</span> ${esc(nx)} 방면` : ""}</div></div>
+    <div class="nvs-bar"><span>실시간 버스정보</span><span class="t"><span data-nvs-time>${nvsNow()}</span><button type="button" class="nvs-ref" title="새로고침" onclick="event.stopPropagation();fillPopupArrivals('${esc(String(s.BUSSTOP_ID))}',true)">⟳</button></span></div>
+    <div class="nvs-list" data-popup-arrive="${esc(s.BUSSTOP_ID)}"><div class="nvs-empty">도착 정보 불러오는 중...</div></div>
+  </div>`;
+};
+const NVS_ARR = new Map(); // 같은 정류장 도착정보를 짧은 시간에 두 번 부르지 않도록
+function nvsArrivals(stopId, force) {
+  const c = NVS_ARR.get(stopId);
+  if (!force && c && Date.now() - c.t < 4000) return c.p;
+  const p = (async () => state.usingMock ? MOCK.arrivals : bisList(await callBis("arriveInfo", { BUSSTOP_ID: stopId }), "ARRIVE_LIST"))();
+  NVS_ARR.set(stopId, { t: Date.now(), p });
+  p.catch(() => NVS_ARR.delete(stopId));
+  return p;
+}
+fillPopupArrivals = async function (stopId, force) {
+  stopId = String(stopId);
+  const sel = `[data-popup-arrive="${CSS.escape(stopId)}"]`;
+  if (!document.querySelector(sel)) return;
+  let html;
+  try {
+    const list = await nvsArrivals(stopId, force);
+    const cur = tagoMapState && tagoMapState.line && document.getElementById("tagoStopList") ? tagoMapState.line : null;
+    const inMain = [...document.querySelectorAll(sel)].some(b => b.closest("#map, #nearbyStops"));
+    html = nvsRowsHtml(list, cur) + (inMain ? `<div class="nvs-foot"><a href="#" data-jump-stop="${esc(stopId)}">전체 도착정보 보기 →</a></div>` : "");
+  } catch (err) {
+    html = `<div class="nvs-empty" style="color:#d6303f;">${esc(err.message || "도착 정보를 불러오지 못했어요")}</div>`;
+  }
+  // 기다리는 동안 말풍선이 다시 그려졌을 수 있으니 지금 있는 칸을 다시 찾아서 채움
+  document.querySelectorAll(sel).forEach(b => {
+    b.innerHTML = html;
+    const t = b.parentNode && b.parentNode.querySelector("[data-nvs-time]");
+    if (t) t.textContent = nvsNow();
+  });
+  nvsPanPopup();
+};
+// 말풍선 내용이 채워진 뒤 말풍선이 지도 밖으로 잘리지 않게 지도를 살짝 옮김
+function nvsPanPopup() {
+  [tagoMapState && tagoMapState.map, typeof mapState !== "undefined" && mapState.map].forEach(m => {
+    const p = m && m._popup;
+    if (!p || !p.isOpen || !p.isOpen()) return;
+    setTimeout(() => { try { p._updateLayout(); p._updatePosition(); p._adjustPan(); } catch {} }, 60);
+  });
+}
+(() => {
+  // 정류장 목록에서 누를 때: 지도 이동이 끝난 뒤 한 번 더 맞춤
+  const a0 = tagoStopArr;
+  tagoStopArr = function () { const r = a0.apply(this, arguments); setTimeout(nvsPanPopup, 500); return r; };
+  // '검색 결과로' 옆 새로고침 버튼 숨김
+  const st = document.createElement("style");
+  st.textContent = `#easyDetailCard button[onclick="easyRefresh()"]{display:none !important;}`;
+  document.head.appendChild(st);
+})();
+// 왼쪽 노선 목록에서 정류장을 눌렀을 때 펼쳐지는 도착 정보도 같은 모양으로
+tagoLoadArr = async function (k) {
+  const s = tagoMapState.stops[k], line = tagoMapState.line;
+  const boxes = [...document.querySelectorAll(`#tagoStopList [data-arr="${k}"]`)];
+  if (!s || !boxes.length) return;
+  boxes.forEach(b => { b.closest(".tg-stop").querySelector(".tg-more").textContent = "닫기 ▴"; if (!b.innerHTML) b.innerHTML = `<span class="muted" style="font-size:13px;">도착 정보 확인 중...</span>`; });
+  let html;
+  try {
+    const list = state.usingMock ? MOCK.arrivals : bisList(await callBis("arriveInfo", { BUSSTOP_ID: s.BUSSTOP_ID }), "ARRIVE_LIST");
+    html = `<div class="nvs" onclick="event.stopPropagation()" style="margin-top:6px;border:1px solid #e6e8eb;border-radius:10px;overflow:hidden;background:#fff;">
+      <div class="nvs-bar" style="margin:0;border-top:none;"><span>실시간 버스정보</span><span class="t">${nvsNow()}<button type="button" class="nvs-ref" title="새로고침" onclick="event.stopPropagation();tagoLoadArr(${k})">⟳</button></span></div>
+      <div class="nvs-list" style="margin:0;">${nvsRowsHtml(list, line)}</div>
+    </div>`;
+  } catch (e) {
+    html = `<span class="error" style="font-size:13px;">도착 정보를 불러오지 못했어요. ${esc(e.message || "")}</span>`;
+  }
+  if (tagoMapState.open && tagoMapState.open.has(k)) boxes.forEach(b => { if (b.isConnected) b.innerHTML = html; });
+};
