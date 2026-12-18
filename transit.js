@@ -8661,3 +8661,44 @@ tagoBusPopups = function () {
   const d0 = tagoDrawBuses;
   tagoDrawBuses = function () { const r = d0.apply(this, arguments); try { tagoBusPopups(); } catch {} return r; };
 })();
+
+// 🚌 왼쪽 노선 목록: 정류장을 지난 버스는 정류장 동그라미가 아니라 다음 정류장 쪽 선 위에 표시
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+#tagoStopList .tg-stop{overflow:visible;}
+#tagoStopList .tg-segbus{position:absolute;left:10px;width:28px;height:28px;border-radius:50%;background:#d6303f;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);
+  display:flex;align-items:center;justify-content:center;font-size:14px;transform:translateY(-50%);z-index:3;pointer-events:none;transition:top .6s ease;}`;
+  document.head.appendChild(st);
+})();
+function tagoListBusOnSeg() {
+  const box = document.getElementById("tagoStopList");
+  const stops = tagoMapState.stops || [];
+  if (!box || !stops.length) return;
+  const busAt = tagoBusAt();
+  const turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+  box.querySelectorAll(".tg-stop").forEach(row => {
+    const k = Number(row.dataset.k);
+    const bs = busAt.get(k) || [];
+    const node = row.querySelector(".tg-node");
+    const isEnd = row.classList.contains("last") || k === stops.length - 1 || (hasTurn && k === turn && !row.classList.contains("first"));
+    let seg = row.querySelector(".tg-segbus");
+    if (!bs.length || isEnd) { if (seg) seg.remove(); return; }
+    // 정류장 동그라미는 원래 모양으로, 버스는 선 위(지난 정류장과 다음 정류장 사이)에
+    if (node) { node.classList.remove("bus"); node.textContent = ""; }
+    const p = bs[0].__pct != null ? bs[0].__pct : 0.3;
+    const pct = Math.max(0.3, Math.min(0.8, p));
+    if (!seg) { seg = document.createElement("span"); seg.className = "tg-segbus"; seg.textContent = "🚌"; row.appendChild(seg); }
+    seg.style.top = `calc(50% + ${Math.round(pct * 100)}%)`;
+    row.querySelectorAll(".tg-bus").forEach((e, i) => {
+      const x = bs[i];
+      if (x) e.textContent = `🚌 이 정류장 지남 · ${x.CARNO || "운행 버스"}${String(x.LOW_BUS) === "1" ? " ♿" : ""}`;
+    });
+  });
+}
+(() => {
+  const r0 = tagoRenderList;
+  tagoRenderList = function () { const r = r0.apply(this, arguments); try { tagoListBusOnSeg(); } catch {} return r; };
+  const p0 = tagoBusPopups;
+  tagoBusPopups = function () { const r = p0.apply(this, arguments); try { tagoListBusOnSeg(); } catch {} return r; };
+})();
