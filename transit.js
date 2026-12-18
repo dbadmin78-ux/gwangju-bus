@@ -8607,3 +8607,57 @@ tagoLoadArr = async function (k) {
   }
   if (tagoMapState.open && tagoMapState.open.has(k)) boxes.forEach(b => { if (b.isConnected) b.innerHTML = html; });
 };
+
+// 🚌 지도 버스 아이콘 말풍선: 정류장 말풍선과 같은 깔끔한 모양으로
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+.nvb{width:260px;max-width:100%;font-size:14px;color:#111;}
+.nvb-h{display:flex;align-items:center;gap:8px;padding:2px 2px 8px;}
+.nvb-ic{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:18px;flex:none;}
+.nvb-no{font-size:19px;font-weight:800;letter-spacing:-.3px;line-height:1.2;}
+.nvb-car{font-size:12.5px;color:#777;margin-top:2px;}
+.nvb-rows{margin:0 -2px;}
+.nvb-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid #eef0f2;font-size:13.5px;}
+.nvb-row .k{color:#888;flex:none;font-size:12.5px;}
+.nvb-row .v{font-weight:700;text-align:right;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.nvb-red{color:#e03131;}
+.nvb-src{padding:7px 10px 0;font-size:12px;color:#0a7d45;}
+.nvb-src.est{color:#999;}`;
+  document.head.appendChild(st);
+})();
+tagoBusPopups = function () {
+  const stops = tagoMapState.stops || [], line = tagoMapState.line;
+  if (!line || !stops.length) return;
+  const turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+  const bySeq = new Map(stops.map((s, k) => [String(s.SEQ), k]));
+  const kind = String(line.LINE_KIND || "2");
+  (tagoMapState.last || []).forEach((b, i) => {
+    const mk = (tagoMapState.buses || [])[i];
+    if (!mk || !mk.getPopup || !mk.getPopup()) return;
+    let k = bySeq.get(String(b.SEQ));
+    if (k === undefined) k = stops.findIndex(s => String(s.BUSSTOP_ID) === String(b.CURR_STOP_ID));
+    const d = hasTurn && k >= turn ? 1 : 0;
+    const cur = stops[k], nx = k >= 0 && (d === 1 || k + 1 <= turn) ? stops[k + 1] : null;
+    const end = d ? stops[stops.length - 1] : stops[turn];
+    const color = (typeof TAGO_DIR_COLOR !== "undefined" && TAGO_DIR_COLOR[d]) || NV_KIND_BG[kind] || "#1f6feb";
+    const eta = b.__soon ? `<span class="nvb-red">곧 도착</span>` : b.__eta != null ? `<span class="nvb-red">약 ${esc(b.__eta)}분</span>` : "";
+    mk.getPopup().setContent(`<div class="nvb">
+      <div class="nvb-h"><span class="nvb-ic" style="background:${color};">🚌</span>
+        <div style="min-width:0;"><div class="nvb-no"><span class="nvs-kind" style="background:${NV_KIND_BG[kind] || "#5b6cf0"};vertical-align:3px;margin-right:5px;">${NV_KIND_NAME[kind] || "시내"}</span>${esc(line.LINE_NAME)}</div>
+        <div class="nvb-car">${esc(b.CARNO || "운행 버스")}${String(b.LOW_BUS) === "1" ? " · ♿ 저상버스" : ""}</div></div></div>
+      <div class="nvs-bar"><span>실시간 버스 위치</span><span class="t">${nvsNow()}</span></div>
+      <div class="nvb-rows">
+        <div class="nvb-row"><span class="k">방면</span><span class="v">${esc(end ? end.BUSSTOP_NAME : "-")} 방면</span></div>
+        <div class="nvb-row"><span class="k">지난 정류장</span><span class="v">${esc(cur ? cur.BUSSTOP_NAME : "-")}</span></div>
+        ${nx ? `<div class="nvb-row"><span class="k">다음 정류장</span><span class="v">${esc(nx.BUSSTOP_NAME)}${eta ? ` · ${eta}` : ""}</span></div>` : `<div class="nvb-row"><span class="k">다음 정류장</span><span class="v">종점 도착</span></div>`}
+      </div>
+      <div class="nvb-src${b.__gps ? "" : " est"}">${b.__gps ? "📡 실시간 GPS 위치" : "예상 위치 (GPS 정보 없음)"}</div>
+    </div>`);
+  });
+};
+(() => {
+  // 버스를 다시 그린 뒤에도 바로 새 말풍선 모양이 되도록
+  const d0 = tagoDrawBuses;
+  tagoDrawBuses = function () { const r = d0.apply(this, arguments); try { tagoBusPopups(); } catch {} return r; };
+})();
