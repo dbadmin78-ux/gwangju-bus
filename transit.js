@@ -9550,3 +9550,24 @@ async function vhRoadRoutes(mode, s, e, opt) {
   };
   try { planHistoryRender(); } catch {}
 })();
+
+// ⏱ 대중교통 결과: 총 걸리는 시간이 짧은 경로부터 (같으면 덜 걷는 경로, 덜 갈아타는 경로 순)
+(() => {
+  const s0 = nvSorted;
+  nvSorted = function (kind) {
+    if (kind !== "best") return s0.apply(this, arguments);
+    const all = planState.allResults || planState.results || [];
+    return all.filter(j => !j.walkOnly && !j.taxiOnly)
+      .sort((a, b) => Math.round(a.total) - Math.round(b.total) || a.walk - b.walk || a.transfers - b.transfers);
+  };
+})();
+// 🕘 최근 길찾기 닫기 버튼 이름: 「최근 길찾기 안 보기」
+(() => {
+  const h1 = planHistoryRender;
+  planHistoryRender = function () {
+    const out = h1.apply(this, arguments);
+    const b = document.querySelector("#planHistory .ph-close");
+    if (b) b.textContent = "🕘 최근 길찾기 안 보기";
+    return out;
+  };
+})();
