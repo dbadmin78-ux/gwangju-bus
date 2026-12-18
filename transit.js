@@ -8702,3 +8702,16 @@ function tagoListBusOnSeg() {
   const p0 = tagoBusPopups;
   tagoBusPopups = function () { const r = p0.apply(this, arguments); try { tagoListBusOnSeg(); } catch {} return r; };
 })();
+
+// 🎨 노선 방면 탭: 고른 탭은 탭 전체를 그 방면 색으로 채움 (① 파랑 · ② 주황)
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+#tagoDirTabs .nv-tab{background:#f1f3f5 !important;color:#495057 !important;border:1.5px solid #dee2e6 !important;border-bottom-width:1.5px !important;transition:background .2s,color .2s,box-shadow .2s;}
+#tagoDirTabs .nv-tab[data-d="0"]{--tc:${TAGO_DIR_COLOR[0]};}
+#tagoDirTabs .nv-tab[data-d="1"]{--tc:${TAGO_DIR_COLOR[1]};}
+#tagoDirTabs .nv-tab:hover{border-color:var(--tc,#1f6feb) !important;color:var(--tc,#1f6feb) !important;}
+#tagoDirTabs .nv-tab.on{background:var(--tc,#1f6feb) !important;color:#fff !important;border-color:var(--tc,#1f6feb) !important;box-shadow:0 2px 6px rgba(0,0,0,.18);}
+#tagoDirTabs .nv-tab.on .muted{color:rgba(255,255,255,.85) !important;}`;
+  document.head.appendChild(st);
+})();
