@@ -10219,3 +10219,195 @@ function mroadCarInfo(r, D) {
     return out;
   };
 })();
+
+// 📹 지도 검색: 지도에서 보고 있는 지역의 도로 CCTV 실시간 영상 (국가교통정보센터 · 국도/고속도로)
+//  - 「📹 CCTV」를 켜면 지금 보이는 지도 범위의 CCTV를 불러와 지도에 표시하고, 지도를 옮기거나 장소를 검색하면 그 지역으로 다시 불러와요
+//  - CCTV 이름으로 거르기 (예: 너릿재, 호남선, 산월) · 아이콘이나 목록을 누르면 실시간 영상 재생
+const CCTV = { on: false, layer: null, list: [], seq: 0, cache: new Map(), hls: null, q: "" };
+function cctvHlsLoad() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  if (!cctvHlsLoad.p) cctvHlsLoad.p = new Promise((ok, no) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+    s.onload = () => ok(window.Hls); s.onerror = () => { cctvHlsLoad.p = null; no(new Error("hls")); };
+    document.head.appendChild(s);
+  });
+  return cctvHlsLoad.p;
+}
+async function cctvFetch(b) {
+  const k = await itsKey();
+  const box = [b.getWest(), b.getEast(), b.getSouth(), b.getNorth()].map(v => v.toFixed(3));
+  const key = box.join(",");
+  const hit = CCTV.cache.get(key);
+  if (hit && Date.now() - hit.at < 30 * 60000) return hit.list;
+  const one = async type => {
+    const u = `https://openapi.its.go.kr:9443/cctvInfo?apiKey=${k}&type=${type}&cctvType=4&minX=${box[0]}&maxX=${box[1]}&minY=${box[2]}&maxY=${box[3]}&getType=json`;
+    const j = await (await fetch(u)).json();
+    const d = (j.response && j.response.data) || [];
+    return (Array.isArray(d) ? d : [d]).filter(x => x && x.cctvurl && +x.coordy && +x.coordx).map(x => ({
+      type, name: String(x.cctvname || "CCTV").trim(), lat: +x.coordy, lng: +x.coordx, url: x.cctvurl, at: Date.now()
+    }));
+  };
+  const [a, e] = await Promise.all([one("its").catch(() => []), one("ex").catch(() => [])]);
+  const seen = new Set(), list = [...a, ...e].filter(c => { const id = `${c.name}|${c.lat.toFixed(4)}|${c.lng.toFixed(4)}`; if (seen.has(id)) return false; seen.add(id); return true; });
+  CCTV.cache.set(key, { at: Date.now(), list });
+  return list;
+}
+const cctvTypeName = t => t === "ex" ? "고속도로" : "국도·일반도로";
+function cctvIcon(c) {
+  const bg = c.type === "ex" ? "#2b8a3e" : "#1b64da";
+  return L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -12],
+    html: `<div style="width:26px;height:26px;border-radius:8px;background:${bg};border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font-size:14px;">📹</div>` });
+}
+function cctvStop() {
+  try { if (CCTV.hls) CCTV.hls.destroy(); } catch {}
+  CCTV.hls = null;
+  document.querySelectorAll("video.cctv-vid").forEach(v => { try { v.pause(); v.removeAttribute("src"); v.load(); } catch {} });
+}
+async function cctvPlay(c, vid, msg) {
+  cctvStop();
+  // 영상 주소는 2시간만 쓸 수 있어서, 1시간이 지났으면 새로 받아요
+  if (Date.now() - c.at > 60 * 60000) {
+    try {
+      const m = window.srchState.map, fresh = await cctvFetch(L.latLngBounds([c.lat - 0.002, c.lng - 0.002], [c.lat + 0.002, c.lng + 0.002]));
+      const f = fresh.find(x => x.name === c.name); if (f) { c.url = f.url; c.at = f.at; }
+    } catch {}
+  }
+  const fail = t => { if (msg) { msg.textContent = t; msg.style.display = "block"; } };
+  vid.addEventListener("playing", () => { if (msg) msg.style.display = "none"; }, { once: true });
+  if (vid.canPlayType("application/vnd.apple.mpegurl")) { vid.src = c.url; vid.play().catch(() => {}); return; }
+  try {
+    const Hls = await cctvHlsLoad();
+    if (!Hls.isSupported()) return fail("이 브라우저에서는 영상을 재생할 수 없어요.");
+    const h = new Hls({ liveSyncDurationCount: 2, maxBufferLength: 10 });
+    CCTV.hls = h;
+    h.on(Hls.Events.ERROR, (_, d) => { if (d && d.fatal) fail("영상을 불러오지 못했어요. 잠시 후 🔄 다시 보기를 눌러 주세요. (점검 중인 CCTV일 수 있어요)"); });
+    h.loadSource(c.url); h.attachMedia(vid);
+    vid.play().catch(() => {});
+  } catch { fail("영상 재생 도구를 불러오지 못했어요."); }
+}
+function cctvPopupHtml(c, i) {
+  return `<div class="cctv-pop" style="width:min(340px,76vw);">
+    <div style="font-weight:800;font-size:14px;margin-bottom:2px;">📹 ${esc(c.name)}</div>
+    <div class="muted" style="font-size:12px;margin-bottom:6px;">${cctvTypeName(c.type)} CCTV · 실시간 영상 (국가교통정보센터)</div>
+    <div style="position:relative;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:3/2;">
+      <video class="cctv-vid" data-i="${i}" muted playsinline autoplay controls style="width:100%;height:100%;display:block;object-fit:contain;"></video>
+      <div class="cctv-msg" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;font-size:13px;text-align:center;padding:10px;">영상 불러오는 중…</div>
+    </div>
+    <div style="display:flex;gap:6px;margin-top:6px;">
+      <button class="btn secondary cctv-re" data-i="${i}" style="flex:1;padding:6px;font-size:13px;">🔄 다시 보기</button>
+      <button class="btn secondary cctv-big" data-i="${i}" style="flex:1;padding:6px;font-size:13px;">⛶ 크게 보기</button>
+    </div></div>`;
+}
+function cctvOpen(i) {
+  const c = CCTV.list[i], m = window.srchState.map; if (!c || !m || !c.mk) return;
+  if (!m.getBounds().contains(c.mk.getLatLng())) m.setView(c.mk.getLatLng(), Math.max(m.getZoom(), 14));
+  c.mk.openPopup();
+}
+function cctvRenderList() {
+  const box = document.getElementById("cctvList"); if (!box) return;
+  if (!CCTV.on) { box.innerHTML = ""; return; }
+  const q = CCTV.q.trim().toLowerCase();
+  const rows = CCTV.list.map((c, i) => ({ c, i })).filter(({ c }) => !q || c.name.toLowerCase().includes(q));
+  CCTV.list.forEach(c => { if (c.mk) c.mk.setOpacity(!q || c.name.toLowerCase().includes(q) ? 1 : 0.15); });
+  const st = document.getElementById("cctvStat");
+  if (st) st.textContent = CCTV.loading ? "CCTV 찾는 중…" : CCTV.err ? CCTV.err : `이 지역 CCTV ${CCTV.list.length}곳${q ? ` · 「${CCTV.q}」 ${rows.length}곳` : ""}`;
+  box.innerHTML = rows.length ? rows.slice(0, 60).map(({ c, i }) => `<button class="cctv-row" data-i="${i}"><span class="cctv-dot" style="background:${c.type === "ex" ? "#2b8a3e" : "#1b64da"}"></span>${esc(c.name)}<small>${cctvTypeName(c.type)}</small></button>`).join("")
+    : (CCTV.loading || CCTV.err ? "" : `<div class="muted" style="font-size:13px;padding:6px 2px;">${q ? "이름이 맞는 CCTV가 없어요." : "이 지역에는 국가교통정보센터 CCTV가 없어요. 지도를 옮기거나 축소해 보세요."}</div>`);
+}
+async function cctvRefresh() {
+  const m = window.srchState.map; if (!CCTV.on || !m) return;
+  const my = ++CCTV.seq;
+  let b = m.getBounds();
+  // 너무 넓으면 가운데 쪽만 (한 번에 너무 많이 받지 않게)
+  if (b.getNorth() - b.getSouth() > 0.6) { const c = b.getCenter(); b = L.latLngBounds([c.lat - 0.3, c.lng - 0.36], [c.lat + 0.3, c.lng + 0.36]); }
+  CCTV.loading = true; CCTV.err = ""; cctvRenderList();
+  let list = [];
+  try { list = await cctvFetch(b); }
+  catch { CCTV.err = "CCTV 정보를 불러오지 못했어요. (로그인 후 사용할 수 있어요)"; }
+  if (my !== CCTV.seq) return;
+  CCTV.loading = false;
+  // 열려 있는 영상은 그대로 두고 표시만 바꿔요
+  const open = CCTV.list.find(c => c.mk && c.mk.isPopupOpen());
+  if (open) list = [open, ...list.filter(c => !(c.name === open.name && Math.abs(c.lat - open.lat) < 1e-4))];
+  CCTV.list.forEach(c => { if (c.mk && c !== open) CCTV.layer.removeLayer(c.mk); });
+  CCTV.list = list;
+  list.forEach((c, i) => {
+    if (c.mk && c === open) { c.mk.__i = i; return; }
+    c.mk = L.marker([c.lat, c.lng], { icon: cctvIcon(c), zIndexOffset: 400 }).bindTooltip(esc(c.name), { direction: "top", offset: [0, -12] })
+      .bindPopup(() => cctvPopupHtml(c, CCTV.list.indexOf(c)), { maxWidth: 380, minWidth: 260, autoPanPaddingTopLeft: [10, 60] });
+    c.mk.on("popupopen", ev => {
+      const el = ev.popup.getElement(), vid = el && el.querySelector("video.cctv-vid");
+      if (vid) cctvPlay(c, vid, el.querySelector(".cctv-msg"));
+    });
+    c.mk.on("popupclose", () => cctvStop());
+    c.mk.addTo(CCTV.layer);
+  });
+  cctvRenderList();
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.cctv-bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:10px;}
+.cctv-bar .cctv-tog{padding:7px 12px;font-size:14px;}
+.cctv-bar .cctv-tog.on{background:#1b64da;color:#fff;border-color:#1b64da;}
+.cctv-bar input{flex:1;min-width:140px;padding:7px 10px;font-size:14px;}
+#cctvStat{font-size:13px;color:#5d6876;width:100%;}
+#cctvList{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;max-height:150px;overflow:auto;}
+.cctv-row{display:flex;align-items:center;gap:6px;border:1px solid var(--border);background:#fff;border-radius:16px;padding:4px 10px;font-size:13px;cursor:pointer;color:inherit;}
+.cctv-row small{color:#868e96;font-size:11px;}
+.cctv-dot{width:9px;height:9px;border-radius:50%;display:inline-block;}
+.cctv-full{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px;}
+.cctv-full video{max-width:100%;max-height:85vh;width:960px;background:#000;border-radius:8px;}
+.cctv-full .ttl{color:#fff;font-weight:800;margin-bottom:8px;font-size:16px;}
+.cctv-full button{margin-top:10px;}`;
+  document.head.appendChild(st);
+  const mapEl = document.getElementById("srchMap"); if (!mapEl) return;
+  mapEl.insertAdjacentHTML("beforebegin", `<div class="cctv-bar">
+    <button type="button" class="btn secondary cctv-tog" id="cctvTog">📹 CCTV 보기</button>
+    <input type="search" id="cctvQ" placeholder="CCTV 이름으로 찾기 (예: 너릿재, 호남선)" style="display:none;" autocomplete="off">
+    <div id="cctvStat" style="display:none;"></div>
+  </div><div id="cctvList"></div>`);
+  const tog = document.getElementById("cctvTog"), qi = document.getElementById("cctvQ"), stat = document.getElementById("cctvStat");
+  let moveT = null;
+  const onMove = () => { clearTimeout(moveT); moveT = setTimeout(cctvRefresh, 700); };
+  tog.addEventListener("click", () => {
+    if (!srchEnsureMap()) return;
+    const m = window.srchState.map;
+    CCTV.on = !CCTV.on;
+    tog.classList.toggle("on", CCTV.on);
+    tog.textContent = CCTV.on ? "📹 CCTV 끄기" : "📹 CCTV 보기";
+    qi.style.display = stat.style.display = CCTV.on ? "" : "none";
+    if (CCTV.on) {
+      if (!CCTV.layer) CCTV.layer = L.layerGroup();
+      CCTV.layer.addTo(m);
+      m.on("moveend", onMove);
+      cctvRefresh();
+    } else {
+      cctvStop(); m.closePopup();
+      m.off("moveend", onMove);
+      if (CCTV.layer) { CCTV.layer.clearLayers(); m.removeLayer(CCTV.layer); }
+      CCTV.list = []; CCTV.q = ""; qi.value = "";
+      cctvRenderList();
+    }
+  });
+  qi.addEventListener("input", () => { CCTV.q = qi.value; cctvRenderList(); });
+  document.getElementById("cctvList").addEventListener("click", e => { const b = e.target.closest(".cctv-row"); if (b) cctvOpen(+b.dataset.i); });
+  mapEl.addEventListener("click", e => {
+    const re = e.target.closest(".cctv-re"), big = e.target.closest(".cctv-big");
+    if (!re && !big) return;
+    e.stopPropagation();
+    const pop = e.target.closest(".cctv-pop"), vid = pop && pop.querySelector("video.cctv-vid");
+    const c = CCTV.list.find(x => x.mk && x.mk.isPopupOpen()); if (!c || !vid) return;
+    if (re) { const msg = pop.querySelector(".cctv-msg"); msg.textContent = "영상 불러오는 중…"; msg.style.display = "flex"; cctvPlay(c, vid, msg); return; }
+    // 크게 보기: 화면 전체에 띄워요
+    cctvStop();
+    const ov = document.createElement("div");
+    ov.className = "cctv-full";
+    ov.innerHTML = `<div class="ttl">📹 ${esc(c.name)}</div><video class="cctv-vid" muted playsinline autoplay controls></video><div class="cctv-msg" style="color:#fff;font-size:13px;margin-top:6px;">영상 불러오는 중…</div><button class="btn">닫기</button>`;
+    document.body.appendChild(ov);
+    const close = () => { cctvStop(); ov.remove(); const v2 = pop.querySelector("video.cctv-vid"); if (v2 && c.mk.isPopupOpen()) cctvPlay(c, v2, pop.querySelector(".cctv-msg")); };
+    ov.querySelector("button").onclick = close;
+    ov.addEventListener("click", ev => { if (ev.target === ov) close(); });
+    cctvPlay(c, ov.querySelector("video"), ov.querySelector(".cctv-msg"));
+  }, true);
+})();
