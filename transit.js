@@ -8817,3 +8817,101 @@ tagoListBusOnSeg = function () {
   });
 };
 setTimeout(() => { try { tagoListBusOnSeg(); } catch {} }, 0);
+
+// ✅ 정류장 도착정보 정확도 보정 (광주 BIS 도착정보 검증 결과 반영)
+//  - BIS는 노선마다 '가장 먼저 오는 버스 1대'만 알려줘서 두 번째 칸이 늘 '정보없음'이었음 → 표시하지 않음
+//  - 남은 시간·남은 정류장 수는 BIS 값을 그대로 사용 (노선 정류장 순서로 대조해 일치 확인)
+//  - 'OO 방향'은 노선 종점 대신 이 정류장 다음 정류장(네이버와 같은 방식)으로 계산
+//  - 노선 종류: 농어촌(6)·광역(8) 배지 추가
+NV_KIND_NAME["6"] = "농어촌"; NV_KIND_BG["6"] = "#e8892b";
+NV_KIND_NAME["8"] = "광역"; NV_KIND_BG["8"] = "#d6336c";
+function nvsNextDir(a, stopId) {
+  const st = state.lineStationsCache && state.lineStationsCache[String(a.LINE_ID)];
+  if (!st || !st.length || stopId == null) return "";
+  const js = [], cs = [];
+  st.forEach((x, i) => { if (String(x.BUSSTOP_ID) === String(stopId)) js.push(i); if (String(x.BUSSTOP_ID) === String(a.CURR_STOP_ID)) cs.push(i); });
+  if (!js.length) return "";
+  let j = js[0];
+  if (js.length > 1) {
+    // 같은 정류장을 두 번 지나는 노선: 지금 버스 위치에서 남은 정류장 수가 맞는 쪽
+    const R = Number(a.REMAIN_STOP);
+    let best = 1e9;
+    js.forEach(jj => cs.forEach(c => { const d = jj - c; if (d >= 0 && Math.abs(d - R) < best) { best = Math.abs(d - R); j = jj; } }));
+  }
+  const nx = st[j + 1];
+  return nx && String(nx.BUSSTOP_ID) !== String(stopId) ? nx.BUSSTOP_NAME : "";
+}
+nvsArrText = function (a) {
+  if (!a) return "";
+  const min = Number(a.REMAIN_MIN), stp = Number(a.REMAIN_STOP);
+  const soon = stp <= 0 || min <= 1 || (String(a.ARRIVE_FLAG) === "1" && min <= 2);
+  const stTxt = stp <= 0 ? "도착" : `${stp}정거장 전`;
+  return `<span class="nvs-min${soon ? " soon" : ""}">${soon ? "곧 도착" : `${min}분`}</span><span class="nvs-st">${stTxt}</span>`;
+};
+nvsRowsHtml = function (list, curLine, stopId) {
+  const groups = new Map();
+  list.slice().sort((a, b) => Number(a.REMAIN_MIN) - Number(b.REMAIN_MIN)).forEach(a => {
+    const key = String(a.LINE_ID || a.LINE_NAME);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(a);
+  });
+  const rows = [...groups.values()];
+  const isMe = a => !!curLine && (String(a.LINE_ID) === String(curLine.LINE_ID) || String(a.LINE_NAME).replace(/\s/g, "") === String(curLine.LINE_NAME).replace(/\s/g, ""));
+  rows.sort((x, y) => (isMe(y[0]) - isMe(x[0])) || (Number(x[0].REMAIN_MIN) - Number(y[0].REMAIN_MIN)));
+  if (!rows.length) return `<div class="nvs-empty">지금 이 정류장으로 오는 버스가 없어요.<br>(운행 시간이 아니거나 정보 없음)</div>`;
+  return rows.map(g => {
+    const a = g[0], k = nvsKind(a);
+    const nx = nvsNextDir(a, stopId);
+    const dir = nx ? `${esc(nx)} 방향` : a.DIR_END ? `${esc(a.DIR_END)} 방면` : "&nbsp;";
+    return `<div class="nvs-row${isMe(a) ? " me" : ""}" title="지금 ${esc(a.BUSSTOP_NAME || "")} 부근">
+      <div class="nvs-l">
+        <div class="nvs-top"><span class="nvs-kind" style="background:${NV_KIND_BG[k] || "#5b6cf0"};">${NV_KIND_NAME[k] || "시내"}</span><span class="nvs-no">${esc(a.LINE_NAME)}</span>${String(a.LOW_BUS) === "1" ? `<span title="저상버스" style="font-size:12px;">♿</span>` : ""}</div>
+        <div class="nvs-dir">${dir}</div>
+      </div>
+      <div class="nvs-r"><div>${nvsArrText(g[0])}</div>${g[1] ? `<div>${nvsArrText(g[1])}</div>` : ""}<div class="nvs-at">${esc(a.BUSSTOP_NAME || "")}</div></div>
+    </div>`;
+  }).join("");
+};
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.nvs-at{font-size:11px;color:#aaa;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:auto;}`;
+  document.head.appendChild(st);
+})();
+// 정류장 번호(stopId)를 넘겨서 '다음 정류장 방향'을 계산하도록
+fillPopupArrivals = async function (stopId, force) {
+  stopId = String(stopId);
+  const sel = `[data-popup-arrive="${CSS.escape(stopId)}"]`;
+  if (!document.querySelector(sel)) return;
+  let html;
+  try {
+    const list = await nvsArrivals(stopId, force);
+    const cur = tagoMapState && tagoMapState.line && document.getElementById("tagoStopList") ? tagoMapState.line : null;
+    const inMain = [...document.querySelectorAll(sel)].some(b => b.closest("#map, #nearbyStops"));
+    html = nvsRowsHtml(list, cur, stopId) + (inMain ? `<div class="nvs-foot"><a href="#" data-jump-stop="${esc(stopId)}">전체 도착정보 보기 →</a></div>` : "");
+  } catch (err) {
+    html = `<div class="nvs-empty" style="color:#d6303f;">${esc(err.message || "도착 정보를 불러오지 못했어요")}</div>`;
+  }
+  document.querySelectorAll(sel).forEach(b => {
+    b.innerHTML = html;
+    const t = b.parentNode && b.parentNode.querySelector("[data-nvs-time]");
+    if (t) t.textContent = nvsNow();
+  });
+  nvsPanPopup();
+};
+tagoLoadArr = async function (k) {
+  const s = tagoMapState.stops[k], line = tagoMapState.line;
+  const boxes = [...document.querySelectorAll(`#tagoStopList [data-arr="${k}"]`)];
+  if (!s || !boxes.length) return;
+  boxes.forEach(b => { b.closest(".tg-stop").querySelector(".tg-more").textContent = "닫기 ▴"; if (!b.innerHTML) b.innerHTML = `<span class="muted" style="font-size:13px;">도착 정보 확인 중...</span>`; });
+  let html;
+  try {
+    const list = await nvsArrivals(String(s.BUSSTOP_ID));
+    html = `<div class="nvs" onclick="event.stopPropagation()" style="margin-top:6px;border:1px solid #e6e8eb;border-radius:10px;overflow:hidden;background:#fff;">
+      <div class="nvs-bar" style="margin:0;border-top:none;"><span>실시간 버스정보</span><span class="t">${nvsNow()}<button type="button" class="nvs-ref" title="새로고침" onclick="event.stopPropagation();NVS_ARR.delete('${esc(String(s.BUSSTOP_ID))}');tagoLoadArr(${k})">⟳</button></span></div>
+      <div class="nvs-list" style="margin:0;">${nvsRowsHtml(list, line, s.BUSSTOP_ID)}</div>
+    </div>`;
+  } catch (e) {
+    html = `<span class="error" style="font-size:13px;">도착 정보를 불러오지 못했어요. ${esc(e.message || "")}</span>`;
+  }
+  if (tagoMapState.open && tagoMapState.open.has(k)) boxes.forEach(b => { if (b.isConnected) b.innerHTML = html; });
+};
