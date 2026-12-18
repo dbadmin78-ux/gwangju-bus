@@ -8051,3 +8051,12 @@ function tagoSnapBuses() {
   const a0 = tagoApplyDir;
   tagoApplyDir = function () { const r = a0.apply(this, arguments); try { tagoSnapBuses(); } catch {} return r; };
 })();
+
+// 🔄 노선 화면의 「새로고침」: 노선을 다시 검색하지 않고 버스 위치만 갱신해요 (검색한 노선이 사라지지 않게)
+document.addEventListener("click", e => {
+  const btn = e.target.closest && e.target.closest('#tagoResult button[onclick^="tagoFindRoute"]');
+  if (!btn || !tagoMapState.line || !document.getElementById("tagoStopList")) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  btn.disabled = true;
+  Promise.resolve(tagoRefreshBuses()).finally(() => { btn.disabled = false; });
+}, true);
