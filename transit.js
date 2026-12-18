@@ -8430,3 +8430,31 @@ function tagoFitListHeight(first) {
     return r;
   };
 })();
+
+// 🔄 노선 화면: '새로고침' 버튼을 방면 선택(출발 방면 탭) 바로 위로 옮김
+function tagoMoveRefreshBtn() {
+  const res = document.getElementById("tagoResult");
+  if (!res) return;
+  const btn = res.querySelector('button[onclick^="tagoFindRoute"]');
+  if (!btn || btn.closest("#tagoRefBar")) return;
+  const tabs = document.getElementById("tagoDirTabs");
+  const anchor = tabs || (document.getElementById("tagoStopList") || {}).previousElementSibling;
+  if (!anchor || !anchor.parentNode) return;
+  const bar = document.createElement("div");
+  bar.id = "tagoRefBar";
+  bar.style.cssText = "display:flex;justify-content:flex-end;align-items:center;gap:8px;margin:10px 0 0;";
+  btn.classList.add("secondary");
+  btn.style.cssText = "min-height:36px;padding:6px 14px;font-weight:700;";
+  bar.appendChild(btn);
+  anchor.parentNode.insertBefore(bar, anchor);
+  // 남은 줄(지도로 보기)이 비면 여백만 남지 않게
+  const row = res.querySelector("#tagoMapBtn") && res.querySelector("#tagoMapBtn").parentNode;
+  if (row && row.children.length === 0) row.remove();
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `#tagoRefBar + #tagoDirTabs{margin-top:6px !important;}`;
+  document.head.appendChild(st);
+  const r0 = tagoRenderList;
+  tagoRenderList = function () { const r = r0.apply(this, arguments); try { tagoMoveRefreshBtn(); } catch {} return r; };
+})();
