@@ -9450,3 +9450,103 @@ planShowOnMap = async function (i) {
     return p0.call(this, which, p, label);
   };
 })();
+
+// 🚲🚶 도보·자전거 길찾기 옵션
+//  - 자전거: 자전거도로 우선 / 최단거리 / 편안한 길(오르막·차도·험한 길 피함)
+//  - 도보: 큰길 우선(골목·샛길 피함, 밝은 길) / 최단거리 / 편안한 길(계단·오르막 피함)
+//  - 공개 경로 계산(Valhalla, OpenStreetMap)으로 옵션별 경로를 계산, 안 되면 기존 방식으로
+const ROAD_OPTS = {
+  bike: [
+    ["bikeway", "🚲 자전거도로 우선", { bicycle: { bicycle_type: "Hybrid", use_roads: 0.05, cycling_speed: 15, avoid_bad_surfaces: 0.5 } }],
+    ["short", "📏 최단거리", { bicycle: { shortest: true, cycling_speed: 15 } }],
+    ["comfy", "😌 편안한 길", { bicycle: { bicycle_type: "City", use_roads: 0.1, use_hills: 0, avoid_bad_surfaces: 0.9, cycling_speed: 13 } }]
+  ],
+  foot: [
+    ["main", "🛣 큰길 우선", { pedestrian: { walkway_factor: 1.3, sidewalk_factor: 0.7, alley_factor: 4, driveway_factor: 4, use_lit: 1, step_penalty: 30 } }],
+    ["short", "📏 최단거리", { pedestrian: { shortest: true } }],
+    ["comfy", "😌 편안한 길", { pedestrian: { use_hills: 0, step_penalty: 120, walkway_factor: 0.8, alley_factor: 2, max_hiking_difficulty: 1, use_lit: 0.5 } }]
+  ]
+};
+planState.roadOpt = planState.roadOpt || { bike: "bikeway", foot: "main" };
+const VH_TYPE = { 1: ["depart"], 2: ["depart"], 3: ["depart"], 4: ["arrive"], 5: ["arrive"], 6: ["arrive"], 7: ["continue", "straight"], 8: ["continue", "straight"],
+  9: ["turn", "slight right"], 10: ["turn", "right"], 11: ["turn", "sharp right"], 12: ["turn", "uturn"], 13: ["turn", "uturn"], 14: ["turn", "sharp left"], 15: ["turn", "left"], 16: ["turn", "slight left"],
+  17: ["continue", "straight"], 18: ["turn", "slight right"], 19: ["turn", "slight left"], 20: ["turn", "slight right"], 21: ["turn", "slight left"], 22: ["continue", "straight"], 23: ["turn", "slight right"], 24: ["turn", "slight left"], 25: ["continue", "straight"],
+  26: ["roundabout", "straight"], 27: ["continue", "straight"] };
+function vhToOsrm(trip) {
+  const leg = trip.legs[0], g = vhDecode(leg.shape);
+  const steps = (leg.maneuvers || []).map(m => {
+    const t = VH_TYPE[m.type] || ["continue", "straight"], p = g[Math.min(m.begin_shape_index || 0, g.length - 1)];
+    return { maneuver: { type: t[0], modifier: t[1], location: [p[1], p[0]], exit: m.roundabout_exit_count }, name: (m.street_names || [])[0] || "", distance: m.length * 1000, duration: m.time };
+  });
+  return { distance: trip.summary.length * 1000, duration: trip.summary.time, geometry: { type: "LineString", coordinates: g.map(([a, b]) => [b, a]) }, legs: [{ steps }] };
+}
+async function vhRoadRoutes(mode, s, e, opt) {
+  const o = (ROAD_OPTS[mode] || []).find(x => x[0] === opt);
+  if (!o) throw new Error("옵션 없음");
+  const costing = mode === "bike" ? "bicycle" : "pedestrian";
+  const body = { locations: [{ lat: s.lat, lon: s.lng }, { lat: e.lat, lon: e.lng }], costing, costing_options: o[2], directions_options: { language: "ko-KR" }, alternates: 1 };
+  const wait = Math.max(0, vhLast + 700 - Date.now()); vhLast = Date.now() + wait;
+  if (wait) await new Promise(r => setTimeout(r, wait));
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const j = await (await fetch(`${VH_URL}/route`, { method: "POST", body: JSON.stringify(body), signal: ctl.signal })).json();
+    if (!j.trip) throw new Error((j && j.error) || "경로 없음");
+    return [j.trip, ...(j.alternates || []).map(a => a.trip)].filter(Boolean).map(vhToOsrm);
+  } finally { clearTimeout(t); }
+}
+(() => {
+  const f0 = roadFetch;
+  roadFetch = function (mode, s, e) {
+    if (mode !== "foot" && mode !== "bike") return f0.apply(this, arguments);
+    const opt = planState.roadOpt[mode];
+    const key = `${mode}:${opt}:${s.lat.toFixed(5)},${s.lng.toFixed(5)}:${e.lat.toFixed(5)},${e.lng.toFixed(5)}`;
+    if (roadCache.has(key)) return roadCache.get(key);
+    const p = vhRoadRoutes(mode, s, e, opt).catch(() => f0(mode, s, e));
+    roadCache.set(key, p);
+    p.catch(() => roadCache.delete(key));
+    return p;
+  };
+  const st = document.createElement("style");
+  st.textContent = `.road-opts{display:flex;gap:6px;margin:0 0 10px;flex-wrap:wrap;}
+.road-opts button{flex:1;min-width:92px;border:1.5px solid var(--border,#dee2e6);background:#fff;color:#111827;border-radius:18px;padding:7px 8px;font-size:13.5px;font-weight:700;cursor:pointer;}
+.road-opts button.on{background:#1d4ed8;border-color:#1d4ed8;color:#fff;}`;
+  document.head.appendChild(st);
+  const r0 = roadRender;
+  roadRender = function (mode, routes) {
+    const out = r0.apply(this, arguments);
+    const opts = ROAD_OPTS[mode];
+    const box = document.getElementById("roadResult");
+    if (opts && box) {
+      const cur = planState.roadOpt[mode];
+      const bar = document.createElement("div");
+      bar.className = "road-opts";
+      bar.innerHTML = opts.map(([k, nm]) => `<button type="button" data-opt="${k}" class="${k === cur ? "on" : ""}">${nm}</button>`).join("");
+      bar.querySelectorAll("[data-opt]").forEach(b => b.onclick = () => { planState.roadOpt[mode] = b.dataset.opt; findShortestRoute(); });
+      const head = box.querySelector(".nv-head");
+      if (head) head.insertAdjacentElement("afterend", bar); else box.prepend(bar);
+      const nm = (opts.find(o => o[0] === cur) || [])[1];
+      const tag = box.querySelector('.nv-card[data-road="0"] .nv-tags span');
+      if (tag && nm) tag.textContent = nm.replace(/^\S+\s/, "");
+    }
+    return out;
+  };
+})();
+// 🕘 최근 길찾기: 처음엔 목록을 숨기고 「최근 길찾기 보기」를 누르면 열림, 「닫기」로 다시 숨김
+(() => {
+  planState.histOpen = false;
+  const h0 = planHistoryRender;
+  planHistoryRender = function () {
+    const out = h0.apply(this, arguments);
+    const box = document.getElementById("planHistory");
+    if (!box || !box.innerHTML.trim()) return out;
+    const n = planHistLoad().length;
+    if (!planState.histOpen) {
+      box.innerHTML = `<button type="button" class="btn secondary small" style="margin:10px 0 4px;" onclick="planState.histOpen=true;planHistoryRender()">🕘 최근 길찾기 보기 <span class="muted" style="font-weight:400;">(${n}개)</span></button>`;
+    } else {
+      const btns = box.querySelector("span[style*='display:flex; gap:6px']");
+      if (btns && !btns.querySelector(".ph-close")) btns.insertAdjacentHTML("beforeend", `<button type="button" class="btn secondary small ph-close" onclick="planState.histOpen=false;planHistoryRender()">닫기 ✕</button>`);
+    }
+    return out;
+  };
+  try { planHistoryRender(); } catch {}
+})();
