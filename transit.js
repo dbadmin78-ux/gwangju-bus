@@ -9319,3 +9319,134 @@ roadShowOnMap = function (i) {
   };
   if (planState.net) planState.net = null;
 })();
+
+// 🚏 길찾기(대중교통) 지도: 경로 위 정류장을 누르면 오는 버스 번호·도착 시간(대기 시간)을 실시간으로 보여 줌
+//    이번 경로에서 탈 버스는 맨 위에 파란 바탕 + 「탈 버스」로 표시
+// 📌 출발지·도착지 고정: 한 번 정하면 지도를 눌러도 바뀌지 않음 → 「🟢 출발지 찍기」·「🔴 도착지 찍기」를 누른 뒤에만 바꿀 수 있음
+planShowOnMap = async function (i) {
+  const j = planState.results[i];
+  if (!j || !planEnsureMap()) return;
+  const tok = planState.__drawTok = (planState.__drawTok || 0) + 1;
+  const lay = planState.layer;
+  const pts = [];
+  let S = [planState.start.lat, planState.start.lng], E = [planState.end.lat, planState.end.lng];
+  const ll = s => stopLatLng(s);
+  // 버스 구간 경로를 먼저 계산 (공식 경로 파일은 미리 받아 둬서 바로 끝나요)
+  const legs = j.legs || [];
+  const busPaths = await Promise.all(legs.map(l => l.type === "bus" ? planBusPath(l) : null));
+  if (tok !== planState.__drawTok) return;
+  lay.clearLayers();
+  if (j.hub) {
+    const H = [j.hub.lat, j.hub.lng];
+    if (j.hubSide === "end") E = H; else S = H;
+    L.marker(H, { icon: L.divIcon({ className: "", html: `<div style="background:#7c3aed;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;">🚉 ${esc(j.hub.name)}</div>`, iconAnchor: [0, 22] }) }).addTo(lay);
+  }
+  const walks = [];
+  const walkLine = (a, b) => {
+    if (!a || !b) return;
+    const pl = L.polyline([a, b], { color: "#4b5563", weight: 6, opacity: 0.95, dashArray: "1 10", lineCap: "round" }).addTo(lay);
+    walks.push({ pl, a, b }); pts.push(a, b);
+  };
+  if (j.walkOnly) walkLine(S, E);
+  if (j.taxiOnly) { L.polyline([S, E], { color: "#f59e0b", weight: 6, opacity: 0.95 }).addTo(lay); L.polyline([S, E], { color: "#fff", weight: 2.5, dashArray: "8 9", interactive: false }).addTo(lay); pts.push(S, E); }
+  const colors = ["#2563eb", "#f97316", "#9333ea"];
+  let bi = 0, chk = { ok: 0, n: 0 };
+  legs.forEach((l, li) => {
+    if (l.type === "access") walkLine(S, ll(l.stop));
+    else if (l.type === "egress") walkLine(ll(l.stop), E);
+    else if (l.type === "xfer") walkLine(ll(l.from), ll(l.to));
+    else if (l.type === "bus") {
+      const sub = isSub(l.ln), c = typeof planLineColor === "function" ? planLineColor(l.ln) : (sub ? "#16a34a" : colors[bi++ % colors.length]), nm = lineName(l.ln);
+      const bp = busPaths[li] || { path: l.stops.map(ll).filter(Boolean), ok: 0, n: 0 };
+      chk.ok += bp.ok; chk.n += bp.n;
+      const path = bp.path;
+      L.polyline(path, { color: "#fff", weight: sub ? 12 : 10, opacity: 0.95 }).addTo(lay);
+      L.polyline(path, { color: c, weight: sub ? 8 : 6, opacity: 0.95 }).addTo(lay).bindTooltip(nm, { sticky: true });
+      L.polyline(path, { color: "#fff", weight: 2.5, opacity: 0.95, dashArray: "8 9", lineCap: "butt", interactive: false }).addTo(lay);
+      const sv = l.stops.filter(st => stopLatLng(st));
+      const sp = sv.map(st => stopLatLng(st));
+      // 정류장을 누르면: 이 정류장에 오는 버스 번호·도착 시간(실시간), 이번 경로에서 탈 버스는 맨 위에 표시
+      const bindStop = (mk, st, role) => {
+        if (sub) { mk.bindPopup(`<strong>${esc(st.BUSSTOP_NAME)}</strong><br>${esc(nm)} ${role === "board" ? "타는 곳" : role === "alight" ? "내리는 곳" : "지나는 역"}<br><span class="muted">배차 약 8분 (실시간 정보 없음)</span>`); return mk; }
+        mk.bindPopup(() => stopPopupHtml(st), { minWidth: 290, maxWidth: 320, autoPanPadding: [20, 20] });
+        mk.on("popupopen", () => { planState.__popLine = l.ln.line; const m = document.getElementById("planMap"); if (m) m.dataset.role = role; });
+        mk.on("popupclose", () => { planState.__popLine = null; });
+        return mk;
+      };
+      sp.forEach((p, x) => { if (x > 0 && x < sp.length - 1) bindStop(L.circleMarker(p, { radius: 5, color: c, fillColor: "#fff", fillOpacity: 1, weight: 2.5 }).addTo(lay), sv[x], "mid"); });
+      const a = sp[0], b = sp[sp.length - 1];
+      if (a && !sub && typeof busSignIcon === "function") bindStop(L.marker(a, { icon: busSignIcon(c, true), zIndexOffset: 300 }).addTo(lay), sv[0], "board");
+      if (b && !sub && typeof busSignIcon === "function") bindStop(L.marker(b, { icon: busSignIcon("#374151", false), zIndexOffset: 300 }).addTo(lay), sv[sv.length - 1], "alight");
+      if (a) bindStop(L.marker(a, { icon: L.divIcon({ className: "", html: `<div style="background:${c};color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;cursor:pointer;">${sub ? "🚇" : "🚏"} ${esc(nm)} 타기</div>`, iconAnchor: [-14, 36] }) }).addTo(lay), sv[0], "board");
+      if (b) bindStop(L.marker(b, { icon: L.divIcon({ className: "", html: `<div style="background:#111827;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;white-space:nowrap;cursor:pointer;">🔔 내리기</div>`, iconAnchor: [-10, 30] }) }).addTo(lay), sv[sv.length - 1], "alight");
+      pts.push(...path);
+    }
+  });
+  planState.pathCheck = chk;
+  if (pts.length) planState.map.fitBounds(pts, { padding: [30, 30] });
+  document.querySelectorAll("[data-plan-card]").forEach(c => { const on = c.dataset.planCard === String(i); if (c.classList.contains("nv-card")) c.classList.toggle("sel", on); else c.style.boxShadow = on ? "0 0 0 2px var(--primary)" : ""; });
+  if (planState.scrollOnShow) $("planMap").scrollIntoView({ behavior: "smooth", block: "center" });
+  planState.scrollOnShow = true;
+  // 걷는 구간은 뒤이어 실제 보행 경로로 바꿔요 (다른 경로를 누르면 중단)
+  for (const w of walks) {
+    if (tok !== planState.__drawTok) return;
+    try { const g = await planWalkPath(w.a, w.b); if (g && tok === planState.__drawTok) w.pl.setLatLngs(g); } catch {}
+  }
+};
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+#planMap[data-role="board"] .nvs-row.me .nvs-no::after{content:" 탈 버스";font-size:11px;font-weight:800;color:#fff;background:#1f6feb;border-radius:4px;padding:1px 5px;margin-left:6px;vertical-align:2px;}
+#planMap[data-role="mid"] .nvs-row.me .nvs-no::after{content:" 타고 가는 버스";font-size:11px;font-weight:800;color:#1f6feb;margin-left:4px;}
+#planMap[data-role="alight"] .nvs-row.me .nvs-no::after{content:" 내릴 버스";font-size:11px;font-weight:800;color:#111827;margin-left:4px;}
+.plan-lock-toast{position:absolute;left:50%;top:12px;transform:translateX(-50%);z-index:1000;background:rgba(17,24,39,.92);color:#fff;font-size:13px;font-weight:600;padding:8px 14px;border-radius:10px;box-shadow:0 2px 8px rgba(0,0,0,.25);pointer-events:none;white-space:nowrap;max-width:92%;overflow:hidden;text-overflow:ellipsis;}
+#planPickStart.armed,#planPickEnd.armed{box-shadow:0 0 0 3px rgba(31,111,235,.35);}`;
+  document.head.appendChild(st);
+  const r0 = nvsRowsHtml;
+  nvsRowsHtml = function (list, cur, stopId) {
+    if (planState.__popLine && stopId != null && document.querySelector(`#planMap .leaflet-popup [data-popup-arrive="${CSS.escape(String(stopId))}"]`)) cur = planState.__popLine;
+    return r0.call(this, list, cur, stopId);
+  };
+  // ----- 출발지·도착지 고정 -----
+  planState.armed = null;
+  const toast = msg => {
+    const box = document.getElementById("planMap"); if (!box) return;
+    let t = box.querySelector(".plan-lock-toast");
+    if (!t) { t = document.createElement("div"); t.className = "plan-lock-toast"; box.appendChild(t); }
+    t.textContent = msg; t.style.display = "";
+    clearTimeout(t._h); t._h = setTimeout(() => { t.style.display = "none"; }, 2600);
+  };
+  const markBtns = () => {
+    const a = document.getElementById("planPickStart"), b = document.getElementById("planPickEnd");
+    if (a) a.classList.toggle("armed", planState.armed === "start");
+    if (b) b.classList.toggle("armed", planState.armed === "end");
+  };
+  // 버튼을 직접 눌렀을 때만 '바꾸기' 상태가 됨
+  document.addEventListener("click", e => {
+    const b = e.target.closest && e.target.closest("#planPickStart, #planPickEnd");
+    if (!b) return;
+    planState.armed = b.id === "planPickStart" ? "start" : "end";
+    setTimeout(() => { markBtns(); toast(planState.armed === "start" ? "지도에서 새 출발지를 눌러 주세요" : "지도에서 새 도착지를 눌러 주세요"); }, 0);
+  }, true);
+  const e0 = planEnsureMap;
+  planEnsureMap = function () {
+    const ok = e0.apply(this, arguments);
+    const m = planState.map;
+    if (ok && m && !m.__lockHook) { m.__lockHook = true; m.on("preclick", () => { planState.__mapClickAt = Date.now(); }); }
+    return ok;
+  };
+  const p0 = planSetPoint;
+  planSetPoint = function (which, p, label) {
+    const fromMap = !label && planState.__mapClickAt && Date.now() - planState.__mapClickAt < 80;
+    if (fromMap) {
+      planState.__mapClickAt = 0;
+      if (planState.armed) which = planState.armed;
+      else if (planState.start && planState.end) {
+        toast("📌 출발·도착이 고정돼 있어요. 바꾸려면 「🟢 출발지 찍기」·「🔴 도착지 찍기」를 먼저 누르세요");
+        return;
+      } else if (planState[which]) which = planState.start ? "end" : "start";
+      planState.armed = null; markBtns();
+    }
+    return p0.call(this, which, p, label);
+  };
+})();
