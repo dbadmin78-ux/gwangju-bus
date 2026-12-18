@@ -8915,3 +8915,14 @@ tagoLoadArr = async function (k) {
   }
   if (tagoMapState.open && tagoMapState.open.has(k)) boxes.forEach(b => { if (b.isConnected) b.innerHTML = html; });
 };
+
+// 🚌 왼쪽 목록 버스 표시 모양을 네이버와 더 비슷하게 (파란 사각 아이콘 + 번호 말풍선)
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+#tagoStopList .tg-segbus{left:54px !important;width:28px !important;height:28px !important;}
+#tagoStopList .tg-segbus .ic{width:28px !important;height:28px !important;border-radius:6px !important;border:none !important;box-shadow:0 1px 3px rgba(0,0,0,.25) !important;}
+#tagoStopList .tg-segbus .ic svg{width:17px !important;height:17px !important;}
+#tagoStopList .tg-segbus .lb{right:calc(100% + 6px) !important;font-size:12.5px !important;font-weight:500 !important;color:#333 !important;border-color:#bfc5cc !important;border-radius:5px !important;padding:1px 6px !important;box-shadow:none !important;}`;
+  document.head.appendChild(st);
+})();
