@@ -7990,3 +7990,64 @@ tagoArrows = function (lay, path, color, every) {
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 L11 9 L6 7 L1 9 Z" fill="${color}" stroke="${color}" stroke-width="1" stroke-linejoin="round"/></svg></div>` }) }).addTo(lay);
   }
 };
+
+// 🚌 버스 아이콘을 노선 선 위에 딱 붙여 표시 (정류장 사이 직선이 아니라 실제 노선 경로를 따라 위치 계산)
+function tagoSnapBuses() {
+  const m = tagoMapState.map, L2 = tagoMapState.dirLayers, stops = tagoMapState.stops || [], buses = tagoMapState.last || [];
+  if (!m || !L2 || !stops.length) return;
+  const turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+  const cs = Math.cos(35.15 * Math.PI / 180), M = 111320;
+  const cache = {};
+  const prep = d => {
+    if (cache[d]) return cache[d];
+    const g = L2[d]; if (!g || !g.road) return null;
+    const path = g.line.getLatLngs().map(p => [p.lat, p.lng]);
+    const P = path.map(p => [p[1] * M * cs, p[0] * M]);
+    const cum = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+    return (cache[d] = { path, P, cum });
+  };
+  const proj = (c, p, from) => {
+    const x = p[1] * M * cs, y = p[0] * M;
+    let best = 1e12, at = 0;
+    for (let i = from || 0; i < c.P.length - 1; i++) {
+      const [x1, y1] = c.P[i], [x2, y2] = c.P[i + 1], dx = x2 - x1, dy = y2 - y1, LL = dx * dx + dy * dy;
+      let t = LL ? ((x - x1) * dx + (y - y1) * dy) / LL : 0; t = Math.max(0, Math.min(1, t));
+      const dd = Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+      if (dd < best) { best = dd; at = c.cum[i] + t * Math.sqrt(LL); }
+      if (dd > best + 3000) break;
+    }
+    return { at, d: best };
+  };
+  const pointAt = (c, s) => {
+    let i = 1; while (i < c.cum.length - 1 && c.cum[i] < s) i++;
+    const s0 = c.cum[i - 1], s1 = c.cum[i], t = s1 > s0 ? (s - s0) / (s1 - s0) : 0;
+    return [c.path[i - 1][0] + (c.path[i][0] - c.path[i - 1][0]) * t, c.path[i - 1][1] + (c.path[i][1] - c.path[i - 1][1]) * t];
+  };
+  const bySeq = new Map(stops.map((s, k) => [String(s.SEQ), k]));
+  buses.forEach((b, i) => {
+    const mk = (tagoMapState.buses || [])[i];
+    if (!mk || !mk.setLatLng) return;
+    let k = bySeq.get(String(b.SEQ));
+    if (k === undefined) k = stops.findIndex(s => String(s.BUSSTOP_ID) === String(b.CURR_STOP_ID));
+    if (k < 0) return;
+    const d = hasTurn && k >= turn ? 1 : 0;
+    const c = prep(d); if (!c) return;
+    const p0 = stopLatLng(stops[k]); if (!p0) return;
+    const A = proj(c, p0);
+    if (A.d > 80) return;
+    const n = stops[k + 1] && (d === 0 ? k + 1 <= turn : true) ? stopLatLng(stops[k + 1]) : null;
+    let s = A.at;
+    if (n) { const B = proj(c, n); if (B.d <= 80 && B.at > A.at) s = A.at + (B.at - A.at) * 0.3; }
+    mk.setLatLng(pointAt(c, s));
+  });
+}
+(() => {
+  // 버스 아이콘은 노선 선 바로 위, 가장 앞에
+  const st = document.createElement("style");
+  st.textContent = `#tagoMap .leaflet-marker-pane .tago-bus-mk{z-index:2000 !important;}`;
+  document.head.appendChild(st);
+  const d0 = tagoDrawBuses;
+  tagoDrawBuses = function () { const r = d0.apply(this, arguments); try { tagoSnapBuses(); } catch {} return r; };
+  const a0 = tagoApplyDir;
+  tagoApplyDir = function () { const r = a0.apply(this, arguments); try { tagoSnapBuses(); } catch {} return r; };
+})();
