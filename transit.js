@@ -9791,3 +9791,242 @@ VH_TYPE[5] = ["arrive", "right"]; VH_TYPE[6] = ["arrive", "left"]; VH_TYPE[2] = 
     return out;
   };
 })();
+
+// 🚦 자동차: 「덜 막히는 길」 코스 — 국가교통정보센터 실시간 도로 속도로 후보 경로들을 검증해서 가장 덜 막히는 길을 골라요
+//  - 후보: 빠른 길(OSRM, 다른 길 2개 포함) + 큰길 우선·최단거리·기본 계산 경로(각 다른 길 포함)
+//  - 각 후보를 50m씩 나눠 같은 방향의 실시간 도로 구간 속도와 맞춰 보고, 실제 걸릴 시간과 원활·서행·정체 비율을 계산
+//  - 실시간 시간이 가장 짧고 정체가 적은 길을 「덜 막히는 길」로, 모든 코스 버튼에 실시간 예상 시간·혼잡 막대를 표시
+ROAD_OPTS.car.push(["free", "🚦 덜 막히는 길", { auto: {} }]);
+const TRF_CACHE = { at: 0, key: "", spd: null };
+async function trfLoad(bounds) {
+  const b = bounds.pad(0.05);
+  const key = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map(v => v.toFixed(3)).join(",");
+  if (TRF_CACHE.key === key && Date.now() - TRF_CACHE.at < 4 * 60000) return TRF_CACHE.spd;
+  const k = await itsKey();
+  const u = `https://openapi.its.go.kr:9443/trafficInfo?apiKey=${k}&type=all&drcType=all&minX=${b.getWest().toFixed(5)}&maxX=${b.getEast().toFixed(5)}&minY=${b.getSouth().toFixed(5)}&maxY=${b.getNorth().toFixed(5)}&getType=json`;
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 15000);
+  const ue = `https://openapi.its.go.kr:9443/eventInfo?apiKey=${k}&type=all&eventType=all&minX=${b.getWest().toFixed(5)}&maxX=${b.getEast().toFixed(5)}&minY=${b.getSouth().toFixed(5)}&maxY=${b.getNorth().toFixed(5)}&getType=json`;
+  const [j, je] = await Promise.all([fetch(u, { signal: ctl.signal }).then(r => r.json()).finally(() => clearTimeout(tm)), fetch(ue).then(r => r.json()).catch(() => null), trLoadGeo(b)]);
+  // 돌발상황(사고·공사·통제 등): 링크 번호와 위치
+  const ev = new Map(), evPts = [];
+  ((je && je.body && je.body.items) || []).forEach(x => {
+    const t = `${x.eventType || ""} ${x.eventDetailType || ""}`;
+    if (!/사고|공사|통제|낙하물|고장|재해|행사|집회/.test(t)) return;
+    const p = [+x.coordY, +x.coordX]; if (!p[0] || !p[1]) return;
+    const e = { id: String(x.linkId || ""), p, type: x.eventType || "돌발", msg: String(x.message || "").replace(/<[^>]*>/g, "").replace(/^::/, "").slice(0, 80), road: x.roadName || "" };
+    if (e.id) ev.set(e.id, e); evPts.push(e);
+  });
+  const spd = new Map();
+  ((j.body && j.body.items) || []).forEach(x => { const sp = +x.speed; if (sp >= 0) spd.set(String(x.linkId), sp); });
+  // 링크 선분 격자 색인 (방향 포함)
+  const G = 0.002, grid = new Map(), cs = Math.cos(35.15 * Math.PI / 180);
+  trLinkGeo.forEach((g, id) => {
+    if (!spd.has(id)) return;
+    g.lines.forEach(ln => {
+      for (let i = 0; i < ln.length - 1; i++) {
+        const a = ln[i], c = ln[i + 1];
+        const seg = { id, a, c, brg: Math.atan2((c[1] - a[1]) * cs, c[0] - a[0]) };
+        const cells = new Set();
+        for (let y = Math.floor(Math.min(a[0], c[0]) / G); y <= Math.floor(Math.max(a[0], c[0]) / G); y++)
+          for (let x = Math.floor(Math.min(a[1], c[1]) / G); x <= Math.floor(Math.max(a[1], c[1]) / G); x++) cells.add(`${y}:${x}`);
+        cells.forEach(cc => { if (!grid.has(cc)) grid.set(cc, []); grid.get(cc).push(seg); });
+      }
+    });
+  });
+  TRF_CACHE.at = Date.now(); TRF_CACHE.key = key; TRF_CACHE.spd = { spd, grid, G, cs, n: spd.size, ev, evPts };
+  return TRF_CACHE.spd;
+}
+// 경로의 실시간 예상 시간(초)과 원활·서행·정체 거리
+function trfScore(route, T) {
+  const ll = route.geometry.coordinates.map(([x, y]) => [y, x]);
+  const M = 111320, cs = T.cs;
+  let sec = 0, matched = 0, total = 0; const lv = [0, 0, 0], jam = [], evHit = new Set();
+  for (let i = 0; i < ll.length - 1; i++) {
+    const p = ll[i], q = ll[i + 1];
+    const L0 = Math.hypot((q[0] - p[0]) * M, (q[1] - p[1]) * M * cs); if (L0 < 0.5) continue;
+    const brg = Math.atan2((q[1] - p[1]) * cs, q[0] - p[0]);
+    const n = Math.max(1, Math.ceil(L0 / 50));
+    for (let k = 0; k < n; k++) {
+      const t = (k + 0.5) / n, y = p[0] + (q[0] - p[0]) * t, x = p[1] + (q[1] - p[1]) * t, len = L0 / n;
+      total += len;
+      let best = null, bd = 22;
+      const cy = Math.floor(y / T.G), cx = Math.floor(x / T.G);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) (T.grid.get(`${cy + dy}:${cx + dx}`) || []).forEach(s => {
+        let db = Math.abs(s.brg - brg); if (db > Math.PI) db = 2 * Math.PI - db;
+        if (db > 0.7) return; // 같은 방향(약 40° 이내)만
+        const ax = s.a[1] * M * cs, ay = s.a[0] * M, bx = s.c[1] * M * cs, by = s.c[0] * M, px = x * M * cs, py = y * M;
+        const vx = bx - ax, vy = by - ay, LL = vx * vx + vy * vy;
+        let u = LL ? ((px - ax) * vx + (py - ay) * vy) / LL : 0; u = Math.max(0, Math.min(1, u));
+        const d = Math.hypot(px - (ax + u * vx), py - (ay + u * vy));
+        if (d < bd) { bd = d; best = s; }
+      });
+      if (best) {
+        const sp = Math.max(4, T.spd.get(best.id)), g = trLinkGeo.get(best.id);
+        sec += len / (sp / 3.6); matched += len; const l2 = trLevel(sp, g ? g.max : 0); lv[l2] += len;
+        if (l2 === 2) jam.push([y, x]);
+        if (T.ev && T.ev.has(best.id)) evHit.add(best.id);
+      } else sec += len / (25 / 3.6); // 실시간 정보 없는 골목·작은 길: 시속 25km
+      // 링크 번호가 없는 돌발상황은 위치로(40m 안)
+      if (T.evPts) T.evPts.forEach(e => { if (!evHit.has(e.id || e.p.join()) && Math.abs(e.p[0] - y) < 0.0004 && Math.abs(e.p[1] - x) < 0.0005) evHit.add(e.id || e.p.join()); });
+    }
+  }
+  return { sec: sec + 60, total, matched, lv, jam, ev: evHit.size };
+}
+(() => {
+  const f9 = roadFetch;
+  const osrmAlts = async (s, e) => {
+    const r = await fetch(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${s.lng},${s.lat};${e.lng},${e.lat}?overview=full&geometries=geojson&steps=true&alternatives=3&approaches=unrestricted;curb`);
+    const j = await r.json(); return j.code === "Ok" ? j.routes : [];
+  };
+  const FREE = new Map();
+  roadFetch = async function (mode, s, e) {
+    if (mode !== "car") return f9.apply(this, arguments);
+    const wantFree = planState.roadOpt.car === "free";
+    // 실시간 교통·다른 길 후보는 코스 계산과 동시에 미리 받아요 (속도)
+    const key0 = `${s.lat.toFixed(5)},${s.lng.toFixed(5)}:${e.lat.toFixed(5)},${e.lng.toFixed(5)}`;
+    const fresh = FREE.get(key0) && Date.now() - FREE.get(key0).at <= 4 * 60000;
+    const trfP = fresh ? null : trfLoad(L.latLngBounds([[s.lat, s.lng], [e.lat, e.lng]]).pad(0.4)).catch(() => null);
+    const oaP = fresh ? null : osrmAlts(s, e).catch(() => []);
+    if (wantFree) planState.roadOpt.car = "main";
+    const base = await f9.call(this, mode, s, e); // [큰길, 최단] (코스 계산·검증은 앞 단계)
+    if (wantFree) planState.roadOpt.car = "free";
+    // 다른 이동수단 계산이 동시에 끝나도 섞이지 않게, 이 결과에서 코스를 다시 모아요
+    const cs = {};
+    base.forEach(r => { if (r.__course && !cs[r.__course]) cs[r.__course] = { route: r, same: r.__same || null }; });
+    const rc = { mode: "car", cs, order: [] };
+    const key = `${s.lat.toFixed(5)},${s.lng.toFixed(5)}:${e.lat.toFixed(5)},${e.lng.toFixed(5)}`;
+    try {
+      let fr = FREE.get(key);
+      if (!fr || Date.now() - fr.at > 4 * 60000) {
+        const oa = (oaP ? await oaP : await osrmAlts(s, e).catch(() => [])) || [];
+        const pool = [...base, ...oa].filter(Boolean);
+        const bb = L.latLngBounds(pool.flatMap(r => r.geometry.coordinates.map(([x, y]) => [y, x])));
+        const T = (trfP && await trfP) || await trfLoad(bb);
+        if (!T || !T.n) throw new Error("실시간 교통 정보 없음");
+        const sh = (rc.cs.short || rc.cs.main).route;
+        pool.forEach(r => { r.__trf = trfScore(r, T); });
+        // 정체·사고 구간을 막아 둔 상태로 한 번 더 계산 → 막히는 곳을 돌아가는 길 후보
+        const near = (p, q) => Math.abs(p[0] - q.lat) < 0.0015 && Math.abs(p[1] - q.lng) < 0.0018;
+        // 정체 구간은 이어진 덩어리마다 가운데 한 곳만 막아요 (계산 서버 제한: 다각형 꼭짓점 100개·둘레 10km)
+        const spots = new Map();
+        (T.evPts || []).forEach(ev => { if (!near(ev.p, s) && !near(ev.p, e) && bb.pad(0.1).contains(ev.p)) spots.set(ev.p.join(), ev.p); });
+        pool.slice(0, 4).forEach(r => {
+          let cl = [];
+          const flush = () => { if (cl.length) { const p = cl[Math.floor(cl.length / 2)]; const k2 = `${Math.round(p[0] / 0.002)}:${Math.round(p[1] / 0.002)}`; if (!spots.has(k2) && !near(p, s) && !near(p, e)) spots.set(k2, p); } cl = []; };
+          r.__trf.jam.forEach(p => { const q = cl[cl.length - 1]; if (q && (Math.abs(q[0] - p[0]) > 0.0009 || Math.abs(q[1] - p[1]) > 0.0011)) flush(); cl.push(p); });
+          flush();
+        });
+        const polys = [...spots.values()].slice(0, 19).map(([la, lo]) => { const d = 0.0003, dl = 0.00036; return [[lo - dl, la - d], [lo + dl, la - d], [lo + dl, la + d], [lo - dl, la + d], [lo - dl, la - d]]; });
+        let avoid = [];
+        if (polys.length) {
+          try {
+            const body = { locations: [{ lat: s.lat, lon: s.lng }, { lat: e.lat, lon: e.lng, preferred_side: "same" }], costing: "auto", exclude_polygons: polys, directions_options: { language: "ko-KR" }, alternates: 1 };
+            const wait = Math.max(0, vhLast + 700 - Date.now()); vhLast = Date.now() + wait;
+            if (wait) await new Promise(r => setTimeout(r, wait));
+            const j = await (await fetch(`${VH_URL}/route`, { method: "POST", body: JSON.stringify(body) })).json();
+            if (j.trip) avoid = [j.trip, ...(j.alternates || []).map(a => a.trip)].filter(Boolean).map(vhToOsrm);
+          } catch {}
+          avoid.forEach(r => { r.__trf = trfScore(r, T); r.__avoid = true; });
+        }
+        const all = [...pool, ...avoid];
+        // 덜 막히는 정도 점수: 실시간 걸리는 시간 + 정체 1km당 3분 + 서행 1km당 40초 + 사고·공사 1곳당 5분
+        const score = r => r.__trf.sec + r.__trf.lv[2] * 0.18 + r.__trf.lv[1] * 0.04 + r.__trf.ev * 300;
+        const nearOk = r => r.distance <= Math.max(sh.distance * 1.6, sh.distance + 2000);
+        const best = all.filter(nearOk).sort((a, b) => score(a) - score(b))[0];
+        const worst = [...base].sort((a, b) => score(b) - score(a))[0];
+        fr = { at: Date.now(), best, base, spots: spots.size, cmp: worst && worst !== best ? { jam: worst.__trf.lv[2], ev: worst.__trf.ev } : null };
+        FREE.set(key, fr);
+      }
+      const same = ["main", "short"].find(o => rc.cs[o] && (rc.cs[o].route === fr.best || (roadOverlap(rc.cs[o].route, fr.best) >= 0.85 && roadOverlap(fr.best, rc.cs[o].route) >= 0.85)));
+      rc.cs.free = { route: fr.best, same: same || null, cmp: fr.cmp, spots: fr.spots };
+      ["main", "short"].forEach(o => { if (rc.cs[o] && !rc.cs[o].route.__trf && TRF_CACHE.spd) rc.cs[o].route.__trf = trfScore(rc.cs[o].route, TRF_CACHE.spd); });
+      planState.trfAt = TRF_CACHE.at;
+    } catch (err) { rc.cs.free = null; planState.trfErr = err.message || "실시간 교통 정보 없음"; }
+    const sel = planState.roadOpt.car;
+    const order = [sel, ...["main", "short", "free"].filter(o => o !== sel)];
+    rc.order = order;
+    const seen = [];
+    order.forEach(o => { const c = rc.cs[o]; if (!c || seen.includes(c.route)) return; c.route.__course = o; seen.push(c.route); });
+    seen.__rc = rc; planState.roadCourse = rc;
+    return seen;
+  };
+  const st = document.createElement("style");
+  st.textContent = `.trf-bar{display:flex;height:6px;border-radius:3px;overflow:hidden;margin-top:4px;background:#e9ecef;}
+.trf-bar i{display:block;height:100%;}
+.trf-note{font-size:12px;color:#5d6876;margin:-4px 0 10px;line-height:1.5;}`;
+  document.head.appendChild(st);
+  const rtMin = r => r.__trf ? Math.round(r.__trf.sec / 60) : Math.round(r.duration / 60 * 1.15) + 2;
+  const bar = r => {
+    if (!r.__trf) return "";
+    const [a, b, c] = r.__trf.lv, u = Math.max(1, r.__trf.total - a - b - c), t = a + b + c + u;
+    return `<div class="trf-bar" title="원활·서행·정체·정보 없음"><i style="width:${a / t * 100}%;background:#12b886"></i><i style="width:${b / t * 100}%;background:#fd7e14"></i><i style="width:${c / t * 100}%;background:#e03131"></i><i style="width:${u / t * 100}%;background:#ced4da"></i></div>`;
+  };
+  const r9 = roadRender;
+  roadRender = function (mode, routes) {
+    if (routes && routes.__rc) planState.roadCourse = routes.__rc;
+    const out = r9.apply(this, arguments);
+    if (mode !== "car") return out;
+    const rc = routes.__rc || planState.roadCourse, box = document.getElementById("roadResult");
+    if (!rc || !box) return out;
+    const nm = k => ((ROAD_OPTS.car.find(o => o[0] === k) || [])[1] || "").replace(/^\S+\s/, "");
+    box.querySelectorAll(".road-opts [data-opt]").forEach(b => {
+      const c = rc.cs[b.dataset.opt];
+      if (!c) { if (b.dataset.opt === "free") { b.disabled = true; b.title = planState.trfErr || ""; b.innerHTML = `🚦 덜 막히는 길<div style="font-size:11.5px;font-weight:600;opacity:.85;">실시간 정보 없음</div>`; } return; }
+      b.innerHTML = `${(ROAD_OPTS.car.find(o => o[0] === b.dataset.opt) || [])[1]}<div style="font-size:11.5px;font-weight:600;opacity:.85;">${(c.route.distance / 1000).toFixed(1)}km · ${c.route.__trf ? "실시간 " : ""}${rtMin(c.route)}분</div>${bar(c.route)}`;
+    });
+    // 카드 시간도 실시간 교통 기준으로
+    routes.slice(0, 3).forEach((r, i) => {
+      const card = box.querySelector(`.nv-card[data-road="${i}"]`); if (!card || !r.__trf) return;
+      const min = rtMin(r), arr = new Date(Date.now() + min * 60000);
+      const mEl = card.querySelector(".nv-min"); if (mEl) mEl.innerHTML = `${Math.floor(min / 60) ? `${Math.floor(min / 60)}<small>시간</small> ` : ""}${min % 60}<small>분</small>`;
+      const aEl = card.querySelector(".nv-arr"); if (aEl) aEl.textContent = `${hhmm(arr)} 도착`;
+      const sub = card.querySelector(".nv-sub"); if (sub && !sub.dataset.trf) { sub.dataset.trf = 1; const [g, y, rr] = r.__trf.lv; sub.insertAdjacentHTML("beforeend", `<br>🚦 실시간 교통: 원활 ${(g / 1000).toFixed(1)}km · 서행 ${(y / 1000).toFixed(1)}km · 정체 ${(rr / 1000).toFixed(1)}km${r.__trf.ev ? ` · <b style="color:#e03131">⚠ 사고·공사 ${r.__trf.ev}곳 지남</b>` : ""}${bar(r)}`); }
+      const t = card.querySelector(".nv-tags span"); if (t && r.__course) t.textContent = nm(r.__course);
+    });
+    const cur = planState.roadOpt.car, fr = rc.cs.free;
+    const optBar = box.querySelector(".road-opts");
+    if (optBar && !box.querySelector(".trf-note")) {
+      const at = planState.trfAt ? new Date(planState.trfAt) : null;
+      const msg = !fr ? `🚦 실시간 교통 정보를 불러오지 못해 「덜 막히는 길」을 계산하지 못했어요.`
+        : fr.same ? `🚦 지금은 「${nm(fr.same)}」 코스가 가장 덜 막히는 길이에요${at ? ` (${hhmm(at)} 국가교통정보센터 실시간 속도 기준)` : ""}.`
+        : `🚦 「덜 막히는 길」은 정체 구간·사고·공사 지점을 피해서 찾은 길이에요${fr.cmp ? ` (정체 ${(fr.cmp.jam / 1000).toFixed(1)}km → ${(fr.route.__trf.lv[2] / 1000).toFixed(1)}km${fr.cmp.ev ? `, 사고·공사 ${fr.cmp.ev}곳 → ${fr.route.__trf.ev}곳` : ""})` : ""}.`;
+      const legend = ` 시간은 국가교통정보센터 실시간 도로 속도${at ? `(${hhmm(at)})` : ""}로 계산했어요. 막대: <b style="color:#12b886">원활</b>·<b style="color:#fd7e14">서행</b>·<b style="color:#e03131">정체</b>·<span style="color:#adb5bd">정보 없음</span>`;
+      optBar.insertAdjacentHTML("afterend", `<div class="trf-note">${msg}${fr ? legend : ""}</div>`);
+    }
+    return out;
+  };
+})();
+
+// 도보·자전거 결과도 화면에 그릴 때 자기 코스 정보를 쓰도록 (동시에 계산할 때 섞임 방지)
+//  + 지금 보고 있는 이동수단의 경로 계산을 먼저 (다른 수단의 미리 계산은 잠시 뒤로)
+(() => {
+  const ff = roadFetch;
+  roadFetch = async function (mode, s, e) {
+    const r = await ff.apply(this, arguments);
+    if ((mode === "foot" || mode === "bike") && Array.isArray(r) && !r.__rc && planState.roadCourse && planState.roadCourse.mode === mode) r.__rc = planState.roadCourse;
+    return r;
+  };
+  const rr = roadRender;
+  roadRender = function (mode, routes) { if (routes && routes.__rc) planState.roadCourse = routes.__rc; return rr.apply(this, arguments); };
+  const v0 = vhRoadList;
+  vhRoadList = async function (mode) { if (planState.mode !== mode) await new Promise(r => setTimeout(r, 5000)); return v0.apply(this, arguments); };
+})();
+
+// 지도: 자동차 경로를 볼 때 근처 사고·공사(돌발상황) 지점을 ⚠ 로 표시
+(() => {
+  const mm = roadShowOnMap;
+  roadShowOnMap = function (i) {
+    const out = mm.apply(this, arguments);
+    try {
+      const T = TRF_CACHE.spd, lay = planState.layer, r = (planState.roadRoutes || [])[i];
+      if (planState.mode === "car" && T && T.evPts && lay && r) {
+        const bb = L.latLngBounds(r.geometry.coordinates.map(([x, y]) => [y, x])).pad(0.15);
+        T.evPts.filter(e => bb.contains(e.p)).forEach(e => {
+          L.marker(e.p, { icon: L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13], html: `<div style="width:26px;height:26px;border-radius:50%;background:#e03131;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;color:#fff;font-size:14px;">⚠</div>` }), zIndexOffset: 500 })
+            .bindTooltip(`<b>${esc(e.type)}</b> ${esc(e.road)}<br>${esc(e.msg)}`, { direction: "top" }).addTo(lay);
+        });
+      }
+    } catch {}
+    return out;
+  };
+})();
