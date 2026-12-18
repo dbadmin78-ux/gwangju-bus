@@ -7821,3 +7821,22 @@ tagoSetDir = function (d) {
   const idle = window.requestIdleCallback || (f => setTimeout(f, 1));
   setTimeout(() => idle(go, { timeout: 5000 }), 4000);
 })();
+
+// 🚌 노선 선 안에 흰 점선을 넣어 선명하게 (고른 방면만)
+(() => {
+  const a0 = tagoApplyDir;
+  tagoApplyDir = function () {
+    a0.apply(this, arguments);
+    const L2 = tagoMapState.dirLayers, m = tagoMapState.map;
+    if (!L2 || !m) return;
+    const sel = tagoMapState.dir === "all" ? 0 : tagoMapState.dir;
+    L2.forEach((g, d) => {
+      if (!g) return;
+      const on = d === sel || L2.length === 1;
+      if (!g.inner) g.inner = L.polyline(g.line.getLatLngs(), { color: "#ffffff", weight: 2.5, opacity: 0.95, dashArray: "8 9", lineCap: "round", interactive: false });
+      else g.inner.setLatLngs(g.line.getLatLngs());
+      if (on && g.road) { if (!m.hasLayer(g.inner)) g.inner.addTo(m); g.inner.bringToFront(); }
+      else if (m.hasLayer(g.inner)) m.removeLayer(g.inner);
+    });
+  };
+})();
