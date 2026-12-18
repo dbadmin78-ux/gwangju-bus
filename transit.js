@@ -7704,3 +7704,113 @@ async function lshapeHybrid(lid, a, b, pts) {
     return res;
   };
 })();
+
+// 🚌 노선 지도: 양방향 노선을 모두 그리고, 왼쪽에서 고른 방면만 선명한 색으로 강조해요 (다른 방면은 흐린 회색)
+const TAGO_DIM = "#9aa4b2";
+function tagoPathInfoHtml(info) {
+  if (!info || !info.chk) return "";
+  const { src, chk, calc } = info, okAll = chk.far === 0;
+  const head = src === "official"
+    ? (calc ? `<b style="color:#0a7d45;">광주 BIS 공식 경로</b> <span>(빈 ${calc}구간은 도로 계산으로 이음)</span>` : `<b style="color:#0a7d45;">광주 BIS 공식 경로</b>`)
+    : `<b style="color:#b45309;">도로 기준 계산 경로(참고용)</b>`;
+  return `🛣 노선 경로: ${head} · ${okAll ? `정류장 ${chk.n}곳 모두 선 위 (최대 ${chk.worst}m) ✓` : `<span style="color:#b45309;">정류장 ${chk.n}곳 중 ${chk.far}곳이 선에서 40m 이상 떨어짐</span>`}`;
+}
+function tagoShowPathInfo() {
+  const el = document.getElementById("tagoPathSrc");
+  const d = tagoMapState.dir === "all" ? 0 : tagoMapState.dir;
+  const info = (tagoMapState.dirInfo || [])[d];
+  if (el && info) el.innerHTML = tagoPathInfoHtml(info);
+}
+// 고른 방면 강조, 나머지 흐리게
+function tagoApplyDir() {
+  const L2 = tagoMapState.dirLayers, m = tagoMapState.map;
+  if (!L2 || !m) return;
+  const sel = tagoMapState.dir === "all" ? 0 : tagoMapState.dir;
+  L2.forEach((g, d) => {
+    if (!g) return;
+    const on = d === sel || L2.length === 1;
+    g.casing.setStyle({ opacity: on ? 0.95 : 0, weight: on ? 12 : 0 });
+    g.line.setStyle({ color: on ? TAGO_DIR_COLOR[d] : TAGO_DIM, weight: on ? 7 : 5, opacity: on ? 1 : 0.55, dashArray: g.road ? null : "6 8" });
+    if (on) { if (!m.hasLayer(g.arrows)) g.arrows.addTo(m); if (!m.hasLayer(g.stops)) g.stops.addTo(m); }
+    else { if (m.hasLayer(g.arrows)) m.removeLayer(g.arrows); if (m.hasLayer(g.stops)) m.removeLayer(g.stops); }
+  });
+  const g = L2[sel];
+  if (g) { g.casing.bringToFront(); g.line.bringToFront(); }
+  tagoShowPathInfo();
+}
+tagoDrawRoute = function (line, stops) {
+  const el = document.getElementById("tagoMap");
+  if (!el || !window.L) return;
+  if (tagoMapState.map) { try { tagoMapState.map.remove(); } catch {} tagoMapState.map = null; }
+  el.classList.remove("kmap");
+  const m = L.map(el).setView([35.1595, 126.8526], 12);
+  addBaseLayers(m);
+  L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+  tagoMapState.map = m; tagoMapState.line = line; tagoMapState.stops = stops;
+  addLocateButton(m, "tago");
+  const pts = stops.map(s => stopLatLng(s));
+  const turn = tagoSplit(stops);
+  const parts = turn < stops.length - 1 ? [[0, turn], [turn, stops.length - 1]] : [[0, stops.length - 1]];
+  const lid = String(line && line.LINE_ID);
+  const all = [];
+  tagoMapState.dirInfo = [];
+  tagoMapState.dirLayers = parts.map(([a, b], d) => {
+    const path = pts.slice(a, b + 1).filter(Boolean);
+    if (path.length < 2) return null;
+    all.push(...path);
+    const g = {
+      road: false,
+      casing: L.polyline(path, { color: "#fff", weight: 12, opacity: 0.95, lineJoin: "round", interactive: false }).addTo(m),
+      line: L.polyline(path, { color: TAGO_DIR_COLOR[d], weight: 7, opacity: 1, lineJoin: "round", dashArray: "6 8" }).addTo(m),
+      arrows: L.layerGroup(),
+      stops: L.layerGroup()
+    };
+    // 선을 누르면 그 방면으로 바꿔요
+    g.line.bindTooltip(`${esc(stops[b].BUSSTOP_NAME)} 방면`, { sticky: true });
+    g.line.on("click", () => { if ((tagoMapState.dir === "all" ? 0 : tagoMapState.dir) !== d && parts.length > 1) tagoSetDir(d); });
+    // 정류장 표시
+    for (let k = a; k <= b; k++) {
+      const s = stops[k], p = pts[k];
+      if (!p) continue;
+      const key = k === a || k === b;
+      const mk = L.marker(p, { icon: busSignIcon(key ? "#111827" : TAGO_DIR_COLOR[d], key), zIndexOffset: key ? 300 : 0 }).addTo(g.stops);
+      const tag = k === 0 ? " (기점)" : k === b ? " (종점)" : k === a ? " (기점)" : "";
+      mk.bindTooltip(`${k + 1}. ${esc(s.BUSSTOP_NAME)}${tag}`, { direction: "top", offset: [0, -14] });
+      mk.bindPopup(() => stopPopupHtml(state.stationById.get(String(s.BUSSTOP_ID)) || s));
+      mk.on("popupopen", () => fillPopupArrivals(s.BUSSTOP_ID));
+    }
+    return g;
+  });
+  tagoMapState.busLayer = L.layerGroup().addTo(m);
+  tagoMapState.bounds = all; tagoMapState.userView = false;
+  tagoApplyDir();
+  if (all.length) m.fitBounds(all, { padding: [30, 30] });
+  setTimeout(tagoFit, 120);
+  setTimeout(tagoFit, 700);
+  // 실제 도로 경로(공식 경로)로 바꿔 그리기: 방면별로 차례대로
+  (async () => {
+    for (let d = 0; d < parts.length; d++) {
+      const g = tagoMapState.dirLayers[d];
+      if (!g) continue;
+      const [a, b] = parts[d];
+      let path = null;
+      try { path = await tagoRoadPath(lid, a, b, pts); } catch {}
+      if (tagoMapState.map !== m) return;
+      tagoMapState.dirInfo[d] = tagoMapState.pathInfo;
+      if (path && path.length > 1) {
+        g.road = true;
+        g.casing.setLatLngs(path); g.line.setLatLngs(path);
+        g.arrows.clearLayers(); tagoArrows(g.arrows, path, TAGO_DIR_COLOR[d], 450);
+      }
+      tagoApplyDir();
+    }
+  })();
+};
+// 방면 탭: 지도를 다시 만들지 않고 강조만 바꿔요
+tagoSetDir = function (d) {
+  tagoMapState.dir = d === "all" ? 0 : d;
+  tagoMarkDirTabs();
+  if (tagoMapState.map && tagoMapState.dirLayers) { tagoApplyDir(); tagoDrawBuses(tagoMapState.last || []); }
+  else if (tagoMapState.line && tagoMapOpen()) { tagoDrawRoute(tagoMapState.line, tagoMapState.stops); tagoDrawBuses(tagoMapState.last || []); }
+  tagoRenderList();
+};
