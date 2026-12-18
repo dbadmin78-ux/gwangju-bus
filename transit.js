@@ -8926,3 +8926,137 @@ tagoLoadArr = async function (k) {
 #tagoStopList .tg-segbus .lb{right:calc(100% + 6px) !important;font-size:12.5px !important;font-weight:500 !important;color:#333 !important;border-color:#bfc5cc !important;border-radius:5px !important;padding:1px 6px !important;box-shadow:none !important;}`;
   document.head.appendChild(st);
 })();
+
+// 🧭 길찾기(대중교통) 지도 경로를 실제 길 모양으로 + 빠르게
+//  - 버스 구간: 정류장끼리 직선으로 잇던 것을 광주 BIS 공식 노선 경로(lineshape.json)를 따라 그림
+//    (정류장마다 경로 위 위치를 찾아 40m 안에 있을 때만 사용, 아니면 그 구간만 직선)
+//  - 걷는 구간: 먼저 점선으로 보여 주고, 바로 뒤이어 보행자 도로 경로로 바꿔 그림
+//  - 길찾기 화면을 열면 노선 정보·환승망을 미리 준비해 첫 검색도 빠르게
+const PLAN_SHP = new Map();
+async function planLineShape(lid, raw) {
+  const key = String(lid);
+  if (PLAN_SHP.has(key)) return PLAN_SHP.get(key);
+  const db = await lshapeLoad();
+  const enc = db && db.s && db.s[key];
+  if (!enc) { PLAN_SHP.set(key, null); return null; }
+  const g = lshapeDecode(enc);
+  const loc = lshapeLocate2(raw.map(s => stopLatLng(s) || null), g);
+  const v = g.length > 1 ? { g, loc } : null;
+  PLAN_SHP.set(key, v);
+  return v;
+}
+async function planBusPath(l) {
+  const raw = l.ln && l.ln.raw, a = l.from, b = l.to;
+  const fallback = () => (l.stops || []).map(s => stopLatLng(s)).filter(Boolean);
+  if (!raw || a == null || b == null || b <= a || isSub(l.ln)) return { path: fallback(), ok: 0, n: 0 };
+  let sh = null;
+  try { sh = await planLineShape(l.ln.line.LINE_ID, raw); } catch {}
+  if (!sh) return { path: fallback(), ok: 0, n: b - a };
+  const { g, loc } = sh, out = [];
+  const push = arr => arr.forEach(pt => { const z = out[out.length - 1]; if (!z || Math.abs(z[0] - pt[0]) > 1e-7 || Math.abs(z[1] - pt[1]) > 1e-7) out.push(pt); });
+  let ok = 0, n = 0;
+  for (let k = a; k < b; k++) {
+    const p = stopLatLng(raw[k]), q = stopLatLng(raw[k + 1]);
+    if (!p || !q) continue;
+    n++;
+    const A = loc[k], B = loc[k + 1];
+    if (A && B && A.d <= 40 && B.d <= 40 && (B.i > A.i || (B.i === A.i && B.t >= A.t))) {
+      const part = [A.p]; for (let i = A.i + 1; i <= B.i; i++) part.push(g[i]); part.push(B.p);
+      let len = 0; for (let i = 1; i < part.length; i++) len += tagoHv(part[i - 1], part[i]);
+      const s = tagoHv(p, q);
+      if (len <= Math.max(3 * s, s + 1500)) { push(part); ok++; continue; }
+    }
+    push([p, q]);
+  }
+  return { path: out.length > 1 ? out : fallback(), ok, n };
+}
+// 걷는 길(보행자 경로) — 공개 경로 서버, 결과는 기억해 둬요
+const PLAN_WALK = new Map();
+function planWalkPath(p, q) {
+  const key = [p, q].map(x => x[0].toFixed(5) + "," + x[1].toFixed(5)).join("|");
+  if (PLAN_WALK.has(key)) return PLAN_WALK.get(key);
+  const pr = (async () => {
+    if (tagoHv(p, q) < 40) return null;
+    const trip = await vhPost("route", { locations: [{ lat: p[0], lon: p[1] }, { lat: q[0], lon: q[1] }], costing: "pedestrian", directions_type: "none" });
+    const g = vhDecode(trip.legs[0].shape);
+    const len = trip.summary.length * 1000;
+    // 돌아가는 길이 지나치게 길면(지도 오류 등) 쓰지 않음
+    if (g.length < 2 || len > Math.max(4 * tagoHv(p, q), 800)) return null;
+    return [p, ...g, q];
+  })();
+  PLAN_WALK.set(key, pr);
+  pr.catch(() => PLAN_WALK.delete(key));
+  return pr;
+}
+planShowOnMap = async function (i) {
+  const j = planState.results[i];
+  if (!j || !planEnsureMap()) return;
+  const tok = planState.__drawTok = (planState.__drawTok || 0) + 1;
+  const lay = planState.layer;
+  const pts = [];
+  let S = [planState.start.lat, planState.start.lng], E = [planState.end.lat, planState.end.lng];
+  const ll = s => stopLatLng(s);
+  // 버스 구간 경로를 먼저 계산 (공식 경로 파일은 미리 받아 둬서 바로 끝나요)
+  const legs = j.legs || [];
+  const busPaths = await Promise.all(legs.map(l => l.type === "bus" ? planBusPath(l) : null));
+  if (tok !== planState.__drawTok) return;
+  lay.clearLayers();
+  if (j.hub) {
+    const H = [j.hub.lat, j.hub.lng];
+    if (j.hubSide === "end") E = H; else S = H;
+    L.marker(H, { icon: L.divIcon({ className: "", html: `<div style="background:#7c3aed;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;">🚉 ${esc(j.hub.name)}</div>`, iconAnchor: [0, 22] }) }).addTo(lay);
+  }
+  const walks = [];
+  const walkLine = (a, b) => {
+    if (!a || !b) return;
+    const pl = L.polyline([a, b], { color: "#5f6b7a", weight: 5, dashArray: "1 9", lineCap: "round", opacity: 0.95 }).addTo(lay);
+    walks.push({ pl, a, b }); pts.push(a, b);
+  };
+  if (j.walkOnly) walkLine(S, E);
+  if (j.taxiOnly) { L.polyline([S, E], { color: "#f59e0b", weight: 4, dashArray: "2 8" }).addTo(lay); pts.push(S, E); }
+  const colors = ["#2563eb", "#f97316", "#9333ea"];
+  let bi = 0, chk = { ok: 0, n: 0 };
+  legs.forEach((l, li) => {
+    if (l.type === "access") walkLine(S, ll(l.stop));
+    else if (l.type === "egress") walkLine(ll(l.stop), E);
+    else if (l.type === "xfer") walkLine(ll(l.from), ll(l.to));
+    else if (l.type === "bus") {
+      const sub = isSub(l.ln), c = typeof planLineColor === "function" ? planLineColor(l.ln) : (sub ? "#16a34a" : colors[bi++ % colors.length]), nm = lineName(l.ln);
+      const bp = busPaths[li] || { path: l.stops.map(ll).filter(Boolean), ok: 0, n: 0 };
+      chk.ok += bp.ok; chk.n += bp.n;
+      const path = bp.path;
+      L.polyline(path, { color: "#fff", weight: sub ? 12 : 10, opacity: 0.95 }).addTo(lay);
+      L.polyline(path, { color: c, weight: sub ? 8 : 6, opacity: 0.95 }).addTo(lay).bindTooltip(nm, { sticky: true });
+      const sp = l.stops.map(ll).filter(Boolean);
+      sp.forEach((p, x) => { if (x > 0 && x < sp.length - 1) L.circleMarker(p, { radius: 3, color: c, fillColor: "#fff", fillOpacity: 1, weight: 2 }).addTo(lay); });
+      const a = sp[0], b = sp[sp.length - 1];
+      if (a && !sub && typeof busSignIcon === "function") L.marker(a, { icon: busSignIcon(c, true), zIndexOffset: 300 }).addTo(lay);
+      if (b && !sub && typeof busSignIcon === "function") L.marker(b, { icon: busSignIcon("#374151", false), zIndexOffset: 300 }).addTo(lay);
+      if (a) L.marker(a, { icon: L.divIcon({ className: "", html: `<div style="background:${c};color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;">${sub ? "🚇" : "🚏"} ${esc(nm)} 타기</div>`, iconAnchor: [-14, 36] }) }).addTo(lay).bindPopup(`<strong>${esc(l.stops[0].BUSSTOP_NAME)}</strong><br>${esc(nm)} 타는 곳`);
+      if (b) L.marker(b, { icon: L.divIcon({ className: "", html: `<div style="background:#111827;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;white-space:nowrap;">🔔 내리기</div>`, iconAnchor: [-10, 30] }) }).addTo(lay).bindPopup(`<strong>${esc(l.stops[l.stops.length - 1].BUSSTOP_NAME)}</strong><br>${esc(nm)} 내리는 곳`);
+      pts.push(...path);
+    }
+  });
+  planState.pathCheck = chk;
+  if (pts.length) planState.map.fitBounds(pts, { padding: [30, 30] });
+  document.querySelectorAll("[data-plan-card]").forEach(c => { const on = c.dataset.planCard === String(i); if (c.classList.contains("nv-card")) c.classList.toggle("sel", on); else c.style.boxShadow = on ? "0 0 0 2px var(--primary)" : ""; });
+  if (planState.scrollOnShow) $("planMap").scrollIntoView({ behavior: "smooth", block: "center" });
+  planState.scrollOnShow = true;
+  // 걷는 구간은 뒤이어 실제 보행 경로로 바꿔요 (다른 경로를 누르면 중단)
+  for (const w of walks) {
+    if (tok !== planState.__drawTok) return;
+    try { const g = await planWalkPath(w.a, w.b); if (g && tok === planState.__drawTok) w.pl.setLatLngs(g); } catch {}
+  }
+};
+// 길찾기 화면을 열면 미리 준비 (첫 검색 2~3초 → 바로)
+function planWarmUp() {
+  if (planState.__warm) return; planState.__warm = true;
+  setTimeout(async () => {
+    try { lshapeLoad(); await ensureAllLineStopsLoaded(); if (!planState.net || !planState.net.lines.some(isSub)) planState.net = planBuildNetwork(); } catch { planState.__warm = false; }
+  }, 300);
+}
+(() => {
+  const s0 = showTab;
+  showTab = function (id) { const r = s0.apply(this, arguments); if (id === "tab-shortest" || id === "tab-map") planWarmUp(); return r; };
+  document.addEventListener("focusin", e => { if (e.target && e.target.closest && e.target.closest("#tab-shortest")) planWarmUp(); });
+})();
