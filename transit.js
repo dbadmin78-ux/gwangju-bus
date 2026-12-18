@@ -7582,3 +7582,125 @@ tagoFocusBus = function (i) {
   st.textContent = `#tagoMap.kmap.split-map{position:fixed !important;top:var(--split-top,0px) !important;left:440px !important;right:0 !important;bottom:0 !important;width:auto !important;height:auto !important;margin:0 !important;border-radius:0 !important;border:0 !important;border-left:1px solid #e5e8eb !important;z-index:20;}`;
   document.head.appendChild(st);
 })();
+
+// 🗺 버스 노선 지도: 다시 브이월드(기존 지도)로 그려요. 노선 선은 광주 BIS 공식 경로를 기준으로 해요.
+tagoDrawRoute = _tagoDrawRouteL; tagoDrawBuses = _tagoDrawBusesL; tagoFocusStop = _tagoFocusStopL; tagoFocusBus = _tagoFocusBusL;
+// 정류장 → 공식 경로 위 위치 (멀리 떨어진 정류장 때문에 찾는 위치가 앞으로 건너뛰지 않게)
+function lshapeLocate2(stops, g) {
+  const cs = Math.cos(35.15 * Math.PI / 180), M = 111320;
+  const P = g.map(p => [p[1] * M * cs, p[0] * M]);
+  let j = 0; const res = [];
+  stops.forEach(s => {
+    if (!s) { res.push(null); return; }
+    const x = s[1] * M * cs, y = s[0] * M;
+    let best = 1e12, bi = j, bt = 0;
+    for (let i = j; i < P.length - 1; i++) {
+      const [x1, y1] = P[i], [x2, y2] = P[i + 1], dx = x2 - x1, dy = y2 - y1, L = dx * dx + dy * dy;
+      let t = L ? ((x - x1) * dx + (y - y1) * dy) / L : 0; t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+      if (d < best) { best = d; bi = i; bt = t; }
+      if (d > best + 3000) break;
+    }
+    if (best <= 40) j = bi;
+    res.push({ i: bi, t: bt, d: best, p: [g[bi][0] + (g[bi + 1][0] - g[bi][0]) * bt, g[bi][1] + (g[bi + 1][1] - g[bi][1]) * bt] });
+  });
+  return res;
+}
+function tagoPathCheck(path, stops) {
+  const cs = Math.cos(35.15 * Math.PI / 180), M = 111320;
+  const P = path.map(p => [p[1] * M * cs, p[0] * M]);
+  let worst = 0, far = 0, j = 0;
+  stops.forEach(s => {
+    if (!s) return;
+    const x = s[1] * M * cs, y = s[0] * M;
+    let best = 1e12, bi = j;
+    for (let i = j; i < P.length - 1; i++) {
+      const [x1, y1] = P[i], [x2, y2] = P[i + 1], dx = x2 - x1, dy = y2 - y1, L = dx * dx + dy * dy;
+      let t = L ? ((x - x1) * dx + (y - y1) * dy) / L : 0; t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+      if (d < best) { best = d; bi = i; }
+      if (d > best + 3000) break;
+    }
+    if (best <= 40) j = bi;
+    worst = Math.max(worst, best); if (best > 40) far++;
+  });
+  return { worst: Math.round(worst), far, n: stops.filter(Boolean).length };
+}
+// 공식 경로 + 빈 구간만 버스 기준 도로 계산으로 채우기
+const LSH_HYB = new Map();
+async function lshapeHybrid(lid, a, b, pts) {
+  const db = await lshapeLoad();
+  const enc = db && db.s && db.s[String(lid)];
+  const seg = pts.slice(a, b + 1);
+  if (!enc || seg.filter(Boolean).length < 2) return null;
+  const key = `h1:${lid}:${a}:${b}:${seg.length}:${seg[0] && seg[0].join(",")}`;
+  if (LSH_HYB.has(key)) return LSH_HYB.get(key);
+  const cached = tagoRoadLoad()[key];
+  if (cached && Date.now() - cached.t < 14 * 864e5 && cached.p && cached.p.length > 1) { const v = { path: cached.p, calc: cached.c || 0, legs: cached.l || 0 }; LSH_HYB.set(key, Promise.resolve(v)); return v; }
+  const pr = (async () => {
+    const g = lshapeDecode(enc);
+    const ok = seg.map(p => p || null);
+    const loc = lshapeLocate2(ok, g);
+    const vl = loc.filter(Boolean); if (vl.filter(x => x.d > 40).length > vl.length * 0.5) return null; // 노선이 크게 바뀐 경우엔 전체 계산
+    const out = []; let calc = 0, legs = 0;
+    const push = arr => arr.forEach(pt => { const z = out[out.length - 1]; if (!z || Math.abs(z[0] - pt[0]) > 1e-7 || Math.abs(z[1] - pt[1]) > 1e-7) out.push(pt); });
+    let prev = -1;
+    for (let k = 0; k < ok.length; k++) {
+      if (!ok[k]) continue;
+      if (prev < 0) { prev = k; continue; }
+      legs++;
+      const A = loc[prev], B = loc[k];
+      const good = A.d <= 40 && B.d <= 40 && (B.i > A.i || (B.i === A.i && B.t >= A.t));
+      if (good) {
+        const part = [A.p]; for (let i = A.i + 1; i <= B.i; i++) part.push(g[i]); part.push(B.p);
+        // 공식 경로로 이었는데 정류장 사이 거리보다 지나치게 길면(다른 구간으로 건너뜀) 계산으로 대체
+        let len = 0; for (let i = 1; i < part.length; i++) len += tagoHv(part[i - 1], part[i]);
+        const s = tagoHv(ok[prev], ok[k]);
+        if (len <= Math.max(3 * s, s + 1500)) { push(part); prev = k; continue; }
+      }
+      calc++;
+      let alt = null;
+      try { alt = await vhRoute(ok[prev], ok[k]); } catch {}
+      push(alt && alt.g.length > 1 ? alt.g : [ok[prev], ok[k]]);
+      prev = k;
+    }
+    const v = { path: out, calc, legs };
+    if (out.length > 1) {
+      try {
+        const all = tagoRoadLoad();
+        all[key] = { t: Date.now(), p: out.map(([x, y]) => [+x.toFixed(5), +y.toFixed(5)]), c: calc, l: legs };
+        Object.keys(all).sort((p, q) => all[q].t - all[p].t).slice(20).forEach(z => delete all[z]);
+        localStorage.setItem(TAGO_ROAD_LS, JSON.stringify(all));
+      } catch {}
+    }
+    return v;
+  })();
+  LSH_HYB.set(key, pr);
+  pr.catch(() => LSH_HYB.delete(key));
+  return pr;
+}
+// 노선 경로 출처와 검증 결과를 노선 정보 아래에 표시
+(() => {
+  const r0 = tagoRoadPath;
+  tagoRoadPath = async function (lid, a, b, pts) {
+    let src = "official", res = null, calc = 0, legs = 0;
+    try { const h = await lshapeHybrid(lid, a, b, pts); if (h && h.path.length > 1) { res = h.path; calc = h.calc; legs = h.legs; } } catch {}
+    if (!res) { src = "calc"; res = await r0(lid, a, b, pts); }
+    const chk = res && res.length > 1 ? tagoPathCheck(res, pts.slice(a, b + 1)) : null;
+    tagoMapState.pathInfo = { src, chk, calc, legs };
+    const el = document.getElementById("tagoPathSrc") || (() => {
+      const live = document.querySelector("#tagoResult .tg-live"); if (!live) return null;
+      const s = document.createElement("div"); s.id = "tagoPathSrc";
+      s.style.cssText = "font-size:12px;color:#5d6876;padding:6px 2px 0;line-height:1.5;";
+      live.insertAdjacentElement("afterend", s); return s;
+    })();
+    if (el && chk) {
+      const okAll = chk.far === 0;
+      const head = src === "official"
+        ? (calc ? `<b style="color:#0a7d45;">광주 BIS 공식 경로</b> <span>(빈 ${calc}구간은 도로 계산으로 이음)</span>` : `<b style="color:#0a7d45;">광주 BIS 공식 경로</b>`)
+        : `<b style="color:#b45309;">도로 기준 계산 경로(참고용)</b>`;
+      el.innerHTML = `🛣 노선 경로: ${head} · ${okAll ? `정류장 ${chk.n}곳 모두 선 위 (최대 ${chk.worst}m) ✓` : `<span style="color:#b45309;">정류장 ${chk.n}곳 중 ${chk.far}곳이 선에서 40m 이상 떨어짐</span>`}`;
+    }
+    return res;
+  };
+})();
