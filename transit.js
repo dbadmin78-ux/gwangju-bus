@@ -7934,3 +7934,25 @@ function tagoPatchList() {
     }
   };
 })();
+
+// ➤ 노선 방향 화살표: 흰 글자 대신 눈에 잘 띄는 동그란 화살표 표시 (노선 색 테두리 + 굵은 화살표)
+tagoArrows = function (lay, path, color, every) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dist = (p, q) => { const x = (q[1] - p[1]) * rad * Math.cos((p[0] + q[0]) / 2 * rad), y = (q[0] - p[0]) * rad; return Math.sqrt(x * x + y * y) * R; };
+  let acc = every / 2;
+  for (let i = 1; i < path.length; i++) {
+    const p = path[i - 1], q = path[i], d = dist(p, q);
+    if (d <= 0) continue;
+    let left = d;
+    while (acc <= left) {
+      const f = 1 - (left - acc) / d;
+      const pos = [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+      const deg = tagoBearing(p, q);
+      L.marker(pos, { interactive: false, keyboard: false, zIndexOffset: 250, icon: L.divIcon({ className: "", iconSize: [22, 22], iconAnchor: [11, 11],
+        html: `<div style="width:22px;height:22px;border-radius:50%;background:#fff;border:2.5px solid ${color};box-shadow:0 1px 4px rgba(0,0,0,.4);box-sizing:border-box;display:flex;align-items:center;justify-content:center;transform:rotate(${deg}deg);">
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 L11 9 L6 7 L1 9 Z" fill="${color}" stroke="${color}" stroke-width="1" stroke-linejoin="round"/></svg></div>` }) }).addTo(lay);
+      left -= acc; acc = every;
+    }
+    acc -= left;
+  }
+};
