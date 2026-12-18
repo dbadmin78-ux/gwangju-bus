@@ -8230,3 +8230,134 @@ tagoSnapBuses = (function () {
     return r;
   };
 })();
+
+// 📡 실제 GPS 버스 위치: 국토부 TAGO 버스위치정보(노선ID = KJB + 광주 노선ID)에서 차량별 GPS 좌표를 받아
+//    지도에는 실제 GPS 위치(노선 선 위로 맞춤)로, 목록에는 GPS 기준 현재 정류장으로 표시해요. (네이버·카카오와 같은 방식)
+async function tagoGpsFetch(lineId) {
+  try {
+    const items = await callTago("/1613000/BusLcInfoInqireService", "getRouteAcctoBusLcList", { cityCode: "24", routeId: "KJB" + lineId, numOfRows: 100, pageNo: 1 });
+    return Array.isArray(items) ? items : [];
+  } catch { return []; }
+}
+(() => {
+  const c0 = callBis;
+  callBis = async function (op, params) {
+    if (op !== "busLocationInfo" || !params || params.LINE_ID == null) return c0.apply(this, arguments);
+    const [r, gps] = await Promise.all([c0.apply(this, arguments), tagoGpsFetch(String(params.LINE_ID))]);
+    try {
+      const stops = await getLineStops(String(params.LINE_ID));
+      const byCar = new Map(gps.map(g => [String(g.vehicleno), g]));
+      bisList(r, "BUSLOCATION_LIST").forEach(b => {
+        const g = byCar.get(String(b.CARNO));
+        if (!g || !Number(g.gpslati) || !Number(g.gpslong)) return;
+        b.__gps = [Number(g.gpslati), Number(g.gpslong)];
+        // GPS 기준 현재 정류장(nodeord)이 정류장 ID와 맞으면 그걸로 (BIS보다 더 최신)
+        const k = Number(g.nodeord) - 1;
+        const nid = String(g.nodeid || "").replace(/^KJB/, "");
+        const cur = stops.findIndex(s => String(s.SEQ) === String(b.SEQ));
+        if (stops[k] && String(stops[k].BUSSTOP_ID) === nid && (cur < 0 || Math.abs(k - cur) <= 4)) b.SEQ = stops[k].SEQ;
+      });
+    } catch {}
+    return r;
+  };
+})();
+// 위치 표시: GPS가 있으면 GPS를 노선 선 위로 맞춰서, 없으면 기존 방식(남은 시간 진행률)으로
+(() => {
+  const s0 = tagoSnapBuses;
+  tagoSnapBuses = function () {
+    s0.apply(this, arguments);
+    const L2 = tagoMapState.dirLayers, stops = tagoMapState.stops || [], buses = tagoMapState.last || [];
+    if (!L2 || !stops.length) return;
+    const turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+    const cs = Math.cos(35.15 * Math.PI / 180), M = 111320;
+    const bySeq = new Map(stops.map((s, k) => [String(s.SEQ), k]));
+    buses.forEach((b, i) => {
+      const mk = (tagoMapState.buses || [])[i];
+      if (!mk || !mk.setLatLng || !b.__gps) return;
+      const k = bySeq.get(String(b.SEQ));
+      const d = hasTurn && k >= turn ? 1 : 0;
+      const g = L2[d];
+      let best = null;
+      if (g) {
+        const path = g.line.getLatLngs();
+        const x = b.__gps[1] * M * cs, y = b.__gps[0] * M;
+        let bd = 1e12;
+        for (let j = 0; j < path.length - 1; j++) {
+          const x1 = path[j].lng * M * cs, y1 = path[j].lat * M, x2 = path[j + 1].lng * M * cs, y2 = path[j + 1].lat * M;
+          const dx = x2 - x1, dy = y2 - y1, LL = dx * dx + dy * dy;
+          let t = LL ? ((x - x1) * dx + (y - y1) * dy) / LL : 0; t = Math.max(0, Math.min(1, t));
+          const dd = Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+          if (dd < bd) { bd = dd; best = [path[j].lat + (path[j + 1].lat - path[j].lat) * t, path[j].lng + (path[j + 1].lng - path[j].lng) * t]; }
+        }
+        if (bd > 120) best = null;
+      }
+      mk.setLatLng(best || b.__gps);
+      b.__onGps = true;
+    });
+  };
+})();
+// 말풍선: GPS 위치 표시 문구
+(() => {
+  const p0 = tagoBusPopups;
+  tagoBusPopups = function () {
+    p0.apply(this, arguments);
+    (tagoMapState.last || []).forEach((b, i) => {
+      const mk = (tagoMapState.buses || [])[i];
+      if (!mk || !mk.getPopup || !b.__gps) return;
+      const p = mk.getPopup(); if (!p) return;
+      const c = String(p.getContent()).replace(/ · 구간 \d+% 지점/, "");
+      p.setContent(c.includes("bus-gps") ? c : c + `<div class="bus-gps" style="margin-top:4px;font-size:12px;color:#0a7d45;">📡 실시간 GPS 위치</div>`);
+    });
+  };
+})();
+// 왼쪽 정류장을 누르면 지도도 그 정류장으로 확대해서 이동
+(() => {
+  const a0 = tagoStopArr;
+  tagoStopArr = function (k) {
+    const r = a0.apply(this, arguments);
+    try {
+      const m = tagoMapState.map, s = (tagoMapState.stops || [])[k], p = s && stopLatLng(s);
+      if (m && p && m.setView) {
+        tagoMapState.userView = true;
+        m.setView(p, Math.max(m.getZoom ? m.getZoom() : 17, 17), { animate: true });
+        // 그 정류장 표지판 말풍선(도착 정보)도 열기
+        const g = (tagoMapState.dirLayers || []).find(x => x && m.hasLayer(x.stops));
+        if (g) g.stops.eachLayer(mk => { const ll = mk.getLatLng && mk.getLatLng(); if (ll && Math.abs(ll.lat - p[0]) < 1e-7 && Math.abs(ll.lng - p[1]) < 1e-7 && mk.openPopup) mk.openPopup(); });
+      }
+    } catch {}
+    return r;
+  };
+})();
+// 넓은 화면: 왼쪽은 정류장 목록 부분에만 스크롤바가 생기게
+//  (노선 카드를 화면 위쪽에 맞추고, 정류장 목록 높이를 남은 화면 높이로 고정)
+function tagoFitListHeight(first) {
+  const list = document.getElementById("tagoStopList");
+  if (!list) return;
+  if (!document.body.classList.contains("split-on")) { list.style.maxHeight = ""; list.style.overflowY = ""; return; }
+  const card = list.closest(".card") || document.getElementById("tagoResult") || list;
+  const offset = list.getBoundingClientRect().top - card.getBoundingClientRect().top;
+  const after = Math.min(140, Math.max(0, card.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom));
+  const h = Math.max(260, window.innerHeight - offset - after - 20);
+  list.style.maxHeight = h + "px";
+  list.style.overflowY = "auto";
+  list.style.overscrollBehavior = "contain";
+  if (first) {
+    const y = card.getBoundingClientRect().top + window.scrollY - 8;
+    if (Math.abs(window.scrollY - y) > 4) window.scrollTo({ top: y, behavior: "smooth" });
+  }
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `body.split-on #tagoStopList{scrollbar-width:thin;border-top:1px solid #eef0f2;border-bottom:1px solid #eef0f2;padding-right:4px;}`;
+  document.head.appendChild(st);
+  const r0 = tagoRenderList;
+  tagoRenderList = function () {
+    const r = r0.apply(this, arguments);
+    const line = tagoMapState.line, first = line && tagoMapState.__fitLine !== line.LINE_ID;
+    if (first) tagoMapState.__fitLine = line.LINE_ID;
+    setTimeout(() => tagoFitListHeight(first), 0);
+    return r;
+  };
+  window.addEventListener("resize", () => setTimeout(tagoFitListHeight, 50));
+  setInterval(() => { if (document.getElementById("tagoStopList")) tagoFitListHeight(); }, 2000);
+})();
