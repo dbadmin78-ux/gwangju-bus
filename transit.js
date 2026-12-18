@@ -9060,3 +9060,28 @@ function planWarmUp() {
   showTab = function (id) { const r = s0.apply(this, arguments); if (id === "tab-shortest" || id === "tab-map") planWarmUp(); return r; };
   document.addEventListener("focusin", e => { if (e.target && e.target.closest && e.target.closest("#tab-shortest")) planWarmUp(); });
 })();
+
+// 🚗 자동차 경로: 도착지를 '오른편(차가 다니는 쪽)'에 대도록 계산
+//  - 우리나라는 오른쪽 통행이라 목적지가 길 건너(왼편)에 있으면 중앙선을 넘는 좌회전·불법 유턴이 필요해져요
+//  - OSRM 'approaches=curb' 로 목적지 쪽 차로에 도착하는 길만 고르고(카카오내비와 같은 방식), 안 되면 기존 방식으로
+//  - 일방통행·회전 금지·차량 통행 불가 도로는 OpenStreetMap 도로 자료 기준으로 계산에서 빠져요
+roadFetch = async function (mode, s, e) {
+  const key = `${mode}:${s.lat.toFixed(5)},${s.lng.toFixed(5)}:${e.lat.toFixed(5)},${e.lng.toFixed(5)}`;
+  if (roadCache.has(key)) return roadCache.get(key);
+  const get = async extra => {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 12000);
+    try {
+      const r = await fetch(`https://routing.openstreetmap.de/${ROAD_MODES[mode].p}/route/v1/driving/${s.lng},${s.lat};${e.lng},${e.lat}?overview=full&geometries=geojson&steps=true&alternatives=true${extra}`, { signal: ctl.signal });
+      const j = await r.json();
+      if (j.code !== "Ok" || !j.routes || !j.routes.length) throw new Error(j.message || "경로 없음");
+      return j.routes;
+    } finally { clearTimeout(t); }
+  };
+  const p = (async () => {
+    if (mode === "car") { try { return await get("&approaches=unrestricted;curb"); } catch {} }
+    return get("");
+  })();
+  roadCache.set(key, p);
+  p.catch(() => roadCache.delete(key));
+  return p;
+};
