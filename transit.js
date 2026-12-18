@@ -8361,3 +8361,72 @@ function tagoFitListHeight(first) {
   window.addEventListener("resize", () => setTimeout(tagoFitListHeight, 50));
   setInterval(() => { if (document.getElementById("tagoStopList")) tagoFitListHeight(); }, 2000);
 })();
+
+// 🏷 노선 지도: 정류장 번호(ARS)와 정류장 이름을 마우스를 올리지 않아도 항상 표시 (고른 방면 정류장)
+//    지도를 많이 축소하면(14 미만) 글씨가 겹치지 않도록 기점·종점만 표시해요.
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+.leaflet-tooltip.tg-stoplbl{background:rgba(255,255,255,.96);border:1px solid #c9d1db;border-radius:6px;padding:1px 6px;box-shadow:0 1px 3px rgba(0,0,0,.18);font-size:12px;line-height:1.35;color:#111827;font-weight:700;white-space:nowrap;pointer-events:none;}
+.leaflet-tooltip.tg-stoplbl:before{display:none;}
+.leaflet-tooltip.tg-stoplbl .ars{color:#0b5cad;font-weight:800;margin-right:4px;}
+.leaflet-tooltip.tg-stoplbl.key{background:#111827;color:#fff;border-color:#111827;}
+.leaflet-tooltip.tg-stoplbl.key .ars{color:#9cd2ff;}
+.tg-lbl-lo .leaflet-tooltip.tg-stoplbl:not(.key){display:none;}`;
+  document.head.appendChild(st);
+  function labelAll() {
+    const m = tagoMapState.map, L2 = tagoMapState.dirLayers, stops = tagoMapState.stops || [];
+    if (!m || !L2 || !stops.length || !m.getContainer) return;
+    const turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+    const parts = hasTurn ? [[0, turn], [turn, stops.length - 1]] : [[0, stops.length - 1]];
+    L2.forEach((g, d) => {
+      if (!g || g.__lbl || !parts[d]) return;
+      const [a, b] = parts[d];
+      const byPos = new Map();
+      for (let k = a; k <= b; k++) { const p = stopLatLng(stops[k]); if (p) byPos.set(p[0].toFixed(6) + "," + p[1].toFixed(6), k); }
+      g.stops.eachLayer(mk => {
+        if (!mk.getLatLng) return;
+        const ll = mk.getLatLng(), k = byPos.get(ll.lat.toFixed(6) + "," + ll.lng.toFixed(6));
+        if (k === undefined) return;
+        const s = stops[k], key = k === a || k === b;
+        const tag = k === 0 || k === a ? " (기점)" : k === b ? " (종점)" : "";
+        mk.unbindTooltip();
+        mk.bindTooltip(`${s.ARS_ID ? `<span class="ars">${esc(s.ARS_ID)}</span>` : ""}${esc(s.BUSSTOP_NAME)}${tag}`,
+          { permanent: true, direction: "right", offset: [6, key ? -20 : -14], className: "tg-stoplbl" + (key ? " key" : ""), interactive: false });
+      });
+      g.__lbl = true;
+    });
+    const zoomCls = () => m.getContainer().classList.toggle("tg-lbl-lo", m.getZoom() < 14);
+    if (!m.__lblZoom) { m.__lblZoom = true; m.on("zoomend", zoomCls); }
+    zoomCls();
+  }
+  const a0 = tagoApplyDir;
+  tagoApplyDir = function () { const r = a0.apply(this, arguments); try { labelAll(); } catch {} return r; };
+})();
+
+// 정류장 목록 높이 다시 맞춤(넓은 화면에서 목록 칸을 더 크게, 노선을 처음 열 때 노선 카드를 화면 위로)
+function tagoFitListHeight(first) {
+  const list = document.getElementById("tagoStopList");
+  if (!list) return;
+  if (!document.body.classList.contains("split-on")) { list.style.maxHeight = ""; list.style.overflowY = ""; return; }
+  const card = list.closest(".card") || document.getElementById("tagoResult") || list;
+  const offset = list.getBoundingClientRect().top - card.getBoundingClientRect().top;
+  const after = Math.min(50, Math.max(0, card.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom));
+  const h = Math.max(260, window.innerHeight - offset - after - 20);
+  list.style.maxHeight = h + "px";
+  list.style.overflowY = "auto";
+  list.style.overscrollBehavior = "contain";
+  if (first) {
+    const y = card.getBoundingClientRect().top + window.scrollY - 8;
+    if (Math.abs(window.scrollY - y) > 4) window.scrollTo({ top: y, behavior: "smooth" });
+  }
+}
+(() => {
+  const r0 = tagoRenderList;
+  tagoRenderList = function () {
+    const r = r0.apply(this, arguments);
+    const line = tagoMapState.line;
+    if (line && document.body.classList.contains("split-on") && tagoMapState.__fitLine2 !== line.LINE_ID) { tagoMapState.__fitLine2 = line.LINE_ID; setTimeout(() => tagoFitListHeight(true), 300); }
+    return r;
+  };
+})();
