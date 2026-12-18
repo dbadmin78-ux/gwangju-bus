@@ -9101,3 +9101,81 @@ roadFetch = async function (mode, s, e) {
     return out;
   };
 })();
+
+// 🧭 길찾기 경로 선 모양 통일: 대중교통·자동차·도보·자전거 모두 '흰 테두리 + 색 선 + 안쪽 흰 점선'
+//  (대중교통은 버스·지하철·걷는 구간 모두 같은 모양, 걷는 구간은 회색)
+planShowOnMap = async function (i) {
+  const j = planState.results[i];
+  if (!j || !planEnsureMap()) return;
+  const tok = planState.__drawTok = (planState.__drawTok || 0) + 1;
+  const lay = planState.layer;
+  const pts = [];
+  let S = [planState.start.lat, planState.start.lng], E = [planState.end.lat, planState.end.lng];
+  const ll = s => stopLatLng(s);
+  // 버스 구간 경로를 먼저 계산 (공식 경로 파일은 미리 받아 둬서 바로 끝나요)
+  const legs = j.legs || [];
+  const busPaths = await Promise.all(legs.map(l => l.type === "bus" ? planBusPath(l) : null));
+  if (tok !== planState.__drawTok) return;
+  lay.clearLayers();
+  if (j.hub) {
+    const H = [j.hub.lat, j.hub.lng];
+    if (j.hubSide === "end") E = H; else S = H;
+    L.marker(H, { icon: L.divIcon({ className: "", html: `<div style="background:#7c3aed;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;">🚉 ${esc(j.hub.name)}</div>`, iconAnchor: [0, 22] }) }).addTo(lay);
+  }
+  const walks = [];
+  const walkLine = (a, b) => {
+    if (!a || !b) return;
+    const cs = L.polyline([a, b], { color: "#fff", weight: 9, opacity: 0.9 }).addTo(lay);
+    const pl = L.polyline([a, b], { color: "#6b7280", weight: 6, opacity: 0.95, lineCap: "round" }).addTo(lay);
+    const dl = L.polyline([a, b], { color: "#fff", weight: 2.5, opacity: 0.95, dashArray: "8 9", lineCap: "butt", interactive: false }).addTo(lay);
+    walks.push({ pl, cs, dl, a, b }); pts.push(a, b);
+  };
+  if (j.walkOnly) walkLine(S, E);
+  if (j.taxiOnly) { L.polyline([S, E], { color: "#f59e0b", weight: 6, opacity: 0.95 }).addTo(lay); L.polyline([S, E], { color: "#fff", weight: 2.5, dashArray: "8 9", interactive: false }).addTo(lay); pts.push(S, E); }
+  const colors = ["#2563eb", "#f97316", "#9333ea"];
+  let bi = 0, chk = { ok: 0, n: 0 };
+  legs.forEach((l, li) => {
+    if (l.type === "access") walkLine(S, ll(l.stop));
+    else if (l.type === "egress") walkLine(ll(l.stop), E);
+    else if (l.type === "xfer") walkLine(ll(l.from), ll(l.to));
+    else if (l.type === "bus") {
+      const sub = isSub(l.ln), c = typeof planLineColor === "function" ? planLineColor(l.ln) : (sub ? "#16a34a" : colors[bi++ % colors.length]), nm = lineName(l.ln);
+      const bp = busPaths[li] || { path: l.stops.map(ll).filter(Boolean), ok: 0, n: 0 };
+      chk.ok += bp.ok; chk.n += bp.n;
+      const path = bp.path;
+      L.polyline(path, { color: "#fff", weight: sub ? 12 : 10, opacity: 0.95 }).addTo(lay);
+      L.polyline(path, { color: c, weight: sub ? 8 : 6, opacity: 0.95 }).addTo(lay).bindTooltip(nm, { sticky: true });
+      L.polyline(path, { color: "#fff", weight: 2.5, opacity: 0.95, dashArray: "8 9", lineCap: "butt", interactive: false }).addTo(lay);
+      const sp = l.stops.map(ll).filter(Boolean);
+      sp.forEach((p, x) => { if (x > 0 && x < sp.length - 1) L.circleMarker(p, { radius: 3, color: c, fillColor: "#fff", fillOpacity: 1, weight: 2 }).addTo(lay); });
+      const a = sp[0], b = sp[sp.length - 1];
+      if (a && !sub && typeof busSignIcon === "function") L.marker(a, { icon: busSignIcon(c, true), zIndexOffset: 300 }).addTo(lay);
+      if (b && !sub && typeof busSignIcon === "function") L.marker(b, { icon: busSignIcon("#374151", false), zIndexOffset: 300 }).addTo(lay);
+      if (a) L.marker(a, { icon: L.divIcon({ className: "", html: `<div style="background:${c};color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;font-weight:700;white-space:nowrap;">${sub ? "🚇" : "🚏"} ${esc(nm)} 타기</div>`, iconAnchor: [-14, 36] }) }).addTo(lay).bindPopup(`<strong>${esc(l.stops[0].BUSSTOP_NAME)}</strong><br>${esc(nm)} 타는 곳`);
+      if (b) L.marker(b, { icon: L.divIcon({ className: "", html: `<div style="background:#111827;color:#fff;padding:2px 6px;border-radius:8px;font-size:12px;white-space:nowrap;">🔔 내리기</div>`, iconAnchor: [-10, 30] }) }).addTo(lay).bindPopup(`<strong>${esc(l.stops[l.stops.length - 1].BUSSTOP_NAME)}</strong><br>${esc(nm)} 내리는 곳`);
+      pts.push(...path);
+    }
+  });
+  planState.pathCheck = chk;
+  if (pts.length) planState.map.fitBounds(pts, { padding: [30, 30] });
+  document.querySelectorAll("[data-plan-card]").forEach(c => { const on = c.dataset.planCard === String(i); if (c.classList.contains("nv-card")) c.classList.toggle("sel", on); else c.style.boxShadow = on ? "0 0 0 2px var(--primary)" : ""; });
+  if (planState.scrollOnShow) $("planMap").scrollIntoView({ behavior: "smooth", block: "center" });
+  planState.scrollOnShow = true;
+  // 걷는 구간은 뒤이어 실제 보행 경로로 바꿔요 (다른 경로를 누르면 중단)
+  for (const w of walks) {
+    if (tok !== planState.__drawTok) return;
+    try { const g = await planWalkPath(w.a, w.b); if (g && tok === planState.__drawTok) { w.pl.setLatLngs(g); w.cs.setLatLngs(g); w.dl.setLatLngs(g); } } catch {}
+  }
+};
+roadShowOnMap = function (i) {
+  const r = planState.roadRoutes && planState.roadRoutes[i];
+  if (!r || !planEnsureMap()) return;
+  const lay = planState.layer; lay.clearLayers();
+  const M = ROAD_MODES[planState.mode];
+  const ll = r.geometry.coordinates.map(([x, y]) => [y, x]);
+  L.polyline(ll, { color: "#fff", weight: 10, opacity: 0.9 }).addTo(lay);
+  L.polyline(ll, { color: M.c, weight: 6, opacity: 0.95, lineCap: "round" }).addTo(lay);
+  L.polyline(ll, { color: "#fff", weight: 2.5, opacity: 0.95, dashArray: "8 9", lineCap: "butt", interactive: false }).addTo(lay);
+  planState.map.fitBounds(L.latLngBounds(ll), { padding: [30, 30] });
+  document.querySelectorAll("#roadResult [data-road]").forEach(c => c.style.outline = Number(c.dataset.road) === i ? "2px solid #1d4ed8" : "none");
+};
