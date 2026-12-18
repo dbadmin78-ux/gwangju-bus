@@ -10030,3 +10030,192 @@ function trfScore(route, T) {
     return out;
   };
 })();
+
+// 🚲 자전거: 자동차 전용도로·고속도로를 지나지 않는 길만 / 🚗 자동차: 고속도로·유료도로 이용 여부 표시
+//  - mroad.json: 광주·전남 일대 고속도로(나들목 포함)·자동차 전용도로(무진대로·빛고을대로·2순환로 등)·유료 구간 선 자료 (OpenStreetMap)
+//  - 자전거 후보 경로마다 20m 간격으로 이 선들과 겹치는지(6m 안, 같은 방향) 검증해서, 80m 넘게 겹치면 그 길은 빼고 그 구간을 막아 다시 계산
+//  - 자동차 경로는 고속도로·유료 구간·자동차 전용도로를 몇 km 지나는지 계산해서 코스 버튼과 카드에 표시
+let MROAD = null;
+function mroadDec(s) {
+  const out = []; let i = 0, la = 0, lo = 0;
+  while (i < s.length) {
+    for (const k of [0, 1]) {
+      let b, sh = 0, r = 0;
+      do { b = s.charCodeAt(i++) - 63; r |= (b & 31) << sh; sh += 5; } while (b >= 32);
+      const d = r & 1 ? ~(r >> 1) : r >> 1;
+      if (k) lo += d; else la += d;
+    }
+    out.push([la / 1e5, lo / 1e5]);
+  }
+  return out;
+}
+function mroadLoad() {
+  if (!MROAD) {
+    MROAD = fetch("mroad.json?v=1").then(r => { if (!r.ok) throw new Error("mroad"); return r.json(); }).then(j => {
+      const G = 0.002, cs = Math.cos(35.15 * Math.PI / 180), grid = new Map();
+      const ways = j.w.map(([ni, k, enc]) => ({ n: j.n[ni] || "", k, g: mroadDec(enc) }));
+      ways.forEach((w, wi) => {
+        for (let i = 0; i < w.g.length - 1; i++) {
+          const a = w.g[i], c = w.g[i + 1], seg = { wi, a, c, brg: Math.atan2((c[1] - a[1]) * cs, c[0] - a[0]) };
+          for (let y = Math.floor(Math.min(a[0], c[0]) / G); y <= Math.floor(Math.max(a[0], c[0]) / G); y++)
+            for (let x = Math.floor(Math.min(a[1], c[1]) / G); x <= Math.floor(Math.max(a[1], c[1]) / G); x++) {
+              const key = `${y}:${x}`; if (!grid.has(key)) grid.set(key, []); grid.get(key).push(seg);
+            }
+        }
+      });
+      return { ways, grid, G, cs };
+    }).catch(e => { MROAD = null; throw e; });
+  }
+  return MROAD;
+}
+// 경로가 고속도로·자동차 전용도로 선을 따라 달리는 구간(이어진 덩어리)들
+function mroadRuns(route, D) {
+  if (route.__mrRuns) return route.__mrRuns;
+  const ll = route.geometry.coordinates.map(([x, y]) => [y, x]), M = 111320, cs = D.cs;
+  const runs = []; let cur = null, gap = 0;
+  const close = () => { if (cur) runs.push(cur); cur = null; gap = 0; };
+  for (let i = 0; i < ll.length - 1; i++) {
+    const p = ll[i], q = ll[i + 1];
+    const L0 = Math.hypot((q[0] - p[0]) * M, (q[1] - p[1]) * M * cs); if (L0 < 0.5) continue;
+    const brg = Math.atan2((q[1] - p[1]) * cs, q[0] - p[0]), n = Math.max(1, Math.ceil(L0 / 20));
+    for (let k = 0; k < n; k++) {
+      const t = (k + 0.5) / n, y = p[0] + (q[0] - p[0]) * t, x = p[1] + (q[1] - p[1]) * t, len = L0 / n;
+      let best = null, bd = 6;
+      const cy = Math.floor(y / D.G), cx = Math.floor(x / D.G);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) (D.grid.get(`${cy + dy}:${cx + dx}`) || []).forEach(s => {
+        let db = Math.abs(s.brg - brg) % (2 * Math.PI); if (db > Math.PI) db = 2 * Math.PI - db;
+        if (db > 0.45 && Math.PI - db > 0.45) return; // 같은 방향(양쪽)만, 위·아래로 교차하는 길은 제외
+        const ax = s.a[1] * M * cs, ay = s.a[0] * M, bx = s.c[1] * M * cs, by = s.c[0] * M, px = x * M * cs, py = y * M;
+        const vx = bx - ax, vy = by - ay, LL = vx * vx + vy * vy;
+        let u = LL ? ((px - ax) * vx + (py - ay) * vy) / LL : 0; u = Math.max(0, Math.min(1, u));
+        const d = Math.hypot(px - (ax + u * vx), py - (ay + u * vy));
+        if (d < bd) { bd = d; best = s; }
+      });
+      if (best) {
+        const w = D.ways[best.wi];
+        if (!cur) cur = { len: 0, k: 0, names: {}, pts: [] };
+        cur.len += len; cur.k |= w.k; cur.pts.push([y, x]);
+        const nm = w.n || (w.k & 1 ? "고속도로 나들목" : "자동차 전용도로");
+        if (!cur.names[nm]) cur.names[nm] = { len: 0, k: 0, hw: 0, toll: 0 };
+        const o = cur.names[nm]; o.len += len; o.k |= w.k; gap = 0;
+        if (w.k & 1) o.hw += len; if (w.k & 4) o.toll += len; // 구간마다 따로 (같은 도로라도 유료·무료 구간이 섞여 있어요)
+      } else if (cur && ++gap > 2) close();
+    }
+  }
+  close();
+  route.__mrRuns = runs;
+  return runs;
+}
+const mroadBad = (r, D) => mroadRuns(r, D).filter(x => x.len >= 80);
+
+// 🚲 자전거 후보 검증: 자동차 전용도로·고속도로를 지나는 길은 빼고, 그 구간을 막아 다시 계산
+(() => {
+  const v1 = vhRoadList;
+  vhRoadList = async function (mode, s, e, opt) {
+    const rs = await v1.apply(this, arguments);
+    if (mode !== "bike") return rs;
+    let D; try { D = await mroadLoad(); } catch { return rs; }
+    const ok = rs.filter(r => !mroadBad(r, D).length);
+    ok.forEach(r => { r.__mrOk = true; });
+    if (ok.length === rs.length) return rs;
+    const pts = rs.flatMap(r => mroadBad(r, D)).flatMap(run => run.pts.filter((_, i) => i % 5 === 2));
+    const polys = pts.slice(0, 18).map(([la, lo]) => { const d = 0.00025, dl = 0.0003; return [[lo - dl, la - d], [lo + dl, la - d], [lo + dl, la + d], [lo - dl, la + d], [lo - dl, la - d]]; });
+    let re = [];
+    try {
+      const o = ROAD_OPTS.bike.find(x => x[0] === opt);
+      const body = { locations: [{ lat: s.lat, lon: s.lng }, { lat: e.lat, lon: e.lng }], costing: "bicycle", costing_options: o ? o[2] : {}, exclude_polygons: polys, directions_options: { language: "ko-KR" }, alternates: 1 };
+      const wait = Math.max(0, vhLast + 700 - Date.now()); vhLast = Date.now() + wait;
+      if (wait) await new Promise(r => setTimeout(r, wait));
+      const j = await (await fetch(`${VH_URL}/route`, { method: "POST", body: JSON.stringify(body) })).json();
+      if (j.trip) re = [j.trip, ...(j.alternates || []).map(a => a.trip)].filter(Boolean).map(vhToOsrm).filter(r => !mroadBad(r, D).length);
+    } catch {}
+    re.forEach(r => { r.__opt = opt; r.__mrOk = true; r.__mrFixed = true; });
+    const all = [...ok, ...re];
+    if (!all.length) throw new Error("자동차 전용도로를 피하는 자전거 길 없음");
+    return all;
+  };
+})();
+
+// 🚗 자동차 경로: 고속도로·유료도로·자동차 전용도로 이용 정보
+function mroadCarInfo(r, D) {
+  if (r.__mrInfo) return r.__mrInfo;
+  const hw = {}, toll = {}, mr = {};
+  mroadRuns(r, D).filter(x => x.len >= 100).forEach(run => Object.entries(run.names).forEach(([nm, v]) => {
+    if (v.hw >= 50) hw[nm] = (hw[nm] || 0) + v.hw;
+    if (v.len - v.hw >= 100) mr[nm] = (mr[nm] || 0) + v.len - v.hw;
+    if (v.toll >= 100) toll[nm] = (toll[nm] || 0) + v.toll;
+  }));
+  // 길찾기 서버가 알려 주는 유료·고속도로 표시도 함께 반영
+  ((r.legs && r.legs[0] && r.legs[0].steps) || []).forEach(st => {
+    const cls = st.__cls || (st.intersections || []).flatMap(i => i.classes || []);
+    const nm = st.name || "이름 없는 구간";
+    if (cls.includes("toll") && st.distance > 100 && !toll[nm]) toll[nm] = st.distance;
+    if (cls.includes("motorway") && st.distance > 300 && !hw[nm] && /고속/.test(nm)) hw[nm] = st.distance;
+  });
+  const sum = o => Object.values(o).reduce((a, b) => a + b, 0);
+  r.__mrInfo = { hw, toll, mr, hwM: sum(hw), tollM: sum(toll), mrM: sum(mr) };
+  return r.__mrInfo;
+}
+(() => {
+  const vo = vhToOsrm;
+  vhToOsrm = function (trip) {
+    const r = vo.apply(this, arguments);
+    try { const ms = trip.legs[0].maneuvers || []; r.legs[0].steps.forEach((st, i) => { const m = ms[i] || {}; st.__cls = [m.toll ? "toll" : "", m.highway ? "motorway" : ""].filter(Boolean); }); } catch {}
+    return r;
+  };
+  const rf = roadFetch;
+  roadFetch = async function (mode, s, e) {
+    const ld = mroadLoad().catch(() => null);
+    const rs = await rf.apply(this, arguments);
+    const D = await ld;
+    if (!D || !Array.isArray(rs)) return rs;
+    if (mode === "bike") {
+      // 마지막으로 한 번 더 검증 (다른 계산 경로로 온 결과 포함)
+      const good = rs.filter(r => !mroadBad(r, D).length);
+      rs.forEach(r => { r.__mrOk = !mroadBad(r, D).length; });
+      if (good.length && good.length < rs.length) { const out = good; out.__rc = rs.__rc; return out; }
+    }
+    if (mode === "car") rs.forEach(r => mroadCarInfo(r, D));
+    return rs;
+  };
+  const st = document.createElement("style");
+  st.textContent = `.rd-chips{display:flex;gap:3px;flex-wrap:wrap;justify-content:center;margin-top:3px;}
+.rd-chips span{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:8px;line-height:1.5;}
+.rd-free{background:#e6f9ee;color:#08883f;} .rd-toll{background:#fff4e6;color:#d9480f;} .rd-hw{background:#e7f0ff;color:#1b64da;}
+.rd-line{display:block;margin-top:3px;}`;
+  document.head.appendChild(st);
+  const km = m => `${(m / 1000).toFixed(1)}km`;
+  const list = o => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([n, v]) => `${esc(n)} ${km(v)}`).join(", ");
+  const rr = roadRender;
+  roadRender = function (mode, routes) {
+    const out = rr.apply(this, arguments);
+    const box = document.getElementById("roadResult");
+    if (!box || !Array.isArray(routes)) return out;
+    if (mode === "car") {
+      const rc = routes.__rc || planState.roadCourse;
+      box.querySelectorAll(".road-opts [data-opt]").forEach(b => {
+        const c = rc && rc.cs && rc.cs[b.dataset.opt], inf = c && c.route.__mrInfo;
+        if (!inf || b.querySelector(".rd-chips")) return;
+        b.insertAdjacentHTML("beforeend", `<div class="rd-chips">${inf.tollM ? `<span class="rd-toll">💰 유료</span>` : `<span class="rd-free">🆓 무료</span>`}${inf.hwM ? `<span class="rd-hw">🛣 고속도로</span>` : ""}</div>`);
+      });
+      routes.slice(0, 3).forEach((r, i) => {
+        const sub = box.querySelector(`.nv-card[data-road="${i}"] .nv-sub`), inf = r.__mrInfo;
+        if (!sub || !inf || sub.dataset.mr) return; sub.dataset.mr = 1;
+        const tollTxt = inf.tollM ? `<b style="color:#d9480f">💰 유료도로 이용</b> (${list(inf.toll)}) · 통행료가 나와요` : `<b style="color:#08883f">🆓 무료 도로만 이용</b>`;
+        const hwTxt = inf.hwM ? `<b style="color:#1b64da">🛣 고속도로 이용</b> (${list(inf.hw)})` : `🛣 고속도로 이용 안 함`;
+        const mrTxt = inf.mrM ? ` · 🚗 자동차 전용도로 ${list(inf.mr)}` : "";
+        sub.insertAdjacentHTML("beforeend", `<span class="rd-line">${tollTxt}</span><span class="rd-line">${hwTxt}${mrTxt}</span>`);
+      });
+    }
+    if (mode === "bike") {
+      routes.slice(0, 3).forEach((r, i) => {
+        const sub = box.querySelector(`.nv-card[data-road="${i}"] .nv-sub`);
+        if (!sub || sub.dataset.mr || r.__mrOk === undefined) return; sub.dataset.mr = 1;
+        sub.insertAdjacentHTML("beforeend", r.__mrOk
+          ? `<span class="rd-line" style="color:#08883f;font-weight:700;">✅ 자동차 전용도로·고속도로를 지나지 않는 길이에요${r.__mrFixed ? " (전용도로 구간을 피해서 다시 찾은 길)" : ""}</span>`
+          : `<span class="rd-line" style="color:#e03131;font-weight:700;">⚠ 자동차 전용도로 구간이 있을 수 있어요. 다른 코스를 이용해 주세요.</span>`);
+      });
+    }
+    return out;
+  };
+})();
