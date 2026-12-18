@@ -9692,3 +9692,102 @@ function roadCourses(mode, s, e) {
     return out;
   };
 })();
+
+// 🚗 자동차 길찾기: 「큰길 우선」·「최단거리」 2가지 코스 (서로 다른 길인지 검증)
+//  - 큰길 우선: 좌·우회전과 골목·주택가 도로를 피하는 계산 + 기존 빠른 길(OSRM) 후보
+//  - 최단거리: 거리가 가장 짧은 길
+//  - 두 코스 모두 목적지를 오른편(차가 다니는 쪽)에 대도록 계산, 일방통행·회전 금지는 지도 자료 기준으로 지킴
+ROAD_OPTS.car = [
+  ["main", "🛣 큰길 우선", { auto: { use_living_streets: 0, maneuver_penalty: 25, service_penalty: 300, service_factor: 3, use_distance: 0, use_highways: 1 } }],
+  ["short", "📏 최단거리", { auto: { shortest: true, use_living_streets: 0.3 } }]
+];
+planState.roadOpt.car = planState.roadOpt.car || "main";
+VH_TYPE[5] = ["arrive", "right"]; VH_TYPE[6] = ["arrive", "left"]; VH_TYPE[2] = ["depart", "right"]; VH_TYPE[3] = ["depart", "left"];
+(() => {
+  const carBase = roadFetch; // 기존 자동차 경로(OSRM, 오른편 도착)
+  async function vhCarList(s, e, opt) {
+    const o = ROAD_OPTS.car.find(x => x[0] === opt);
+    const body = { locations: [{ lat: s.lat, lon: s.lng }, { lat: e.lat, lon: e.lng, preferred_side: "same" }], costing: "auto", costing_options: o[2], directions_options: { language: "ko-KR" }, alternates: 2 };
+    const wait = Math.max(0, vhLast + 700 - Date.now()); vhLast = Date.now() + wait;
+    if (wait) await new Promise(r => setTimeout(r, wait));
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+    try {
+      const j = await (await fetch(`${VH_URL}/route`, { method: "POST", body: JSON.stringify(body), signal: ctl.signal })).json();
+      if (!j.trip) throw new Error((j && j.error) || "경로 없음");
+      return [j.trip, ...(j.alternates || []).map(a => a.trip)].filter(Boolean).map(vhToOsrm);
+    } finally { clearTimeout(t); }
+  }
+  const CAR_COURSES = new Map();
+  function carCourses(s, e) {
+    const key = `${s.lat.toFixed(5)},${s.lng.toFixed(5)}:${e.lat.toFixed(5)},${e.lng.toFixed(5)}`;
+    if (CAR_COURSES.has(key)) return CAR_COURSES.get(key);
+    const p = (async () => {
+      let osrm = [];
+      try { osrm = await carBase("car", s, e); } catch {}
+      let main = [], short = [];
+      try { main = await vhCarList(s, e, "main"); } catch {}
+      try { short = await vhCarList(s, e, "short"); } catch {}
+      const pool = [...osrm, ...main, ...short];
+      if (!pool.length) throw new Error("경로 없음");
+      // 최단거리: 모든 후보 중 가장 짧은 길
+      const sh = [...pool].sort((a, b) => a.distance - b.distance)[0];
+      // 큰길 우선: 빠른 길 후보(OSRM 1순위 → 큰길 계산) 중 최단거리 코스와 다른 길
+      const differs = r => roadOverlap(r, sh) < 0.8 && roadOverlap(sh, r) < 0.8;
+      // 너무 멀리 돌아가는 길(최단거리의 1.5배 + 1km 초과)은 큰길 코스로 쓰지 않음
+      const nearOk = r => r.distance <= Math.max(sh.distance * 1.5, sh.distance + 1000);
+      const mainCands = [osrm[0], ...main, ...osrm.slice(1)].filter(Boolean).filter(nearOk);
+      let m = mainCands.find(differs) || pool.filter(r => r !== sh && nearOk(r)).sort((a, b) => a.duration - b.duration).find(differs);
+      const out = { short: { route: sh, same: null } };
+      out.main = m ? { route: m, same: null } : { route: mainCands[0] || sh, same: "short" };
+      return out;
+    })();
+    CAR_COURSES.set(key, p);
+    p.catch(() => CAR_COURSES.delete(key));
+    return p;
+  }
+  roadFetch = async function (mode, s, e) {
+    if (mode !== "car") return carBase.apply(this, arguments);
+    let cs;
+    try { cs = await carCourses(s, e); } catch { return carBase.apply(this, arguments); }
+    const sel = planState.roadOpt.car || "main";
+    const order = [sel, sel === "main" ? "short" : "main"];
+    planState.roadCourse = { mode: "car", cs, order };
+    const seen = [];
+    return order.map(o => cs[o] && Object.assign(cs[o].route, { __course: o, __same: cs[o].same }))
+      .filter(r => r && (seen.includes(r) ? false : (seen.push(r), true)));
+  };
+  // 지도: 다른 코스는 옅은 회색으로 함께 (자동차도)
+  const m2 = roadShowOnMap;
+  roadShowOnMap = function (i) {
+    const out = m2.apply(this, arguments);
+    try {
+      const rs = planState.roadRoutes || [], lay = planState.layer;
+      if (planState.mode === "car" && lay) {
+        rs.forEach((r, k) => {
+          if (k === i || !r || r === rs[i]) return;
+          const ll = r.geometry.coordinates.map(([x, y]) => [y, x]);
+          const pl = L.polyline(ll, { color: "#9aa4b2", weight: 5, opacity: 0.55, lineCap: "round" }).addTo(lay);
+          pl.bindTooltip(`다른 코스: ${((ROAD_OPTS.car.find(o => o[0] === r.__course) || [])[1]) || ""}`, { sticky: true });
+          pl.on("click", () => roadShowOnMap(k));
+          pl.bringToBack();
+        });
+      }
+    } catch {}
+    return out;
+  };
+})();
+(() => {
+  const r2 = roadRender;
+  roadRender = function (mode, routes) {
+    const out = r2.apply(this, arguments);
+    const rc = planState.roadCourse;
+    if (mode === "car" && rc && rc.mode === "car") {
+      document.querySelectorAll("#roadResult .road-opts [data-opt]").forEach(b => {
+        const c = rc.cs[b.dataset.opt]; if (!c) return;
+        const min = Math.round(c.route.duration / 60 * 1.15) + 2;
+        const sub = b.querySelector("div"); if (sub) sub.textContent = `${(c.route.distance / 1000).toFixed(1)}km · ${min}분`;
+      });
+    }
+    return out;
+  };
+})();
