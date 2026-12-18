@@ -8060,3 +8060,38 @@ document.addEventListener("click", e => {
   btn.disabled = true;
   Promise.resolve(tagoRefreshBuses()).finally(() => { btn.disabled = false; });
 }, true);
+
+// 🚌 버스 위치 보정: busLocationInfo의 SEQ는 정류장 순번이 아니에요 (링크 순번이라 정류장보다 몇 칸 앞서 보였음)
+//    → 현재 정류장 ID(CURR_STOP_ID)로 노선 정류장 순서를 찾아 SEQ를 정류장 순번으로 바꿔 둬요. (도착 정보 '곧 도착'과 지도 위치가 일치)
+function busFixSeq(list, stops) {
+  if (!Array.isArray(list) || !Array.isArray(stops) || !stops.length) return;
+  list.forEach(b => {
+    if (b.__fixed) return;
+    const raw = b.SEQ;
+    const est = stops.findIndex(s => String(s.SEQ) === String(raw));
+    const cand = [];
+    stops.forEach((s, i) => { if (String(s.BUSSTOP_ID) === String(b.CURR_STOP_ID)) cand.push(i); });
+    let k = -1;
+    if (cand.length === 1) k = cand[0];
+    else if (cand.length > 1) {
+      const ref = est >= 0 ? est : Number(raw) || 0;
+      const below = cand.filter(i => i <= ref + 2);
+      k = below.length ? below[below.length - 1] : cand.reduce((a, c) => Math.abs(c - ref) < Math.abs(a - ref) ? c : a, cand[0]);
+    }
+    if (k >= 0) { b.RAW_SEQ = raw; b.SEQ = stops[k].SEQ; }
+    b.__fixed = true;
+  });
+}
+(() => {
+  const c0 = callBis;
+  callBis = async function (op, params) {
+    const r = await c0.apply(this, arguments);
+    if (op === "busLocationInfo" && params && params.LINE_ID != null) {
+      try {
+        const stops = await getLineStops(String(params.LINE_ID));
+        busFixSeq(bisList(r, "BUSLOCATION_LIST"), stops);
+      } catch {}
+    }
+    return r;
+  };
+})();
