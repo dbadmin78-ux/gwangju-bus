@@ -7840,3 +7840,97 @@ tagoSetDir = function (d) {
     });
   };
 })();
+
+// 🔄 실시간 버스 위치 갱신: 화면 전체를 다시 그리지 않고, 지도 위 버스와 왼쪽 목록의 버스 표시만 바꿔요
+//    (스크롤 위치·열어 둔 도착 정보·지도 위치·열린 버스 말풍선이 그대로 유지돼요)
+function tagoBusAt() {
+  const stops = tagoMapState.stops || [], buses = tagoMapState.last || [], busAt = new Map();
+  buses.forEach(b => {
+    let k = stops.findIndex(s => String(s.SEQ) === String(b.SEQ));
+    if (k < 0) k = stops.findIndex(s => String(s.BUSSTOP_ID) === String(b.CURR_STOP_ID));
+    if (k < 0) return;
+    if (!busAt.has(k)) busAt.set(k, []);
+    busAt.get(k).push(b);
+  });
+  return busAt;
+}
+function tagoPatchList() {
+  const box = document.getElementById("tagoStopList");
+  const stops = tagoMapState.stops || [];
+  if (!box || !stops.length || !box.querySelector(".tg-stop")) return false;
+  const busAt = tagoBusAt();
+  const turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+  box.querySelectorAll(".tg-stop").forEach(row => {
+    const k = Number(row.dataset.k);
+    const bs = busAt.get(k) || [];
+    const node = row.querySelector(".tg-node");
+    const key = bs.map(x => x.CARNO).join("|");
+    if (row.dataset.bus === key) return; // 바뀐 게 없으면 그대로
+    row.dataset.bus = key;
+    if (node) { node.classList.toggle("bus", bs.length > 0); node.textContent = bs.length ? "🚌" : ""; }
+    row.querySelectorAll(".tg-bus").forEach(e => e.remove());
+    const arr = row.querySelector(".tg-arr");
+    bs.forEach(x => {
+      const d = document.createElement("div");
+      d.className = "tg-bus tg-bus-new";
+      d.textContent = `🚌 지금 여기 · ${x.CARNO || "운행 버스"}${String(x.LOW_BUS) === "1" ? " ♿" : ""}`;
+      if (arr) arr.parentNode.insertBefore(d, arr); else row.appendChild(d);
+    });
+  });
+  // 방면 제목의 '버스 N대' 숫자만 고치기
+  const groups = hasTurn ? [[0, 0, turn], [1, turn, stops.length - 1]] : [[0, 0, stops.length - 1]];
+  box.querySelectorAll(":scope > div:not(.tg-stop) .muted").forEach(span => {
+    const m = /^(\d+)개 정류장/.exec(span.textContent);
+    if (!m) return;
+    const titleDiv = span.parentElement;
+    const d = titleDiv.style.color && groups.length > 1 && titleDiv.textContent.trim().startsWith("②") ? 1 : 0;
+    const [, a, b] = groups[d] || groups[0];
+    const cnt = [...busAt.entries()].filter(([k]) => k >= a && k <= b && !(hasTurn && k === turn && d === 1)).reduce((n, [, v]) => n + v.length, 0);
+    span.textContent = `${m[1]}개 정류장 · 버스 ${cnt}대`;
+  });
+  // 열어 둔 정류장 도착 정보는 그 자리에서 다시 불러오기
+  [...(tagoMapState.open || [])].forEach(k => { if (box.querySelector(`[data-arr="${k}"]`)) tagoLoadArr(k); });
+  return true;
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `@keyframes tgBusIn{from{background:#ffd43b;}to{background:#d6303f;}}
+  #tagoStopList .tg-bus-new{animation:tgBusIn 1.2s ease-out;}
+  #tagoPulse{display:inline-block;width:8px;height:8px;border-radius:50%;background:#0a7d45;margin-right:6px;vertical-align:middle;opacity:.35;transition:opacity .3s;}
+  #tagoPulse.on{opacity:1;}`;
+  document.head.appendChild(st);
+  // 왼쪽 목록: 자동 갱신 때는 버스 표시만 고치기
+  const r0 = tagoRenderList;
+  tagoRenderList = function () {
+    if (tagoMapState.soft && tagoPatchList()) return;
+    r0.apply(this, arguments);
+    const box = document.getElementById("tagoStopList");
+    if (box) { const busAt = tagoBusAt(); box.querySelectorAll(".tg-stop").forEach(row => { row.dataset.bus = (busAt.get(Number(row.dataset.k)) || []).map(x => x.CARNO).join("|"); }); }
+  };
+  // 지도: 버스 아이콘만 다시 놓고, 보고 있던 버스 말풍선은 다시 열어 주기
+  const d0 = tagoDrawBuses;
+  tagoDrawBuses = function (buses) {
+    const m = tagoMapState.map;
+    let openCar = null;
+    if (m && m.eachLayer) (tagoMapState.buses || []).forEach(mk => { if (mk && mk.isPopupOpen && mk.isPopupOpen()) openCar = mk._car; });
+    const r = d0.apply(this, arguments);
+    (buses || []).forEach((b, i) => { const mk = (tagoMapState.buses || [])[i]; if (mk) mk._car = b.CARNO; });
+    if (openCar) { const mk = (tagoMapState.buses || []).find(x => x && x._car === openCar); if (mk && mk.openPopup) { const pan = mk.options.autoPan; mk.openPopup(); } }
+    return r;
+  };
+  // 자동 갱신: 표시만 바꾸는 모드로 실행 + 갱신 표시 점
+  const f0 = tagoRefreshBuses;
+  tagoRefreshBuses = async function () {
+    tagoMapState.soft = true;
+    try { await f0.apply(this, arguments); }
+    finally {
+      tagoMapState.soft = false;
+      const t = document.getElementById("tagoTime");
+      if (t) {
+        let p = document.getElementById("tagoPulse");
+        if (!p) { p = document.createElement("span"); p.id = "tagoPulse"; p.title = "실시간 갱신"; t.parentNode.insertBefore(p, t.parentNode.firstChild); }
+        p.classList.add("on"); setTimeout(() => p.classList.remove("on"), 900);
+      }
+    }
+  };
+})();
