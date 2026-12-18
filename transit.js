@@ -8095,3 +8095,138 @@ function busFixSeq(list, stops) {
     return r;
   };
 })();
+
+// 🚌 정류장 사이 버스 위치를 '남은 시간'으로 계산: 다음 정류장 도착 예정(분)으로 구간 진행률(%)을 구해 노선 선 위에 표시
+//    (다음 정류장에 곧 도착하면 그 정류장 바로 앞, 막 출발했으면 지난 정류장 바로 뒤)
+const BUS_SPEED_MPS = 4.2; // 시내버스 평균 진행 속도(정차 포함) 약 15km/h
+function tagoSegLen(k) {
+  // 노선 경로를 따라 정류장 k → k+1 사이 거리(m)
+  const stops = tagoMapState.stops || [], turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+  const d = hasTurn && k >= turn ? 1 : 0;
+  const g = (tagoMapState.dirLayers || [])[d];
+  const a = stopLatLng(stops[k]), b = stopLatLng(stops[k + 1]);
+  if (!a || !b) return 0;
+  if (!g || !g.road) return tagoHv(a, b);
+  const path = g.line.getLatLngs().map(p => [p.lat, p.lng]);
+  const cs = Math.cos(35.15 * Math.PI / 180), M = 111320;
+  const P = path.map(p => [p[1] * M * cs, p[0] * M]);
+  const cum = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+  const at = p => { const x = p[1] * M * cs, y = p[0] * M; let best = 1e12, s = 0; for (let i = 0; i < P.length - 1; i++) { const [x1, y1] = P[i], [x2, y2] = P[i + 1], dx = x2 - x1, dy = y2 - y1, LL = dx * dx + dy * dy; let t = LL ? ((x - x1) * dx + (y - y1) * dy) / LL : 0; t = Math.max(0, Math.min(1, t)); const dd = Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy)); if (dd < best) { best = dd; s = cum[i] + t * Math.sqrt(LL); } } return s; };
+  const L1 = at(b) - at(a);
+  return L1 > 0 ? L1 : tagoHv(a, b);
+}
+async function tagoFetchProgress(list) {
+  const stops = tagoMapState.stops || [];
+  if (!list || !list.length || !stops.length || list.__prog) return;
+  list.__prog = true;
+  const turn = tagoSplit(stops);
+  const bySeq = new Map(stops.map((s, k) => [String(s.SEQ), k]));
+  const need = new Map(); // 다음 정류장 ID → 버스들
+  list.forEach(b => {
+    const k = bySeq.get(String(b.SEQ));
+    if (k === undefined || !stops[k + 1]) return;
+    b.__k = k;
+    const nid = String(stops[k + 1].BUSSTOP_ID);
+    if (!need.has(nid)) need.set(nid, []);
+    need.get(nid).push(b);
+  });
+  const ids = [...need.keys()];
+  for (let i = 0; i < ids.length; i += 4) {
+    await Promise.all(ids.slice(i, i + 4).map(async nid => {
+      try {
+        const arr = bisList(await callBis("arriveInfo", { BUSSTOP_ID: nid }), "ARRIVE_LIST");
+        need.get(nid).forEach(b => {
+          const a = arr.find(x => String(x.BUS_ID) === String(b.BUS_ID)) || arr.find(x => String(x.LINE_ID) === String(b.LINE_ID) && Number(x.REMAIN_STOP) === 1);
+          if (!a) return;
+          const min = Number(a.REMAIN_MIN);
+          const D = tagoSegLen(b.__k);
+          // 구간 예상 소요(분) = 거리 ÷ 평균 속도 + 정차 30초, 진행률 = 1 − 남은 분 ÷ 구간 소요
+          const segMin = D / (BUS_SPEED_MPS * 60) + 0.5;
+          let pct = min <= 0 ? 0.9 : 1 - min / segMin;
+          pct = Math.max(0.08, Math.min(0.9, pct));
+          b.__pct = pct; b.__eta = min; b.__soon = min <= 1;
+        });
+      } catch {}
+    }));
+    if (tagoMapState.last !== list) return;
+  }
+  if (tagoMapState.last === list) { try { tagoSnapBuses(); } catch {} tagoBusPopups(); }
+}
+// 버스 말풍선에 '다음 정류장까지' 정보 추가
+function tagoBusPopups() {
+  const stops = tagoMapState.stops || [];
+  (tagoMapState.last || []).forEach((b, i) => {
+    const mk = (tagoMapState.buses || [])[i];
+    if (!mk || !mk.getPopup || b.__pct == null) return;
+    const p = mk.getPopup(); if (!p) return;
+    const base = String(p.getContent()).replace(/<div class="bus-prog"[\s\S]*$/, "");
+    const nx = stops[b.__k + 1];
+    p.setContent(base + `<div class="bus-prog" style="margin-top:6px;font-size:12.5px;">➡ ${esc(nx ? nx.BUSSTOP_NAME : "")}까지 ${b.__soon ? "<b style='color:#d6303f'>곧 도착</b>" : `약 <b>${b.__eta}분</b>`} · 구간 ${Math.round(b.__pct * 100)}% 지점</div>`);
+  });
+}
+// 위치 계산: 진행률(%)이 있으면 그 지점에, 없으면 지난 정류장 바로 뒤에
+tagoSnapBuses = (function () {
+  return function () {
+    const m = tagoMapState.map, L2 = tagoMapState.dirLayers, stops = tagoMapState.stops || [], buses = tagoMapState.last || [];
+    if (!m || !L2 || !stops.length) return;
+    const turn = tagoSplit(stops), hasTurn = turn < stops.length - 1;
+    const cs = Math.cos(35.15 * Math.PI / 180), M = 111320;
+    const cache = {};
+    const prep = d => {
+      if (cache[d]) return cache[d];
+      const g = L2[d]; if (!g || !g.road) return null;
+      const path = g.line.getLatLngs().map(p => [p.lat, p.lng]);
+      const P = path.map(p => [p[1] * M * cs, p[0] * M]);
+      const cum = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+      return (cache[d] = { path, P, cum });
+    };
+    const proj = (c, p) => {
+      const x = p[1] * M * cs, y = p[0] * M;
+      let best = 1e12, at = 0;
+      for (let i = 0; i < c.P.length - 1; i++) {
+        const [x1, y1] = c.P[i], [x2, y2] = c.P[i + 1], dx = x2 - x1, dy = y2 - y1, LL = dx * dx + dy * dy;
+        let t = LL ? ((x - x1) * dx + (y - y1) * dy) / LL : 0; t = Math.max(0, Math.min(1, t));
+        const dd = Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+        if (dd < best) { best = dd; at = c.cum[i] + t * Math.sqrt(LL); }
+      }
+      return { at, d: best };
+    };
+    const pointAt = (c, s) => {
+      let i = 1; while (i < c.cum.length - 1 && c.cum[i] < s) i++;
+      const s0 = c.cum[i - 1], s1 = c.cum[i], t = s1 > s0 ? (s - s0) / (s1 - s0) : 0;
+      return [c.path[i - 1][0] + (c.path[i][0] - c.path[i - 1][0]) * t, c.path[i - 1][1] + (c.path[i][1] - c.path[i - 1][1]) * t];
+    };
+    const bySeq = new Map(stops.map((s, k) => [String(s.SEQ), k]));
+    buses.forEach((b, i) => {
+      const mk = (tagoMapState.buses || [])[i];
+      if (!mk || !mk.setLatLng) return;
+      let k = bySeq.get(String(b.SEQ));
+      if (k === undefined) k = stops.findIndex(s => String(s.BUSSTOP_ID) === String(b.CURR_STOP_ID));
+      if (k < 0) return;
+      const d = hasTurn && k >= turn ? 1 : 0;
+      const a = stopLatLng(stops[k]);
+      const n = stops[k + 1] && (d === 0 ? k + 1 <= turn : true) ? stopLatLng(stops[k + 1]) : null;
+      const pct = b.__pct != null ? b.__pct : 0.1;
+      const c = prep(d);
+      if (c && a) {
+        const A = proj(c, a);
+        if (A.d <= 80) {
+          let s = A.at;
+          if (n) { const B = proj(c, n); if (B.d <= 80 && B.at > A.at) s = A.at + (B.at - A.at) * pct; }
+          mk.setLatLng(pointAt(c, s)); return;
+        }
+      }
+      if (a && n) mk.setLatLng([a[0] + (n[0] - a[0]) * pct, a[1] + (n[1] - a[1]) * pct]);
+    });
+  };
+})();
+(() => {
+  const d0 = tagoDrawBuses;
+  tagoDrawBuses = function (buses) {
+    const r = d0.apply(this, arguments);
+    const list = tagoMapState.last;
+    if (list && !list.__prog) tagoFetchProgress(list);
+    else tagoBusPopups();
+    return r;
+  };
+})();
