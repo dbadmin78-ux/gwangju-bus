@@ -79,6 +79,8 @@
     body.locked #loginBox .login-title { font-size: 20px !important; text-align: center; }
     body.locked header { padding-bottom: 8px; }
   </style>
+  <link rel="preconnect" href="https://apis.data.go.kr" crossorigin>
+  <link rel="preconnect" href="https://api.vworld.kr" crossorigin>
 </head>
 <body class="locked">
   <header>
@@ -1056,17 +1058,52 @@
         state.stations = MOCK.stations;
         setStatus("샘플 데이터 모드입니다 (실제 API를 호출하지 않음).");
       } else {
-        try {
+        // ⚡ 노선·정류소 목록은 저장해 두고 바로 보여 준 뒤, 최신 목록은 뒤에서 확인해요
+        const MASTER_KEY = "gjbis_master_v1";
+        const packSt = list => list.map(s => [s.STATION_NUM, s.BUSSTOP_ID, s.BUSSTOP_NAME, s.NAME_E, s.LONGITUDE, s.LATITUDE, s.ARS_ID, s.NEXT_BUSSTOP]);
+        const unpackSt = list => list.map(a => ({ STATION_NUM: a[0], BUSSTOP_ID: a[1], BUSSTOP_NAME: a[2], NAME_E: a[3], LONGITUDE: a[4], LATITUDE: a[5], ARS_ID: a[6], NEXT_BUSSTOP: a[7] }));
+        const fetchMaster = async () => {
           const [lineRoot, stRoot] = await Promise.all([callBis("lineInfo"), callBis("stationInfo")]);
-          state.lines = bisList(lineRoot, "LINE_LIST");
-          state.stations = bisList(stRoot, "STATION_LIST");
-          if (!state.lines.length || !state.stations.length) throw new Error("응답은 왔지만 목록이 비어 있습니다.");
-          setStatus(`실시간 연동 성공: 노선 ${state.lines.length}개, 정류소 ${state.stations.length.toLocaleString()}개 로드됨`, "ok");
-        } catch (err) {
-          state.usingMock = true;
-          state.lines = MOCK.lines;
-          state.stations = MOCK.stations;
-          setStatus(`실시간 연동 실패 → 샘플 데이터로 표시합니다. 원인: ${err.message}`, "err");
+          const lines = bisList(lineRoot, "LINE_LIST"), stations = bisList(stRoot, "STATION_LIST");
+          if (!lines.length || !stations.length) throw new Error("응답은 왔지만 목록이 비어 있습니다.");
+          return { lines, stations };
+        };
+        const saveMaster = (lines, packed) => { try { localStorage.setItem(MASTER_KEY, JSON.stringify({ t: Date.now(), l: lines, s: packed })); } catch {} };
+        const okMsg = () => setStatus(`실시간 연동 성공: 노선 ${state.lines.length}개, 정류소 ${state.stations.length.toLocaleString()}개 로드됨`, "ok");
+        let cachedMaster = null;
+        if (!forceReload) { try { cachedMaster = JSON.parse(localStorage.getItem(MASTER_KEY) || "null"); } catch {} }
+        if (cachedMaster && cachedMaster.l && cachedMaster.s && cachedMaster.l.length && Date.now() - cachedMaster.t < 7 * 864e5) {
+          state.lines = cachedMaster.l;
+          state.stations = unpackSt(cachedMaster.s);
+          okMsg();
+          setTimeout(async () => {
+            try {
+              const f = await fetchMaster();
+              const packed = packSt(f.stations);
+              const changed = JSON.stringify(f.lines) !== JSON.stringify(cachedMaster.l) || JSON.stringify(packed) !== JSON.stringify(cachedMaster.s);
+              saveMaster(f.lines, packed);
+              if (changed) {
+                state.lines = f.lines; state.stations = f.stations;
+                state.stationById = new Map(state.stations.map(s => [String(s.BUSSTOP_ID), s]));
+                renderQuickChips(); renderLines(); populateStationSelectors();
+                if (mapState.map) fillMapLineSelect();
+                fillTagoBusList(); easyRenderChips();
+                okMsg();
+              }
+            } catch {}
+          }, 2000);
+        } else {
+          try {
+            const f = await fetchMaster();
+            state.lines = f.lines; state.stations = f.stations;
+            saveMaster(f.lines, packSt(f.stations));
+            okMsg();
+          } catch (err) {
+            state.usingMock = true;
+            state.lines = MOCK.lines;
+            state.stations = MOCK.stations;
+            setStatus(`실시간 연동 실패 → 샘플 데이터로 표시합니다. 원인: ${err.message}`, "err");
+          }
         }
       }
       state.stationById = new Map(state.stations.map(s => [String(s.BUSSTOP_ID), s]));
@@ -2402,6 +2439,6 @@
     loadSavedKey();
     initData(false);
   </script>
-  <script>document.write('<script src="transit.js?t=' + Math.floor(Date.now() / 300000) + '"><\/script>');</script>
+  <script src="transit.js?v=96d40f7165be"></script>
 </body>
 </html>

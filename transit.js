@@ -7814,3 +7814,10 @@ tagoSetDir = function (d) {
   else if (tagoMapState.line && tagoMapOpen()) { tagoDrawRoute(tagoMapState.line, tagoMapState.stops); tagoDrawBuses(tagoMapState.last || []); }
   tagoRenderList();
 };
+
+// ⚡ 속도: 버스 노선 공식 경로 데이터는 첫 화면이 뜬 뒤 한가할 때 미리 받아 둬요 (노선을 열 때 바로 그려지게)
+(() => {
+  const go = () => { try { lshapeLoad(); } catch {} };
+  const idle = window.requestIdleCallback || (f => setTimeout(f, 1));
+  setTimeout(() => idle(go, { timeout: 5000 }), 4000);
+})();
