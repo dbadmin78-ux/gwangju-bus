@@ -10411,3 +10411,157 @@ async function cctvRefresh() {
     cctvPlay(c, ov.querySelector("video"), ov.querySelector(".cctv-msg"));
   }, true);
 })();
+
+// 📍 지도 검색 CCTV: 광주 시내 등 지자체 CCTV 설치 위치 (행정안전부 CCTV정보 조회서비스)
+//  - 실시간 영상이 공개되지 않는 시내 CCTV(교통단속·생활방범·어린이보호 등)의 설치 위치·목적·촬영 방면·관리 기관을 지도에 표시
+//  - 지도를 어느 정도 확대했을 때(동네 단위) 보이는 범위만 불러와요 · 목적별로 켜고 끌 수 있어요
+const CCTV_PURP = { "교통단속": "#f08c00", "생활방범": "#7048e8", "어린이보호": "#f59f00", "교통정보수집": "#1098ad", "재난재해": "#e03131", "시설물관리": "#495057", "쓰레기단속": "#2f9e44" };
+const cctvPurpColor = p => CCTV_PURP[p] || "#868e96";
+Object.assign(CCTV, { loc: [], locLayer: null, locCache: new Map(), locSeq: 0, locNote: "", purpOff: new Set() });
+async function cctvLocFetch(b) {
+  const k = getEncodedServiceKey(); if (!k) throw new Error("key");
+  const box = [b.getSouth(), b.getNorth(), b.getWest(), b.getEast()].map(v => v.toFixed(4));
+  const key = box.join(",");
+  const hit = CCTV.locCache.get(key);
+  if (hit && Date.now() - hit.at < 60 * 60000) return hit;
+  const E = encodeURIComponent;
+  const q = `&${E("cond[WGS84_LAT::GTE]")}=${box[0]}&${E("cond[WGS84_LAT::LTE]")}=${box[1]}&${E("cond[WGS84_LOT::GTE]")}=${box[2]}&${E("cond[WGS84_LOT::LTE]")}=${box[3]}`;
+  const j = await (await fetch(`https://apis.data.go.kr/1741000/cctv_info/info?serviceKey=${k}&pageNo=1&numOfRows=1000&returnType=json${q}`)).json();
+  const body = j && j.response && j.response.body;
+  if (!body) throw new Error("응답 없음");
+  const items = (body.items && body.items.item) || [];
+  // 같은 자리 여러 건은 하나로 묶어요
+  const g = new Map();
+  (Array.isArray(items) ? items : [items]).forEach(x => {
+    const lat = +x.WGS84_LAT, lng = +x.WGS84_LOT; if (!lat || !lng) return;
+    const id = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+    if (!g.has(id)) g.set(id, { lat, lng, recs: [] });
+    g.get(id).recs.push({
+      purp: x.INSTL_PRPS_SE_NM || "기타", addr: x.LCTN_ROAD_NM_ADDR || x.LCTN_LOTNO_ADDR || "", cams: +x.CAM_CNTOM || 0, px: x.CAM_PIXEL_CNT || "",
+      angle: x.SHT_ANGLE_INFO || "", inst: x.MNG_INST_NM || "", tel: x.MNG_INST_TELNO || "", keep: x.KPNG_DAY_CNT || "", ym: x.INSTL_YM || ""
+    });
+  });
+  const res = { at: Date.now(), list: [...g.values()], total: +body.totalCount || 0 };
+  CCTV.locCache.set(key, res);
+  return res;
+}
+function cctvLocPopup(p) {
+  const rows = p.recs.map(r => `<div style="border-top:1px solid #eee;padding-top:5px;margin-top:5px;">
+    <b style="color:${cctvPurpColor(r.purp)}">● ${esc(r.purp)}</b>${r.cams ? ` · 카메라 ${r.cams}대` : ""}${r.px ? ` · ${esc(r.px)}만 화소` : ""}
+    ${r.angle ? `<br>📐 촬영 방면: ${esc(r.angle)}` : ""}
+    <br>🏢 ${esc(r.inst)}${r.tel ? ` · <a href="tel:${esc(r.tel)}">${esc(r.tel)}</a>` : ""}${r.keep ? `<br>🗂 영상 보관 ${esc(r.keep)}일` : ""}${r.ym ? ` · 설치 ${esc(r.ym)}` : ""}</div>`).join("");
+  return `<div style="min-width:220px;max-width:280px;font-size:13px;line-height:1.5;">
+    <div style="font-weight:800;font-size:14px;">📍 CCTV 설치 위치${p.recs.length > 1 ? ` (${p.recs.length}건)` : ""}</div>
+    <div>${esc(p.recs[0].addr)}</div>${rows}
+    <div class="muted" style="font-size:11.5px;margin-top:6px;">실시간 영상은 공개되지 않는 CCTV예요 · 출처: 행정안전부 CCTV정보</div></div>`;
+}
+function cctvLocDraw() {
+  if (!CCTV.locLayer) return;
+  CCTV.locLayer.clearLayers();
+  if (!CCTV.on) return;
+  const q = CCTV.q.trim().toLowerCase();
+  CCTV.loc.forEach(p => {
+    const vis = p.recs.filter(r => !CCTV.purpOff.has(r.purp));
+    if (!vis.length) return;
+    if (q && !p.recs.some(r => (r.addr + r.purp + r.inst).toLowerCase().includes(q))) return;
+    L.circleMarker([p.lat, p.lng], { radius: p.recs.length > 1 ? 7 : 5.5, color: "#fff", weight: 1.5, fillColor: cctvPurpColor(vis[0].purp), fillOpacity: 0.95 })
+      .bindTooltip(`${esc(vis.map(r => r.purp).filter((v, i, a) => a.indexOf(v) === i).join("·"))} CCTV`, { direction: "top" })
+      .bindPopup(() => cctvLocPopup(p), { maxWidth: 300 }).addTo(CCTV.locLayer);
+  });
+}
+function cctvPurpBar() {
+  const box = document.getElementById("cctvPurp"); if (!box) return;
+  if (!CCTV.on || !CCTV.loc.length) { box.innerHTML = ""; return; }
+  const cnt = {};
+  CCTV.loc.forEach(p => p.recs.forEach(r => { cnt[r.purp] = (cnt[r.purp] || 0) + 1; }));
+  box.innerHTML = `<span class="muted" style="font-size:12px;">📍 설치 위치:</span>` + Object.entries(cnt).sort((a, b) => b[1] - a[1]).map(([p, n]) =>
+    `<button type="button" class="cctv-purp${CCTV.purpOff.has(p) ? " off" : ""}" data-p="${esc(p)}"><span class="cctv-dot" style="background:${cctvPurpColor(p)}"></span>${esc(p)} ${n}</button>`).join("");
+}
+async function cctvLocRefresh() {
+  const m = window.srchState.map;
+  if (!CCTV.locLayer && m) CCTV.locLayer = L.layerGroup();
+  if (!CCTV.on || !m) { if (CCTV.locLayer) { CCTV.locLayer.clearLayers(); if (m) m.removeLayer(CCTV.locLayer); } CCTV.loc = []; CCTV.locNote = ""; cctvPurpBar(); return; }
+  CCTV.locLayer.addTo(m);
+  const my = ++CCTV.locSeq;
+  if (m.getZoom() < 14) { CCTV.loc = []; CCTV.locNote = "지도를 동네 단위로 더 확대하면 시내 CCTV 설치 위치(교통단속·방범 등)도 보여요"; cctvLocDraw(); cctvPurpBar(); cctvRenderList(); return; }
+  CCTV.locNote = "시내 CCTV 설치 위치 불러오는 중…"; cctvRenderList();
+  let r = null;
+  try { r = await cctvLocFetch(m.getBounds()); } catch { r = null; }
+  if (my !== CCTV.locSeq) return;
+  if (!r) { CCTV.loc = []; CCTV.locNote = "시내 CCTV 설치 위치를 불러오지 못했어요 (로그인 후 사용할 수 있어요)"; }
+  else {
+    CCTV.loc = r.list;
+    const n = r.list.reduce((a, p) => a + p.recs.length, 0);
+    CCTV.locNote = `📍 설치 위치 ${n}건${r.total > n ? ` (이 범위 ${r.total}건 중 일부 · 더 확대해 보세요)` : ""} · 행정안전부`;
+  }
+  cctvLocDraw(); cctvPurpBar(); cctvRenderList();
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `#cctvPurp{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:6px;}
+.cctv-purp{display:flex;align-items:center;gap:5px;border:1px solid var(--border);background:#fff;border-radius:14px;padding:3px 9px;font-size:12.5px;cursor:pointer;color:inherit;}
+.cctv-purp.off{opacity:.4;text-decoration:line-through;}`;
+  document.head.appendChild(st);
+  const list = document.getElementById("cctvList");
+  if (list) list.insertAdjacentHTML("beforebegin", `<div id="cctvPurp"></div>`);
+  const pb = document.getElementById("cctvPurp");
+  if (pb) pb.addEventListener("click", e => { const b = e.target.closest(".cctv-purp"); if (!b) return; const p = b.dataset.p; CCTV.purpOff.has(p) ? CCTV.purpOff.delete(p) : CCTV.purpOff.add(p); cctvLocDraw(); cctvPurpBar(); });
+  const r0 = cctvRefresh;
+  cctvRefresh = async function () { const out = r0.apply(this, arguments); cctvLocRefresh(); return out; };
+  const l0 = cctvRenderList;
+  cctvRenderList = function () {
+    const out = l0.apply(this, arguments);
+    if (!CCTV.on) { if (CCTV.locLayer) CCTV.locLayer.clearLayers(); CCTV.loc = []; CCTV.locNote = ""; cctvPurpBar(); return out; }
+    const st2 = document.getElementById("cctvStat");
+    if (st2 && !CCTV.loading) {
+      st2.textContent = st2.textContent.replace(/^이 지역 CCTV (\d+)곳/, "📹 실시간 영상 CCTV $1곳") + (CCTV.locNote ? ` · ${CCTV.locNote}` : "");
+    }
+    const box = document.getElementById("cctvList");
+    if (box && !CCTV.list.length && CCTV.loc.length) box.innerHTML = "";
+    cctvLocDraw();
+    return out;
+  };
+  const qi = document.getElementById("cctvQ");
+  if (qi) qi.placeholder = "CCTV 이름·주소로 찾기 (예: 너릿재, 쌍촌동)";
+})();
+
+// 🗺 바탕 지도 자동 전환: 정밀 지도(브이월드) 서버가 응답하지 않으면 지도 칸이 비어 보이지 않게 기본 지도로 바꿔요
+//  - 브이월드 바탕 타일이 계속 실패하고(10초 안 6장 이상) 그동안 한 장도 안 열리면 「🗺 기본 지도」로 전환 (저장하지 않아 다음에 열면 다시 정밀 지도)
+function vwGuard(m) {
+  if (!m || m.__vwGuard || !m._baseTiles) return;
+  m.__vwGuard = true;
+  const t = m._baseTiles, fb = t["🗺 기본 지도"];
+  if (!fb) return;
+  let errs = [], loads = [], switched = false;
+  const now = () => Date.now();
+  const check = () => {
+    const n = now(); errs = errs.filter(x => n - x < 10000); loads = loads.filter(x => n - x < 10000);
+    if (switched || errs.length < 6 || loads.length) return;
+    const cur = Object.entries(t).find(([nm, l]) => nm !== "🗺 기본 지도" && m.hasLayer(l));
+    if (!cur) return;
+    switched = true;
+    m.removeLayer(cur[1]); fb.addTo(m);
+    const box = L.control({ position: "topleft" });
+    box.onAdd = () => {
+      const d = L.DomUtil.create("div");
+      d.style.cssText = "background:#fff7ed;border:1px solid #f97316;border-radius:8px;padding:6px 8px;font-size:12px;max-width:230px;line-height:1.4;box-shadow:0 1px 4px rgba(0,0,0,.2);";
+      d.innerHTML = `정밀 지도(브이월드) 서버가 지금 응답하지 않아 <b>기본 지도</b>로 바꿨어요. 오른쪽 위 지도 버튼에서 다시 고를 수 있어요. <a href="#" style="margin-left:4px;">닫기</a>`;
+      L.DomEvent.on(d.querySelector("a"), "click", e => { L.DomEvent.stop(e); m.removeControl(box); });
+      return d;
+    };
+    box.addTo(m);
+    setTimeout(() => { try { m.removeControl(box); } catch {} }, 15000);
+  };
+  Object.entries(t).forEach(([nm, l]) => {
+    if (nm === "🗺 기본 지도") return;
+    const on = lay => lay.eachLayer ? lay.eachLayer(on) : lay.on && (lay.on("tileerror", () => { errs.push(now()); check(); }), lay.on("tileload", () => loads.push(now())));
+    on(l);
+  });
+  m.on("baselayerchange", e => { if (e.name !== "🗺 기본 지도") { switched = false; errs = []; loads = []; } });
+}
+(() => {
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); try { vwGuard(m); } catch {} return out; };
+  const sweep = () => { try { [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { if (s && s.map) vwGuard(s.map); }); } catch {} };
+  sweep(); setTimeout(sweep, 2000);
+})();
