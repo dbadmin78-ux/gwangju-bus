@@ -10725,3 +10725,45 @@ function addLocateButton(m, kind) {
   m.on("dragstart", () => { if (st.watch && st.follow) { st.follow = false; setBtn(); showInfo(); } });
   m.__meLoc = st;
 }
+
+// 🚌 길찾기 대중교통: 지나는 정류장(역) 목록을 가로 나열 → 세로로 한 줄에 하나씩 (노선 색 선 + 점, 승차·하차 표시)
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.nv-stops.v{display:block;line-height:1.4;margin-top:6px;padding-left:2px;}
+.nv-stops.v .sv{position:relative;padding:3px 0 3px 18px;font-size:13px;color:var(--muted,#5d6876);}
+.nv-stops.v .sv::before{content:"";position:absolute;left:5px;top:0;bottom:0;width:3px;background:var(--lc,#1f6feb);}
+.nv-stops.v .sv:first-child::before{top:50%;} .nv-stops.v .sv:last-child::before{bottom:50%;}
+.nv-stops.v .sv::after{content:"";position:absolute;left:2px;top:50%;width:9px;height:9px;margin-top:-4.5px;border-radius:50%;background:#fff;border:2px solid var(--lc,#1f6feb);box-sizing:border-box;}
+.nv-stops.v .sv.end{color:var(--text,#111);font-weight:800;}
+.nv-stops.v .sv.end::after{background:var(--lc,#1f6feb);width:11px;height:11px;margin-top:-5.5px;left:1px;}
+.nv-stops.v .sv small{font-weight:700;margin-left:6px;font-size:11px;color:var(--lc,#1f6feb);}
+.nv-stops.v .sv i{font-style:normal;color:#adb5bd;font-size:11px;margin-right:6px;display:inline-block;min-width:16px;}`;
+  document.head.appendChild(st);
+})();
+function nvStopsVertical(root) {
+  (root || document).querySelectorAll(".nv-stops:not(.v)").forEach(box => {
+    const parts = box.innerHTML.split(" · ").map(s => s.trim()).filter(Boolean);
+    if (parts.length < 2) return;
+    const row = box.closest(".nv-row"), dot = row && row.querySelector(".nv-dot");
+    const lc = (dot && dot.style.borderColor) || "#1f6feb";
+    box.classList.add("v");
+    box.style.setProperty("--lc", lc);
+    const n = parts.length;
+    box.innerHTML = parts.map((p, i) => {
+      const end = i === 0 || i === n - 1;
+      const tmp = document.createElement("div"); tmp.innerHTML = p; const name = tmp.textContent.trim();
+      return `<div class="sv${end ? " end" : ""}">${end ? "" : `<i>${i}</i>`}${esc(name)}${i === 0 ? "<small>승차</small>" : i === n - 1 ? "<small>하차</small>" : ""}</div>`;
+    }).join("");
+  });
+}
+(() => {
+  const r0 = nvRender;
+  nvRender = function () { const out = r0.apply(this, arguments); try { nvStopsVertical(); } catch {} return out; };
+  // 다른 경로로 카드가 다시 그려져도 세로로 (안전망)
+  const res = document.getElementById("tab-shortest");
+  if (res && window.MutationObserver) {
+    let t = null;
+    new MutationObserver(() => { clearTimeout(t); t = setTimeout(() => { try { nvStopsVertical(res); } catch {} }, 30); }).observe(res, { childList: true, subtree: true });
+  }
+  nvStopsVertical();
+})();
