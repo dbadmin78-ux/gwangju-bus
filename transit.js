@@ -10565,3 +10565,163 @@ function vwGuard(m) {
   const sweep = () => { try { [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { if (s && s.map) vwGuard(s.map); }); } catch {} };
   sweep(); setTimeout(sweep, 2000);
 })();
+
+// 📍 지도 「내 위치」 실시간 따라가기: 누르면 움직일 때마다 내 위치가 지도에서 따라 움직이고, 바라보는·가는 방향을 부채꼴로 표시
+//  - 방향: 이동 중에는 GPS 진행 방향(또는 지난 위치와 비교한 방향), 멈춰 있으면 휴대폰 나침반
+//  - 지도를 손으로 옮기면 따라가기만 잠시 멈추고(버튼 테두리), 버튼을 다시 누르면 내 위치로 돌아와 따라가요 · 따라가는 중에 누르면 끄기
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.me-wrap{position:relative;width:60px;height:60px;}
+.me-cone{position:absolute;inset:0;transition:transform .35s ease-out;transform-origin:50% 50%;}
+.me-dot{position:absolute;left:19px;top:19px;width:22px;height:22px;border-radius:50%;background:#1f6feb;border:4px solid #fff;box-shadow:0 0 0 2px rgba(31,111,235,.35),0 1px 4px rgba(0,0,0,.4);box-sizing:border-box;}
+.me-dot.live::after{content:"";position:absolute;inset:-10px;border-radius:50%;border:2px solid rgba(31,111,235,.5);animation:mePulse 1.8s ease-out infinite;}
+@keyframes mePulse{from{transform:scale(.6);opacity:1}to{transform:scale(1.5);opacity:0}}
+.me-btn.track{background:#1f6feb !important;color:#fff;}
+.me-btn.pause{box-shadow:0 0 0 3px #1f6feb,0 1px 4px rgba(0,0,0,.35) !important;}
+.me-info{background:rgba(255,255,255,.95);border-radius:14px;padding:4px 10px;font-size:12px;font-weight:700;box-shadow:0 1px 4px rgba(0,0,0,.3);margin-bottom:4px !important;white-space:nowrap;}`;
+  document.head.appendChild(st);
+})();
+function meBearing(a, b) {
+  const r = Math.PI / 180, y = Math.sin((b[1] - a[1]) * r) * Math.cos(b[0] * r);
+  const x = Math.cos(a[0] * r) * Math.sin(b[0] * r) - Math.sin(a[0] * r) * Math.cos(b[0] * r) * Math.cos((b[1] - a[1]) * r);
+  return (Math.atan2(y, x) / r + 360) % 360;
+}
+function addLocateButton(m, kind) {
+  const ME_CONE = `<svg class="me-cone" viewBox="0 0 60 60" width="60" height="60"><defs><radialGradient id="meg" cx="50%" cy="100%" r="100%"><stop offset="0" stop-color="#1f6feb" stop-opacity=".55"/><stop offset="1" stop-color="#1f6feb" stop-opacity="0"/></radialGradient></defs><path d="M30 30 L16 3 A30 30 0 0 1 44 3 Z" fill="url(#meg)"/><path d="M30 6 L35 15 L30 13 L25 15 Z" fill="#1f6feb"/></svg>`;
+  const st = { mk: null, acc: null, watch: null, follow: false, ll: null, prev: null, head: null, gpsHead: null, comp: null, anim: null, info: null, speed: 0, first: true };
+  let btn = null;
+  const setBtn = () => {
+    if (!btn) return;
+    btn.classList.toggle("track", !!st.watch && st.follow);
+    btn.classList.toggle("pause", !!st.watch && !st.follow);
+    btn.title = !st.watch ? "내 위치 실시간 따라가기" : st.follow ? "따라가기 끄기" : "내 위치로 돌아가서 따라가기";
+  };
+  const infoCtl = L.control({ position: "bottomright" });
+  infoCtl.onAdd = () => { const d = L.DomUtil.create("div", "me-info"); d.style.display = "none"; st.info = d; return d; };
+  const showInfo = () => {
+    if (!st.info) return;
+    if (!st.watch) { st.info.style.display = "none"; return; }
+    const kmh = st.speed * 3.6;
+    const dir = st.head == null ? "" : ` · ${["북", "북동", "동", "남동", "남", "남서", "서", "북서"][Math.round(st.head / 45) % 8]}쪽`;
+    st.info.style.display = "";
+    st.info.textContent = `🧭 실시간 위치${st.follow ? " 따라가는 중" : ""}${kmh >= 2 ? ` · 시속 ${Math.round(kmh)}km` : " · 멈춤"}${dir}`;
+  };
+  const setHead = () => {
+    // 이동 중이면 진행 방향, 멈춰 있으면 나침반
+    const moving = st.speed >= 1;
+    const h = moving && st.gpsHead != null ? st.gpsHead : st.comp != null ? st.comp : st.gpsHead;
+    st.head = h;
+    const el = st.mk && st.mk.getElement(), cone = el && el.querySelector(".me-cone");
+    if (cone) {
+      cone.style.display = h == null ? "none" : "";
+      if (h != null) {
+        // 한 바퀴 넘어갈 때 반대로 도는 것 방지
+        const cur = +(cone.dataset.r || h); let d = ((h - (cur % 360)) + 540) % 360 - 180; const nr = cur + d;
+        cone.dataset.r = nr; cone.style.transform = `rotate(${nr}deg)`;
+      }
+    }
+    showInfo();
+  };
+  const popupHtml = () => kind === "plan"
+    ? `<strong>📍 내 위치</strong><br><span class="muted">정확도 약 ${Math.round(st.accM || 0)}m</span><br>
+      <button type="button" class="btn small" data-me="start" style="margin-top:4px;">🟢 출발지로</button>
+      <button type="button" class="btn secondary small" data-me="end" style="margin-top:4px;">🔴 도착지로</button>`
+    : `<strong>📍 내 위치</strong><br><span class="muted">정확도 약 ${Math.round(st.accM || 0)}m</span>`;
+  const moveTo = (ll) => {
+    // 부드럽게 이동 (0.8초)
+    const from = st.mk.getLatLng(), t0 = performance.now(), D = 800;
+    cancelAnimationFrame(st.anim);
+    const step = now => {
+      const k = Math.min(1, (now - t0) / D), e = 1 - Math.pow(1 - k, 3);
+      const p = [from.lat + (ll[0] - from.lat) * e, from.lng + (ll[1] - from.lng) * e];
+      st.mk.setLatLng(p); st.acc.setLatLng(p);
+      if (st.follow) m.panTo(p, { animate: false });
+      if (k < 1) st.anim = requestAnimationFrame(step);
+    };
+    st.anim = requestAnimationFrame(step);
+    // 화면이 잠시 가려져 애니메이션이 멈춰도 마지막 위치에는 꼭 놓이게
+    clearTimeout(st.fin);
+    st.fin = setTimeout(() => { if (st.mk && st.mk.getLatLng().distanceTo(ll) > 0.5) { cancelAnimationFrame(st.anim); st.mk.setLatLng(ll); st.acc.setLatLng(ll); if (st.follow) m.panTo(ll, { animate: false }); } }, D + 150);
+  };
+  const onPos = pos => {
+    const ll = [pos.coords.latitude, pos.coords.longitude], acc = Math.min(pos.coords.accuracy || 30, 300);
+    st.accM = acc;
+    st.speed = pos.coords.speed != null && !isNaN(pos.coords.speed) ? pos.coords.speed : st.speed;
+    if (pos.coords.heading != null && !isNaN(pos.coords.heading) && st.speed >= 1) st.gpsHead = pos.coords.heading;
+    else if (st.prev && m.distance(st.prev, ll) > Math.max(6, acc * 0.5)) {
+      st.gpsHead = meBearing(st.prev, ll);
+      if (pos.coords.speed == null) { const dt = (pos.timestamp - st.prevT) / 1000; if (dt > 0) st.speed = m.distance(st.prev, ll) / dt; }
+    }
+    if (!st.prev || m.distance(st.prev, ll) > Math.max(6, acc * 0.5)) { st.prev = ll; st.prevT = pos.timestamp; }
+    st.ll = ll;
+    if (!st.mk) {
+      st.acc = L.circle(ll, { radius: acc, color: "#1f6feb", weight: 1, fillColor: "#1f6feb", fillOpacity: 0.12, interactive: false }).addTo(m);
+      st.mk = L.marker(ll, { zIndexOffset: 2000, icon: L.divIcon({ className: "", iconSize: [60, 60], iconAnchor: [30, 30], popupAnchor: [0, -14],
+        html: `<div class="me-wrap">${ME_CONE}<div class="me-dot live"></div></div>` }) }).addTo(m);
+      st.mk.bindPopup(popupHtml);
+      st.mk.on("popupopen", ev => ev.popup.getElement().querySelectorAll("[data-me]").forEach(b => b.onclick = () => {
+        planSetPoint(b.dataset.me, { lat: st.ll[0], lng: st.ll[1] }, "내 위치"); m.closePopup();
+      }));
+    } else { st.acc.setRadius(acc); moveTo(ll); }
+    if (st.first) { st.first = false; m.setView(ll, Math.max(m.getZoom(), 17)); }
+    setHead();
+  };
+  const onErr = err => {
+    if (err.code === 1) { stop(); alert("위치 권한이 꺼져 있어요. 주소창 왼쪽 자물쇠(🔒) → 위치 → 허용으로 바꿔 주세요."); }
+    else if (!st.mk) { stop(); alert("현재 위치를 가져오지 못했어요. 잠시 후 다시 눌러 주세요."); }
+  };
+  // 나침반 (멈춰 있을 때 바라보는 방향)
+  const onOri = e => {
+    let h = null;
+    if (e.webkitCompassHeading != null) h = e.webkitCompassHeading;
+    else if (e.absolute && e.alpha != null) h = 360 - e.alpha;
+    if (h == null) return;
+    const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+    h = (h + so + 360) % 360;
+    // 부드럽게
+    if (st.comp == null) st.comp = h; else { const d = ((h - st.comp) + 540) % 360 - 180; st.comp = (st.comp + d * 0.25 + 360) % 360; }
+    if (!st.oriT || performance.now() - st.oriT > 250) { st.oriT = performance.now(); setHead(); }
+  };
+  const oriEvt = "ondeviceorientationabsolute" in window ? "deviceorientationabsolute" : "deviceorientation";
+  const start = () => {
+    if (!navigator.geolocation) { alert("이 브라우저는 위치 기능을 지원하지 않아요."); return; }
+    st.first = true; st.follow = true;
+    try {
+      const D = window.DeviceOrientationEvent;
+      if (D && typeof D.requestPermission === "function") D.requestPermission().then(r => { if (r === "granted") window.addEventListener(oriEvt, onOri); }).catch(() => {});
+      else window.addEventListener(oriEvt, onOri);
+    } catch {}
+    st.watch = navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+    setBtn(); showInfo();
+  };
+  const stop = () => {
+    if (st.watch != null) navigator.geolocation.clearWatch(st.watch);
+    st.watch = null; st.follow = false; cancelAnimationFrame(st.anim);
+    window.removeEventListener(oriEvt, onOri); st.comp = null;
+    const dot = st.mk && st.mk.getElement() && st.mk.getElement().querySelector(".me-dot"); if (dot) dot.classList.remove("live");
+    setBtn(); showInfo();
+  };
+  const ctl = L.control({ position: "bottomright" });
+  ctl.onAdd = () => {
+    const d = L.DomUtil.create("button", "me-btn");
+    btn = d;
+    d.type = "button"; d.innerHTML = "📍"; d.title = "내 위치 실시간 따라가기";
+    d.style.cssText = "width:44px;height:44px;border-radius:50%;border:none;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);font-size:20px;cursor:pointer;";
+    L.DomEvent.on(d, "click", e => {
+      L.DomEvent.stop(e);
+      if (!st.watch) {
+        // 다시 켤 때는 남아 있는 표시를 지우고 새로 시작
+        if (st.mk) { m.removeLayer(st.mk); m.removeLayer(st.acc); st.mk = st.acc = null; st.prev = null; }
+        start();
+      } else if (!st.follow) {
+        st.follow = true; if (st.ll) m.setView(st.ll, Math.max(m.getZoom(), 16)); setBtn(); showInfo();
+      } else stop();
+    });
+    return d;
+  };
+  ctl.addTo(m);
+  infoCtl.addTo(m); // 버튼 위에 상태 표시
+  // 손으로 지도를 옮기면 따라가기만 잠시 멈춤
+  m.on("dragstart", () => { if (st.watch && st.follow) { st.follow = false; setBtn(); showInfo(); } });
+  m.__meLoc = st;
+}
