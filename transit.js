@@ -10767,3 +10767,16 @@ function nvStopsVertical(root) {
   }
   nvStopsVertical();
 })();
+
+// 🍽 「맛집」 메뉴 빼기 (탭 버튼·작은 메뉴·화면 모두 제거, 마지막으로 보던 화면이 맛집이었으면 처음 화면으로)
+(() => {
+  const g = MAIN_NAV.find(x => x.k === "map");
+  if (g) { const i = g.subs.findIndex(s => s[0] === "tab-food"); if (i >= 0) g.subs.splice(i, 1); }
+  document.querySelectorAll('[data-tab="tab-food"]').forEach(b => b.remove());
+  const sec = document.getElementById("tab-food");
+  const wasOpen = sec && !sec.classList.contains("hidden");
+  if (sec) sec.remove();
+  let last = ""; try { last = localStorage.getItem("gjbis_nav_tab") || ""; } catch {}
+  if (last === "tab-food") { try { localStorage.removeItem("gjbis_nav_tab"); } catch {} }
+  if (wasOpen || last === "tab-food") setTimeout(() => { const t = document.querySelector('.tab-btn[data-tab="tab-easy"]'); if (t) t.click(); }, 0);
+})();
