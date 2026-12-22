@@ -10790,3 +10790,72 @@ function nvStopsVertical(root) {
   st.textContent = `${sel}{position:fixed !important;inset:0 !important;left:0 !important;top:0 !important;width:100vw !important;height:100vh !important;height:100dvh !important;min-height:0 !important;max-height:none !important;margin:0 !important;border:0 !important;border-radius:0 !important;z-index:9998 !important;}`;
   document.head.appendChild(st);
 })();
+
+// 🌙 공공심야약국 (전남광주통합특별시 남구 · 공공데이터포털): 지도의 「약국」 표시에서 심야약국을 🌙로 구분하고 오늘 심야 운영시간·지금 영업 여부를 보여 줘요
+const NIGHT_PH = { at: 0, list: null, p: null };
+async function nightPharmLoad() {
+  if (NIGHT_PH.list && Date.now() - NIGHT_PH.at < 6 * 3600e3) return NIGHT_PH.list;
+  if (NIGHT_PH.p) return NIGHT_PH.p;
+  const k = getEncodedServiceKey(); if (!k) return [];
+  NIGHT_PH.p = (async () => {
+    try {
+      const j = await (await fetch(`https://api.odcloud.kr/api/15143001/v1/uddi:327f7b52-2556-4b80-a52d-9994295d98dd?page=1&perPage=200&returnType=JSON&serviceKey=${k}`)).json();
+      NIGHT_PH.list = (j.data || []).map(x => ({
+        name: String(x["약국명"] || "").trim(), addr: x["소재지도로명주소"] || "", tel: String(x["전화번호"] || "").trim(), days: x["운영요일"] || "",
+        wk: [x["평일운영시작시간"], x["평일운영종료시간"]], we: [x["주말운영시작시간"], x["주말운영종료시간"]], hol: [x["공휴일운영시작시간"], x["공휴일운영종료시간"]]
+      })).filter(x => x.name);
+      NIGHT_PH.at = Date.now();
+      return NIGHT_PH.list;
+    } catch { return []; } finally { NIGHT_PH.p = null; }
+  })();
+  return NIGHT_PH.p;
+}
+// 오늘(주말·평일) 운영시간과 지금 영업 중인지 (자정 넘어 끝나는 시간 포함)
+function nightPharmToday(n) {
+  const now = new Date(), dow = now.getDay(), names = "일월화수목금토";
+  const hm = s => { const m = /^(\d{1,2}):(\d{2})/.exec(s || ""); return m ? +m[1] * 60 + +m[2] : null; };
+  const pick = d => (d === 0 || d === 6) ? n.we : n.wk;
+  const runs = d => !n.days || n.days.includes(names[d]);
+  const cur = now.getHours() * 60 + now.getMinutes();
+  const [s, e] = pick(dow).map(hm);
+  let open = null;
+  if (s != null && e != null && runs(dow)) {
+    if (e > s) open = cur >= s && cur < e;
+    else open = cur >= s || cur < e;          // 예: 09:00~01:00
+  }
+  // 어제 시작해서 새벽까지 여는 시간
+  const yd = (dow + 6) % 7, [ys, ye] = pick(yd).map(hm);
+  if (!open && ys != null && ye != null && ye <= ys && runs(yd) && cur < ye) open = true;
+  const [S, E] = pick(dow);
+  return { open, plain: runs(dow) && S ? `오늘 ${S}~${E}` : "오늘 휴무", s: S, e: E };
+}
+const nightNorm = s => String(s || "").replace(/\s|\(.*?\)/g, "");
+function nightPharmMark(p, n) {
+  const t = nightPharmToday(n);
+  p.night = true;
+  p.ic = "🌙";
+  p.cat = "🌙 공공심야약국";
+  p.t = { ...(p.t || {}), phone: p.t && p.t.phone || n.tel, "addr:full": (p.t && p.t["addr:full"]) || n.addr, opening_hours: `${t.plain} (공공심야약국${t.open === true ? " · 지금 영업 중" : t.open === false ? " · 지금 영업 종료" : ""})` };
+  p.med = { ...(p.med || {}), open: t.open, plain: `${t.plain} · 🌙 밤늦게 여는 공공심야약국`, hours: p.t.opening_hours };
+  return p;
+}
+(() => {
+  const f0 = nmcPoiFetch;
+  nmcPoiFetch = async function (kind) {
+    const out = await f0.apply(this, arguments);
+    if (kind !== "pharm" || !Array.isArray(out)) return out;
+    let nl = [];
+    try { nl = await nightPharmLoad(); } catch {}
+    if (!nl.length) return out;
+    nl.forEach(n => {
+      const telN = n.tel.replace(/\D/g, "");
+      const p = out.find(x => nightNorm(x.name) === nightNorm(n.name) || (telN && String((x.t && x.t.phone) || "").replace(/\D/g, "") === telN));
+      if (p) nightPharmMark(p, n);
+    });
+    // 심야약국을 목록 위쪽으로
+    return out.sort((a, b) => (b.night ? 1 : 0) - (a.night ? 1 : 0));
+  };
+  const st = document.createElement("style");
+  st.textContent = `[data-poiid] strong:first-child{word-break:keep-all;}`;
+  document.head.appendChild(st);
+})();
