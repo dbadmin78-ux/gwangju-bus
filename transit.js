@@ -10780,3 +10780,13 @@ function nvStopsVertical(root) {
   if (last === "tab-food") { try { localStorage.removeItem("gjbis_nav_tab"); } catch {} }
   if (wasOpen || last === "tab-food") setTimeout(() => { const t = document.querySelector('.tab-btn[data-tab="tab-easy"]'); if (t) t.click(); }, 0);
 })();
+
+// ⛶ 「전체화면」: 휴대폰에서 길찾기·지도·내 위치 등의 지도가 화면 전체를 다 채우도록
+//  (휴대폰용 지도 높이·좌우 여백 규칙이 전체화면 규칙보다 우선 적용돼서 화면 일부만 덮던 문제)
+(() => {
+  const ids = ["map", "planMap", "srchMap", "tagoMap", "nearMap", "xferMap", "medMap", "gasMap", "citsMap"];
+  const sel = ids.map(i => `#${i}.map-full`).join(",");
+  const st = document.createElement("style");
+  st.textContent = `${sel}{position:fixed !important;inset:0 !important;left:0 !important;top:0 !important;width:100vw !important;height:100vh !important;height:100dvh !important;min-height:0 !important;max-height:none !important;margin:0 !important;border:0 !important;border-radius:0 !important;z-index:9998 !important;}`;
+  document.head.appendChild(st);
+})();
