@@ -11726,3 +11726,124 @@ function cctvAttach(m) {
   }`;
   document.head.appendChild(st);
 })();
+
+// 🚀 전체 속도 개선
+//  - 한 번 받은 주변 가게·편의시설, 장소 검색 결과, CCTV 목록은 휴대폰(브라우저) 저장소에 보관해 두고 다음부터 바로 보여 줘요
+//  - CCTV 목록은 약 5km 칸 단위로 받아 두어, 지도를 조금 옮길 때마다 다시 받지 않아요
+//  - 지도 바탕은 지도를 움직이는 동안에도 미리 불러오고, 주변 칸을 넉넉히 남겨 두어 다시 그리지 않아요
+//  - 자주 쓰는 서버들과 미리 연결해 둬요
+const gjStore = (() => {
+  let dbp = null;
+  const open = () => dbp || (dbp = new Promise((ok, no) => {
+    try {
+      const r = indexedDB.open("gjbis-cache", 1);
+      r.onupgradeneeded = () => { try { r.result.createObjectStore("kv"); } catch {} };
+      r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); r.onblocked = () => no(new Error("blocked"));
+    } catch (e) { no(e); }
+  }).catch(() => null));
+  const get = async (k, maxAge) => {
+    try {
+      const db = await open(); if (!db) return null;
+      const rec = await new Promise(ok => { const q = db.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => ok(q.result); q.onerror = () => ok(null); });
+      if (!rec || Date.now() - rec.t > maxAge) return null;
+      return rec.v;
+    } catch { return null; }
+  };
+  const set = async (k, v) => {
+    try { const db = await open(); if (!db) return; db.transaction("kv", "readwrite").objectStore("kv").put({ t: Date.now(), v }, k); } catch {}
+  };
+  // 오래된 자료(7일 넘은 것)는 한가할 때 정리
+  const prune = async () => {
+    try {
+      const db = await open(); if (!db) return;
+      const st = db.transaction("kv", "readwrite").objectStore("kv"), lim = Date.now() - 7 * 864e5;
+      st.openCursor().onsuccess = e => { const c = e.target.result; if (!c) return; if (!c.value || c.value.t < lim) c.delete(); c.continue(); };
+    } catch {}
+  };
+  setTimeout(() => { if (window.requestIdleCallback) requestIdleCallback(prune); else prune(); }, 15000);
+  return { get, set };
+})();
+
+(() => {
+  // 1) 미리 연결
+  ["https://api.vworld.kr", "https://apis.data.go.kr", "https://routing.openstreetmap.de", "https://valhalla1.openstreetmap.de",
+   "https://api.open-meteo.com", "https://api.odcloud.kr", "https://cdnjs.cloudflare.com"].forEach(h => {
+    try {
+      const a = document.createElement("link"); a.rel = "preconnect"; a.href = h; a.crossOrigin = ""; document.head.appendChild(a);
+      const b = document.createElement("link"); b.rel = "dns-prefetch"; b.href = h; document.head.appendChild(b);
+    } catch {}
+  });
+
+  // 2) 지도 바탕: 움직이는 동안에도 불러오고, 주변 칸 넉넉히 보관 (휴대폰은 원래 손을 뗄 때까지 기다렸어요)
+  try { L.TileLayer.mergeOptions({ updateWhenIdle: false, keepBuffer: 4, updateWhenZooming: false }); } catch {}
+
+  // 3) 주변 가게·편의시설 (약 1km 칸): 3일 보관
+  const POI_AGE = 3 * 864e5;
+  const pf0 = poiFetchCell;
+  poiFetchCell = async function (key) {
+    const args = arguments;
+    if (typeof key !== "string") return pf0.apply(this, args);
+    if (poiCache.has(key)) return poiCache.get(key);
+    const p = (async () => {
+      const hit = await gjStore.get("poi:" + key, POI_AGE);
+      if (Array.isArray(hit) && hit.length) return hit;
+      poiCache.delete(key);
+      const v = await pf0.apply(this, args);
+      if (Array.isArray(v) && v.length) gjStore.set("poi:" + key, v);
+      return v;
+    })();
+    poiCache.set(key, p);
+    const out = await p;
+    poiCache.set(key, out);
+    return out;
+  };
+
+  // 4) 장소·주소 검색 결과: 하루 보관 (같은 검색어는 바로)
+  const vs0 = vwSearch, vsMem = new Map();
+  vwSearch = async function (query, center) {
+    const q = String(query || "").trim();
+    if (!q) return vs0.apply(this, arguments);
+    const k = "vs:" + q + "|" + (center && center.lat ? `${(center.lat / 0.02).toFixed(0)},${(center.lng / 0.02).toFixed(0)}` : "-");
+    if (vsMem.has(k)) return vsMem.get(k);
+    const hit = await gjStore.get(k, 864e5);
+    if (Array.isArray(hit) && hit.length) { vsMem.set(k, hit); return hit; }
+    const r = await vs0.apply(this, arguments);
+    if (Array.isArray(r) && r.length) { vsMem.set(k, r); gjStore.set(k, r); }
+    return r;
+  };
+
+  // 5) CCTV 목록: 약 5km 칸으로 나눠 받아 두고(40분 보관), 지도를 옮겨도 이미 받은 칸은 바로
+  const CELL = 0.05, CCTV_AGE = 40 * 60000, cellMem = new Map();
+  const cf0 = cctvFetch;
+  const cellGet = async (y, x) => {
+    const k = `cctv:${y}:${x}`;
+    const m = cellMem.get(k);
+    if (m && Date.now() - m.t < CCTV_AGE) return m.p;
+    const p = (async () => {
+      const hit = await gjStore.get(k, CCTV_AGE);
+      if (Array.isArray(hit)) return hit;
+      const b = L.latLngBounds([y * CELL, x * CELL], [(y + 1) * CELL, (x + 1) * CELL]);
+      const list = await cf0(b);
+      const keep = (list || []).map(({ mk, ...c }) => c);
+      gjStore.set(k, keep);
+      return keep;
+    })().catch(() => { cellMem.delete(k); return []; });
+    cellMem.set(k, { t: Date.now(), p });
+    return p;
+  };
+  cctvFetch = async function (b) {
+    try {
+      const y0 = Math.floor(b.getSouth() / CELL), y1 = Math.floor(b.getNorth() / CELL);
+      const x0 = Math.floor(b.getWest() / CELL), x1 = Math.floor(b.getEast() / CELL);
+      if ((y1 - y0 + 1) * (x1 - x0 + 1) > 16) return cf0.apply(this, arguments);
+      const jobs = [];
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) jobs.push(cellGet(y, x));
+      const all = (await Promise.all(jobs)).flat(), seen = new Set();
+      return all.filter(c => {
+        if (!c || !b.contains([c.lat, c.lng])) return false;
+        const id = `${c.type}|${c.name}|${(+c.lat).toFixed(4)}|${(+c.lng).toFixed(4)}`;
+        if (seen.has(id)) return false; seen.add(id); return true;
+      }).map(c => ({ ...c }));
+    } catch { return cf0.apply(this, arguments); }
+  };
+})();
