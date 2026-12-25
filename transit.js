@@ -10894,3 +10894,22 @@ function nightPharmMark(p, n) {
   });
   new MutationObserver(paint).observe(map, { attributes: true, attributeFilter: ["data-big"] });
 })();
+
+// 「실시간 연동 성공: 노선 ○개, 정류소 ○개 로드됨」 안내는 보이지 않게 (오류·주의 안내는 그대로 보여요)
+//  - 로그인된 상태에서 그 칸에 보일 것이 없으면 빈 흰 상자도 숨겨요
+(() => {
+  const sb = document.getElementById("statusBox"); if (!sb) return;
+  const card = sb.closest(".card");
+  const upd = () => {
+    const ok = /^실시간 연동 성공/.test((sb.textContent || "").trim());
+    sb.style.display = ok ? "none" : "";
+    if (card) {
+      const vis = [...card.children].some(c => getComputedStyle(c).display !== "none");
+      card.style.display = vis ? "" : "none";
+    }
+  };
+  const s0 = setStatus;
+  setStatus = function () { const out = s0.apply(this, arguments); try { upd(); } catch {} return out; };
+  if (card) new MutationObserver(() => { clearTimeout(upd.t); upd.t = setTimeout(upd, 30); }).observe(card, { subtree: true, attributes: true, attributeFilter: ["class", "hidden"], childList: true, characterData: true });
+  upd();
+})();
