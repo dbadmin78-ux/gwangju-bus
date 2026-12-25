@@ -11011,3 +11011,27 @@ function poiAutoLabels(m, ctl) {
   // 탭을 바꿔 지도가 보이게 되면 다시 그리기
   document.addEventListener("click", e => { if (e.target.closest && e.target.closest("[data-tab]")) setTimeout(() => [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { if (s && s.map && s.map.__poiLbl) s.map.fire("moveend"); }), 700); });
 })();
+
+// 📍 장소 이름 정확하게: 브이월드 자료에 같은 곳이 「농성공단」·「농성공단어린이공원」처럼 이름이 잘린 채로 한 번 더 들어 있는 경우,
+//    잘린 이름은 빼고 전체 이름만 보여 줘요 (장소 검색 결과 · 지도 위 가게·장소 이름)
+function vwDedupeNames(list) {
+  if (!Array.isArray(list) || list.length < 2) return list;
+  const norm = s => String(s || "").replace(/\s/g, "");
+  const near = (a, b) => (a.addr && b.addr && norm(a.addr) === norm(b.addr)) || (Math.abs(a.lat - b.lat) < 0.0004 && Math.abs(a.lng - b.lng) < 0.0005);
+  const drop = new Set();
+  list.forEach((a, i) => {
+    const na = norm(a.name); if (!na) return;
+    list.forEach((b, j) => {
+      if (i === j || drop.has(j)) return;
+      const nb = norm(b.name);
+      if (((nb.length > na.length && nb.startsWith(na)) || (nb === na && j < i)) && near(a, b)) drop.add(i);
+    });
+  });
+  return drop.size ? list.filter((_, i) => !drop.has(i)) : list;
+}
+(() => {
+  const s0 = vwSearch;
+  vwSearch = async function () { return vwDedupeNames(await s0.apply(this, arguments)); };
+  const p0 = vwPoiCell;
+  vwPoiCell = async function () { const r = await p0.apply(this, arguments); return Array.isArray(r) ? vwDedupeNames(r.map(x => ({ ...x, addr: x.addr || (x.t && x.t["addr:full"]) || "" }))) : r; };
+})();
