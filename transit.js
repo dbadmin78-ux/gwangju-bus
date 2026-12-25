@@ -11537,3 +11537,73 @@ async function viaFind() {
   };
   if (!set()) { setTimeout(set, 600); setTimeout(set, 2500); }
 })();
+
+// 📹 모든 지도에 「CCTV」 버튼: 길찾기·지도·내 위치·교통·주차·환승·정류장·주유소 등 지도 왼쪽 도구에서 켜고 끄기
+//  - 지도 검색과 같은 아이콘·영상 카드 (국도·고속도로: 국가교통정보센터, 광주 시내 교차로: 경찰청 UTIC)
+function cctvAttach(m) {
+  if (!m || m.__cctv) return;
+  const c = m.getContainer();
+  if (!c || c.id === "srchMap") return;            // 지도 검색은 이미 있어요
+  const bar = c.querySelector(".mt-bar");
+  if (!bar) return;
+  const S = m.__cctv = { on: false, layer: L.layerGroup(), list: [], seq: 0, btn: null, box: null, tt: null };
+  const cam = '<path d="M3.5 8h10a2 2 0 0 1 2 2v1.2l4-2.4v6.4l-4-2.4V14a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z"/>';
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "mt-btn mt-cctv"; b.title = "CCTV 보기/끄기 (실시간 교통 CCTV 영상)";
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${cam}</svg><span>CCTV</span>`;
+  const tr = [...bar.children].find(x => /교통/.test(x.textContent));
+  if (tr && tr.nextSibling) bar.insertBefore(b, tr.nextSibling); else bar.appendChild(b);
+  S.btn = b;
+  const toast = t => {
+    if (!S.box) { S.box = document.createElement("div"); S.box.className = "cctv-toast"; c.appendChild(S.box); }
+    S.box.textContent = t; S.box.style.opacity = 1; clearTimeout(S.tt);
+    S.tt = setTimeout(() => { if (S.box) S.box.style.opacity = 0; }, 3500);
+  };
+  const refresh = async () => {
+    if (!S.on) return;
+    const my = ++S.seq;
+    let bb = m.getBounds();
+    if (bb.getNorth() - bb.getSouth() > 0.6) { const ct = bb.getCenter(); bb = L.latLngBounds([ct.lat - 0.3, ct.lng - 0.36], [ct.lat + 0.3, ct.lng + 0.36]); }
+    let list = [];
+    try { list = (await cctvFetch(bb)).map(x => ({ ...x, mk: null })); } catch { list = []; } // 지도 검색과 같은 자료를 써도 표시는 따로
+    if (my !== S.seq || !S.on) return;
+    const open = S.list.find(x => x.mk && x.mk.isPopupOpen());
+    S.list.forEach(x => { if (x.mk && x !== open) S.layer.removeLayer(x.mk); });
+    if (open) list = [open, ...list.filter(x => !(x.name === open.name && Math.abs(x.lat - open.lat) < 1e-4))];
+    S.list = list;
+    list.forEach((x, i) => {
+      if (x === open) return;
+      x.mk = L.marker([x.lat, x.lng], { icon: cctvIcon(x), zIndexOffset: 400 }).bindTooltip(esc(x.name), { direction: "top", offset: [0, -12] })
+        .bindPopup(() => cctvPopupHtml(x, S.list.indexOf(x)), { maxWidth: 380, minWidth: 260, autoPanPaddingTopLeft: [10, 60] });
+      x.mk.on("popupopen", ev => { const el = ev.popup.getElement(), v = el && el.querySelector("video.cctv-vid"); if (v) cctvPlay(x, v, el.querySelector(".cctv-msg")); });
+      x.mk.on("popupclose", () => cctvStop());
+      x.mk.addTo(S.layer);
+    });
+    toast(list.length ? `📹 CCTV ${list.length}곳 · 아이콘을 누르면 실시간 영상` : "📹 이 지역에는 CCTV가 없어요 · 지도를 옮기거나 축소해 보세요");
+  };
+  let mt = null;
+  const onMove = () => { clearTimeout(mt); mt = setTimeout(refresh, 700); };
+  L.DomEvent.on(b, "click", e => {
+    L.DomEvent.stop(e);
+    S.on = !S.on; b.classList.toggle("on", S.on);
+    if (S.on) { S.layer.addTo(m); m.on("moveend", onMove); toast("📹 CCTV 찾는 중…"); refresh(); }
+    else { cctvStop(); m.closePopup(); m.off("moveend", onMove); S.layer.clearLayers(); m.removeLayer(S.layer); S.list = []; if (S.box) S.box.style.opacity = 0; }
+  });
+  // 영상 카드의 ↻ 다시 보기 · ⛶ 크게 보기
+  c.addEventListener("click", e => {
+    const re = e.target.closest(".cctv-re"), big = e.target.closest(".cctv-big");
+    if (!re && !big) return;
+    e.stopPropagation();
+    const pop = e.target.closest(".cctv-pop"), vid = pop && pop.querySelector("video.cctv-vid");
+    const x = S.list.find(y => y.mk && y.mk.isPopupOpen()); if (!x || !vid) return;
+    if (re) { const msg = pop.querySelector(".cctv-msg"); msg.textContent = "영상 불러오는 중…"; msg.style.display = "flex"; cctvPlay(x, vid, msg); return; }
+    try { (vid.requestFullscreen || vid.webkitRequestFullscreen || vid.webkitEnterFullscreen).call(vid); } catch {}
+  }, true);
+}
+(() => {
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); setTimeout(() => { try { cctvAttach(m); } catch {} }, 0); return out; };
+  const sweep = () => [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, typeof citsState !== "undefined" && citsState]
+    .forEach(s => { try { if (s && s.map) cctvAttach(s.map); } catch {} });
+  sweep(); setTimeout(sweep, 2000);
+})();
