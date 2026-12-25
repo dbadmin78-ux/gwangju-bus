@@ -10859,3 +10859,38 @@ function nightPharmMark(p, n) {
   st.textContent = `[data-poiid] strong:first-child{word-break:keep-all;}`;
   document.head.appendChild(st);
 })();
+
+// 🏪 주변 편의시설 상세 보기: 「🛍 기타 가게」·「📍 기타」 분류 빼기 (지도·목록·「전체」에서도 표시하지 않아요)
+(() => {
+  delete POI_GROUPS.shop; delete POI_GROUPS.etc;
+  const NO = new Set(["shop", "etc"]);
+  const f0 = poiFetchCell;
+  poiFetchCell = async function () {
+    const r = await f0.apply(this, arguments);
+    return Array.isArray(r) ? r.filter(p => !NO.has(p.grp)) : r;
+  };
+  try { if (typeof poiCache !== "undefined") poiCache.forEach((v, k) => { if (Array.isArray(v)) poiCache.set(k, v.filter(p => !NO.has(p.grp))); }); } catch {}
+})();
+
+// 📍 지도·내 위치: 휴대폰에서 처음부터 지도를 더 크게, 지도 아래에 「↕ 지도 크게 보기」 버튼
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `@media (max-width:640px){
+    #tab-map #map:not([data-big="1"]):not(.map-full){height:min(74vh,640px) !important;}
+    #tab-map #map[data-big="1"]:not(.map-full){height:calc(100vh - 56px) !important;height:calc(100dvh - 56px) !important;}
+  }
+  #mapBigBtn{width:100%;margin-top:8px;min-height:44px;font-size:15px;font-weight:700;}
+  body.split-on #mapBigBtn{display:none;}`;
+  document.head.appendChild(st);
+  const map = document.getElementById("map"); if (!map) return;
+  map.insertAdjacentHTML("afterend", `<button type="button" class="btn secondary" id="mapBigBtn">↕ 지도 크게 보기</button>`);
+  const btn = document.getElementById("mapBigBtn");
+  const paint = () => { btn.textContent = map.dataset.big === "1" ? "↕ 지도 작게 보기" : "↕ 지도 크게 보기"; };
+  btn.addEventListener("click", () => {
+    if (!mapState.map && typeof ensureMap === "function") ensureMap();
+    const tb = [...map.querySelectorAll(".mt-btn")].find(b => b.title === "지도 크게/작게");
+    if (tb) tb.click();
+    setTimeout(() => { paint(); if (mapState.map) mapState.map.invalidateSize(); }, 120);
+  });
+  new MutationObserver(paint).observe(map, { attributes: true, attributeFilter: ["data-big"] });
+})();
