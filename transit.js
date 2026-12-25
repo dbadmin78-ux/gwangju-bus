@@ -11305,3 +11305,21 @@ async function viaFind() {
     planReset = function () { planState.via = []; viaRender(); viaMarks(); return r0.apply(this, arguments); };
   }
 })();
+
+// 🧭 경유지 대중교통: 총 소요시간을 분 단위로 반올림해서 표시
+(() => {
+  const v0 = viaFind;
+  viaFind = async function () {
+    const out = await v0.apply(this, arguments);
+    try {
+      if ((planState.mode || "transit") === "transit" && planState.viaLegs) {
+        const tot = Math.round(planState.viaLegs.reduce((a, l) => a + ((l.j && l.j.total) || 0), 0));
+        const el = document.querySelector("#shortestResult .via-card .nv-min");
+        if (el) el.innerHTML = `${Math.floor(tot / 60) ? `${Math.floor(tot / 60)}<small>시간</small> ` : ""}${tot % 60}<small>분</small>`;
+        const ar = document.querySelector("#shortestResult .via-card .nv-arr");
+        if (ar) ar.textContent = `${hhmm(new Date(Date.now() + tot * 60000))} 도착 (예상)`;
+      }
+    } catch {}
+    return out;
+  };
+})();
