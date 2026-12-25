@@ -11607,3 +11607,122 @@ function cctvAttach(m) {
     .forEach(s => { try { if (s && s.map) cctvAttach(s.map); } catch {} });
   sweep(); setTimeout(sweep, 2000);
 })();
+
+// ⚡ CCTV 영상 빨리 뜨게: 영상 도구(hls.js)를 미리 받아 두고, 영상 서버와 미리 연결, 끊기면 바로 다시 시도
+// 📱 스마트폰 화면 크기·해상도에 맞춰 지도 크기와 지도 도구 크기를 자동으로 맞춤
+(() => {
+  // 1) 미리 연결 (영상 서버 · 영상 도구 서버)
+  ["https://gjtic.go.kr", "https://cctvsec.ktict.co.kr", "https://cdn.jsdelivr.net", "https://openapi.its.go.kr:9443"].forEach(h => {
+    try { const l = document.createElement("link"); l.rel = "preconnect"; l.href = h; l.crossOrigin = ""; document.head.appendChild(l); } catch {}
+  });
+  // 2) 빠른 시작 설정: 늦게 오는 영상 조각은 기다리지 않고 바로 다시 요청
+  const tune = Hls => {
+    if (!Hls || Hls.__gjTuned) return Hls;
+    const pol = (ttfb, total, n) => ({ default: { maxTimeToFirstByteMs: ttfb, maxLoadTimeMs: total,
+      timeoutRetry: { maxNumRetry: n, retryDelayMs: 0, maxRetryDelayMs: 0 },
+      errorRetry: { maxNumRetry: n, retryDelayMs: 250, maxRetryDelayMs: 1500 } } });
+    try {
+      Object.assign(Hls.DefaultConfig, {
+        enableWorker: true, startFragPrefetch: true, lowLatencyMode: false, backBufferLength: 0,
+        maxBufferLength: 8, maxMaxBufferLength: 16, startLevel: 0, capLevelToPlayerSize: true,
+        manifestLoadPolicy: pol(3000, 6000, 3), playlistLoadPolicy: pol(3000, 6000, 3), fragLoadPolicy: pol(3500, 20000, 4)
+      });
+    } catch {}
+    Hls.__gjTuned = true;
+    return Hls;
+  };
+  const hl0 = cctvHlsLoad;
+  cctvHlsLoad = function () { return hl0.apply(this, arguments).then(tune); };
+  // 3) 영상 도구는 화면이 한가할 때 미리 받아 두기 (처음 누를 때 기다림 없애기)
+  const pre = () => { try { cctvHlsLoad().catch(() => {}); } catch {} };
+  if (window.requestIdleCallback) requestIdleCallback(pre, { timeout: 5000 }); else setTimeout(pre, 3000);
+  document.addEventListener("pointerdown", e => { if (e.target.closest && e.target.closest(".mt-cctv,#cctvTog,.nv-cctv")) pre(); }, true);
+  // 4) 영상이 끊기면 바로 한 번 더 연결 (안내 문구 대신 「다시 연결 중…」)
+  const p1 = cctvPlay;
+  cctvPlay = async function (c, vid, msg) {
+    const out = await p1.apply(this, arguments);
+    const h = CCTV.hls;
+    if (h && window.Hls && !h.__gjRetry) {
+      h.__gjRetry = true;
+      let media = 0;
+      h.on(Hls.Events.ERROR, (_, d) => {
+        if (!d || !d.fatal || CCTV.hls !== h) return;
+        if (d.type === (Hls.ErrorTypes && Hls.ErrorTypes.MEDIA_ERROR || "mediaError")) { if (media++ < 1) { try { h.recoverMediaError(); } catch {} } return; }
+        const n = (c.__retry || 0);
+        if (n < 2 && vid.isConnected) {
+          c.__retry = n + 1;
+          if (msg) { msg.textContent = "영상 다시 연결 중…"; msg.style.display = "flex"; }
+          setTimeout(() => { if (vid.isConnected) cctvPlay(c, vid, msg); }, 300);
+        }
+      });
+      vid.addEventListener("playing", () => { c.__retry = 0; }, { once: true });
+    }
+    return out;
+  };
+})();
+
+(() => {
+  // 📱 화면 실제 높이 (주소창 접힘·회전 반영, 키보드가 올라올 때는 그대로 유지)
+  const root = document.documentElement;
+  let last = 0;
+  const setVh = force => {
+    const h = Math.round(window.innerHeight || root.clientHeight || 700);
+    const typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    if (!force && typing && h < last) return;
+    if (Math.abs(h - last) < 2) return;
+    last = h; root.style.setProperty("--gjvh", h + "px");
+    clearTimeout(setVh.t);
+    setVh.t = setTimeout(() => (window.__gjMaps || []).forEach(m => { try { if (m.getContainer().offsetParent) m.invalidateSize(); } catch {} }), 220);
+  };
+  setVh(true);
+  window.addEventListener("resize", () => setVh(false));
+  window.addEventListener("orientationchange", () => setTimeout(() => setVh(true), 300));
+  // 모든 지도 기억해 두기 (크기 바뀌면 다시 맞추기)
+  window.__gjMaps = window.__gjMaps || [];
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { try { if (m && !window.__gjMaps.includes(m)) window.__gjMaps.push(m); } catch {} return ab.apply(this, arguments); };
+  [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState, typeof citsState !== "undefined" && citsState]
+    .forEach(s => { if (s && s.map && !window.__gjMaps.includes(s.map)) window.__gjMaps.push(s.map); });
+
+  const ids = ["map", "planMap", "srchMap", "citsMap", "tagoMap", "nearMap", "xferMap", "medMap", "gasMap"];
+  const sel = (suf) => ids.map(i => `html body #${i}${suf}`).concat([`#tab-map #map${suf}`]).join(",");
+  const norm = sel(':not([data-big="1"]):not(.map-full)'), big = sel('[data-big="1"]:not(.map-full)');
+  const st = document.createElement("style");
+  st.textContent = `
+  /* 휴대폰 (세로) : 화면 높이에 맞춰 지도 크기 자동 */
+  @media (max-width:640px){
+    ${norm}{height:calc(var(--gjvh,100vh) - 150px) !important;min-height:320px !important;max-height:820px !important;}
+    ${big}{height:calc(var(--gjvh,100vh) - 56px) !important;}
+    .leaflet-container .mt-bar{width:46px;}
+    .leaflet-container .mt-btn{height:46px;gap:1px;padding:4px 0 3px;}
+    .leaflet-container .mt-btn svg{width:19px;height:19px;}
+    .leaflet-container .mt-btn span{font-size:9.5px;letter-spacing:-.5px;}
+    .leaflet-container .poi-bar{left:62px !important;}
+    .nv-cpop{width:min(330px, calc(100vw - 56px)) !important;}
+  }
+  /* 화면이 낮은 휴대폰 (높이 640px 이하) : 지도 도구는 아이콘만 */
+  @media (max-width:640px) and (max-height:640px){
+    ${norm}{height:calc(var(--gjvh,100vh) - 120px) !important;}
+    .leaflet-container .mt-btn{height:38px;}
+    .leaflet-container .mt-btn span{display:none;}
+  }
+  /* 아주 작은 휴대폰 (가로 360px 이하) */
+  @media (max-width:360px){
+    .leaflet-container .mt-bar{width:42px;}
+    .leaflet-container .poi-bar{left:56px !important;}
+    .leaflet-container .poi-bar *{font-size:12px !important;}
+  }
+  /* 휴대폰을 가로로 눕혔을 때 : 화면 높이 거의 전체 */
+  @media (max-height:520px) and (orientation:landscape){
+    ${norm}{height:calc(var(--gjvh,100vh) - 16px) !important;min-height:240px !important;}
+    ${big}{height:calc(var(--gjvh,100vh) - 8px) !important;}
+    .leaflet-container .mt-btn{height:34px;}
+    .leaflet-container .mt-btn span{display:none;}
+    .leaflet-container .mt-bar{width:42px;}
+  }
+  /* 태블릿 */
+  @media (min-width:641px) and (max-width:1024px) and (pointer:coarse){
+    ${norm}{height:clamp(420px, calc(var(--gjvh,100vh) - 200px), 900px) !important;}
+  }`;
+  document.head.appendChild(st);
+})();
