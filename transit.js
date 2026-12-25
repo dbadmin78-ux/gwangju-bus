@@ -10951,3 +10951,63 @@ function nightPharmMark(p, n) {
     img.src = `https://api.vworld.kr/req/wmts/1.0.0/${vworldKey()}/Base/12/1620/3492.png?t=${Date.now()}`;
   }, 60000);
 })();
+
+// 🏷 네이버 지도처럼: 지도를 동네 크기 이상(17단계)으로 확대하면 주변 가게·식당·카페 이름이 지도 위에 바로 보여요
+//  - 「주변 편의시설 상세 보기」를 켜지 않아도 표시, 켜면 그 표시로 바뀌어요 · 이름이 겹치는 곳은 하나만 · 누르면 가게 정보
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.poi-lbl{display:flex;align-items:center;gap:2px;white-space:nowrap;font-size:11.5px;font-weight:700;color:#2b3440;line-height:16px;letter-spacing:-.3px;
+    text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 4px #fff;cursor:pointer;}
+  .poi-lbl i{font-style:normal;font-size:12.5px;filter:saturate(1.1);}
+  .poi-lbl:hover{color:#1b64da;}`;
+  document.head.appendChild(st);
+})();
+function poiAutoLabels(m, ctl) {
+  if (!m || !ctl || m.__poiLbl) return;
+  const lay = L.layerGroup().addTo(m);
+  m.__poiLbl = lay;
+  let seq = 0, tmr = null;
+  const run = async () => {
+    const my = ++seq;
+    if (ctl.on || m.getZoom() < 17 || !m.getContainer().offsetParent && !m.getContainer().classList.contains("split-map")) { lay.clearLayers(); return; }
+    const b = m.getBounds(), keys = new Set();
+    for (let y = Math.floor(b.getSouth() / POI_CELL); y <= Math.floor(b.getNorth() / POI_CELL); y++)
+      for (let x = Math.floor(b.getWest() / POI_CELL); x <= Math.floor(b.getEast() / POI_CELL); x++) keys.add(`${y}:${x}`);
+    if (keys.size > 6) { lay.clearLayers(); return; }
+    const parts = await Promise.all([...keys].map(async k => {
+      const c = poiCache.get(k); if (c instanceof Array) return c;
+      try { const v = await poiFetchCell(k); if (v) poiCache.set(k, v); return v || []; } catch { return []; }
+    }));
+    if (my !== seq) return;
+    lay.clearLayers();
+    if (ctl.on) return;
+    const z = m.getZoom(), lim = z >= 19 ? 220 : z >= 18 ? 140 : 80, c = m.getCenter();
+    const seen = new Set();
+    const all = parts.flat().filter(p => p && p.name && b.contains([p.lat, p.lng]) && !seen.has(p.id) && seen.add(p.id))
+      .sort((x, y) => ((x.lat - c.lat) ** 2 + (x.lng - c.lng) ** 2) - ((y.lat - c.lat) ** 2 + (y.lng - c.lng) ** 2));
+    const boxes = []; let n = 0;
+    for (const p of all) {
+      if (n >= lim) break;
+      const name = p.name.length > 14 ? p.name.slice(0, 13) + "…" : p.name;
+      const pt = m.latLngToContainerPoint([p.lat, p.lng]);
+      const w = 16 + name.length * 11, r = [pt.x - 8, pt.y - 9, pt.x - 8 + w, pt.y + 9];
+      if (boxes.some(q => !(r[2] < q[0] || r[0] > q[2] || r[3] < q[1] || r[1] > q[3]))) continue;
+      boxes.push(r); n++;
+      L.marker([p.lat, p.lng], { zIndexOffset: -1000, keyboard: false,
+        icon: L.divIcon({ className: "", iconSize: [w, 16], iconAnchor: [8, 8], html: `<div class="poi-lbl"><i>${p.ic || "•"}</i>${esc(name)}</div>` }) })
+        .bindPopup(() => poiPopup(p)).addTo(lay);
+    }
+  };
+  const later = () => { clearTimeout(tmr); tmr = setTimeout(run, 450); };
+  m.on("moveend zoomend", later);
+  // 편의시설 분류를 켜고 끄면 바로 바꾸기
+  m.getContainer().addEventListener("click", e => { if (e.target.closest && e.target.closest("[data-barg]")) setTimeout(run, 80); });
+  setTimeout(run, 600);
+}
+(() => {
+  const a0 = attachPoi;
+  attachPoi = function (m) { const ctl = a0.apply(this, arguments); try { poiAutoLabels(m, ctl); } catch {} return ctl; };
+  [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { try { if (s && s.map && s.poi) poiAutoLabels(s.map, s.poi); } catch {} });
+  // 탭을 바꿔 지도가 보이게 되면 다시 그리기
+  document.addEventListener("click", e => { if (e.target.closest && e.target.closest("[data-tab]")) setTimeout(() => [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { if (s && s.map && s.map.__poiLbl) s.map.fire("moveend"); }), 700); });
+})();
