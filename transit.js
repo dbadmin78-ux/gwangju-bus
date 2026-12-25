@@ -11395,3 +11395,145 @@ function cctvPopupHtml(c, i) {
     const t = setInterval(() => { if (add()) clearInterval(t); }, 1000);
   }
 })();
+
+// 📹 광주 시내 교차로 CCTV 실시간 영상 (경찰청 도시교통정보센터 UTIC 개방데이터 · 광주교통정보센터 영상)
+//  - CCTV 위치·채널 목록은 UTIC 개방데이터(인증키로 받은 자료)에서 미리 받아 넣었어요 (영상 주소에는 인증키가 들어가지 않아요)
+//  - 지도 검색 「CCTV」를 켜면 고속도로·국도 CCTV와 함께 보라색 카메라로 표시 · UTIC 정책에 따라 한 번에 60초씩 재생
+const GJ_CCTV = [["0032", "각화문흥지구입구", 35.189613, 126.934009, 6, "2124"], ["0002", "각화사거리", 35.18052, 126.937313, 5, "1039"], ["0106", "계림오거리", 35.154678, 126.920793, 6, "2024"], ["0040", "계수사거리", 35.163001, 126.856366, 5, "1067"], ["0050", "광산IC사거리", 35.218538, 126.825196, 5, "1040"], ["0059", "광주공항사거리", 35.143939, 126.81188, 5, "1045"], ["0003", "광주역", 35.16444, 126.908765, 5, "1034"], ["0037", "광주청입구", 35.162464, 126.801449, 5, "1072"], ["0102", "광천사거리", 35.16157, 126.883534, 5, "1042"], ["0035", "광천오거리", 35.161071, 126.887503, 4, "1022"], ["0009", "금남로4가역", 35.150271, 126.915316, 5, "1038"], ["0010", "금남로5가역", 35.153687, 126.909682, 6, "2013"], ["0085", "금호동CBS사거리", 35.138115, 126.858892, 4, "2121"], ["0064", "금호삼거리", 35.132157, 126.848939, 4, "1101"], ["0022", "남광주사거리", 35.139421, 126.922671, 5, "1030"], ["0018", "내남동입구", 35.093497, 126.9408, 4, "1003"], ["0054", "농성광장", 35.153278, 126.883799, 5, "1036"], ["0067", "대성여고삼거리", 35.118887, 126.899282, 5, "1050"], ["0024", "대성초교사거리", 35.143966, 126.903394, 5, "1043"], ["0101", "대인광장", 35.155379, 126.912276, 5, "1049"], ["0122", "대촌교차로", 35.079706, 126.831597, 4, "1025"], ["0029", "도동고개삼거리", 35.202692, 126.935081, 4, "2111"], ["0004", "돌고개사거리", 35.151585, 126.895846, 4, "1112"], ["0099", "동구청오거리", 35.145645, 126.921682, 4, "2113"], ["0045", "동림IC", 35.1881, 126.862893, 5, "1076"], ["0103", "동운고가", 35.170909, 126.884311, 5, "1035"], ["0096", "두암IC", 35.16166, 126.939295, 4, "1021"], ["0033", "말바우사거리", 35.170768, 126.922457, 4, "1020"], ["0025", "매일유업사거리", 35.152323, 126.780457, 5, "1078"], ["0093", "목련사거리", 35.171836, 126.817107, 4, "1008"], ["0086", "무각사삼거리", 35.152591, 126.854941, 4, "2118"], ["0034", "무등경기장사거리", 35.169093, 126.89048, 4, "2110"], ["0039", "무진대로(유덕교~유덕IC)", 35.16165, 126.83689, 4, "2119"], ["0001", "문화사거리", 35.181481, 126.930945, 5, "1047"], ["0119", "문흥지구입구사거리", 35.189827, 126.92891, 4, "1017"], ["0011", "미래로21병원", 35.140889, 126.885903, 4, "1102"], ["0008", "민주광장", 35.147304, 126.919517, 4, "1113"], ["0065", "백운광장", 35.133049, 126.901536, 5, "1029"], ["0028", "본덕교차로", 35.083481, 126.770053, 4, "2108"], ["0117", "본촌산단사거리", 35.19791, 126.876241, 4, "1014"], ["0082", "북구청사거리", 35.173758, 126.912613, 5, "1048"], ["0073", "북부경찰서사거리", 35.1872, 126.898109, 4, "2116"], ["0069", "빛고을CC사거리", 35.1017, 126.901102, 4, "2115"], ["0110", "산수오거리", 35.154486, 126.931527, 5, "1031"], ["0043", "산월IC", 35.202292, 126.839512, 5, "1065"], ["0107", "산장입구사거리", 35.161064, 126.920765, 6, "2025"], ["0058", "상록공원교차로", 35.15348, 126.887919, 6, "2055"], ["0038", "상무교차로", 35.161285, 126.81971, 5, "1077"], ["0056", "상무마륵역삼거리", 35.143101, 126.841211, 4, "1027"], ["0057", "상무역사거리", 35.146537, 126.848664, 4, "1023"], ["0098", "서광주역교차로", 35.126592, 126.848038, 4, "2120"], ["0071", "서방사거리", 35.164592, 126.919368, 5, "1032"], ["0055", "서창IC", 35.139805, 126.832354, 5, "1071"], ["0030", "석곡파출소", 35.210404, 126.945131, 5, "1066"], ["0017", "소태IC", 35.116567, 126.934543, 6, "2066"], ["0068", "송암고가IC", 35.106214, 126.880169, 5, "1070"], ["0075", "송정사랑병원사거리", 35.134789, 126.796886, 4, "1006"], ["0053", "송정역", 35.134543, 126.789685, 4, "1105"], ["0027", "송정유림마을", 35.101437, 126.777912, 4, "1005"], ["0089", "수완골웃교", 35.202665, 126.819245, 6, "2072"], ["0092", "수완성덕교사거리", 35.190413, 126.823796, 4, "1009"], ["0111", "신가지구입구사거리", 35.178555, 126.829475, 5, "1073"], ["0016", "신너릿재입구", 35.087495, 126.950336, 4, "2114"], ["0072", "신안교삼거리", 35.170901, 126.895925, 4, "1019"], ["0094", "신용교차로", 35.213917, 126.866658, 4, "2123"], ["0019", "신우아파트사거리", 35.140262, 126.894231, 4, "2109"], ["0060", "쌍촌역사거리", 35.151559, 126.873134, 5, "1055"], ["0005", "양동시장사거리", 35.155611, 126.902585, 5, "1037"], ["0021", "양림주공사거리", 35.134367, 126.915996, 5, "1051"], ["0087", "양산사거리", 35.211013, 126.874183, 6, "2067"], ["0090", "어린이교통공원", 35.217299, 126.853086, 4, "1012"], ["0047", "연제교차로", 35.206, 126.867, 4, "1013"], ["0013", "염주체육관사거리", 35.137399, 126.877868, 5, "1059"], ["0062", "영광통사거리", 35.141, 126.794549, 4, "1110"], ["0042", "예술고사거리", 35.181809, 126.873202, 5, "1075"], ["0116", "오선교차로", 35.20326, 126.79334, 4, "1106"], ["0084", "오치사거리", 35.187043, 126.905116, 4, "1016"], ["0046", "용두교차로", 35.224747, 126.870967, 4, "2122"], ["0074", "용봉IC", 35.184045, 126.89862, 5, "1062"], ["0041", "용산IC", 35.12211, 126.918236, 6, "2065"], ["0081", "용산교차로", 35.239132, 126.892451, 4, "1104"], ["0048", "우석교", 35.17288, 126.856755, 5, "1053"], ["0088", "운남6단지사거리", 35.179412, 126.81782, 4, "1111"], ["0036", "운수IC", 35.160122, 126.787169, 4, "1108"], ["0044", "운암사거리", 35.176411, 126.879364, 5, "1041"], ["0020", "운진각사거리", 35.14387, 126.891279, 5, "1052"], ["0061", "운천저수지사거리", 35.149733, 126.856313, 5, "1060"], ["0120", "원광대한방병원사거리", 35.130116, 126.88675, 5, "1068"], ["0012", "월드컵경기장", 35.134463, 126.871624, 5, "1063"], ["0051", "월출교차로", 35.244804, 126.881965, 4, "1018"], ["0006", "유동사거리", 35.156884, 126.905009, 6, "2012"], ["0083", "일곡교차로", 35.214617, 126.901625, 4, "1015"], ["0076", "일곡지구입구", 35.203191, 126.899914, 6, "2069"], ["0007", "임동오거리", 35.158993, 126.899513, 5, "1054"], ["0100", "장동사거리", 35.149861, 126.922164, 6, "2016"], ["0070", "전대입구사거리", 35.168717, 126.902887, 5, "1033"], ["0115", "절골", 35.168738, 126.781317, 4, "1107"], ["0108", "정부청사입구", 35.226599, 126.847906, 6, "2068"], ["0109", "조대사거리", 35.144216, 126.925566, 6, "2003"], ["0124", "주월파출소사거리", 35.133141, 126.893219, 6, "2039"], ["0105", "중앙대교사거리", 35.147393, 126.911922, 5, "1044"], ["0104", "중앙초교사거리", 35.152012, 126.917899, 6, "2023"], ["0118", "중외공원삼거리", 35.181098, 126.880946, 4, "1103"], ["0078", "지평교차로", 35.154758, 126.7276, 4, "1001"], ["0023", "천교사거리", 35.151121, 126.906667, 5, "1057"], ["0091", "첨단고가사거리", 35.212999, 126.828821, 4, "1011"], ["0114", "첨단과학기술원후문", 35.228717, 126.834958, 4, "2112"], ["0095", "첨단우리은행사거리", 35.217551, 126.841732, 4, "2117"], ["0052", "첨단은혜학교삼거리", 35.231845, 126.852623, 4, "1028"], ["0026", "평동산단4번로사거리", 35.125796, 126.775618, 4, "1004"], ["0014", "풍금사거리", 35.132178, 126.85912, 5, "1064"], ["0121", "풍암IC", 35.120749, 126.859951, 5, "1069"], ["0123", "풍암저수지", 35.125718, 126.869586, 4, "1109"], ["0049", "하남9번로입구삼거리", 35.213692, 126.818353, 5, "1061"], ["0112", "하남부영아파트사거리", 35.180273, 126.795054, 4, "1007"], ["0079", "하남산단6번로사거리", 35.202381, 126.810109, 4, "1010"], ["0080", "하남홈플러스사거리", 35.174601, 126.804978, 4, "1026"], ["0015", "학동삼거리", 35.133491, 126.928066, 5, "1056"], ["0097", "학운IC", 35.132294, 126.939259, 4, "1024"], ["0063", "한국은행사거리", 35.159106, 126.847988, 5, "1074"], ["0077", "호남대캠퍼스사거리", 35.149372, 126.768629, 4, "1002"], ["0066", "효덕IC", 35.1117, 126.896313, 5, "1046"], ["0031", "효죽", 35.172518, 126.924404, 6, "2037"], ["0113", "흑석사거리", 35.180385, 126.808558, 5, "1058"]];
+(() => {
+  const f0 = cctvFetch;
+  cctvFetch = async function (b) {
+    let list = [];
+    try { list = await f0.apply(this, arguments); } catch (e) { list = []; }
+    const gj = GJ_CCTV.filter(x => b.contains([x[2], x[3]])).map(x => ({
+      type: "gj", id: "L31" + x[0], name: x[1], lat: x[2], lng: x[3],
+      url: `https://gjtic.go.kr/cctv${x[4]}/livehttp/${x[5]}_video2/chunklist.m3u8`, at: 9e15
+    }));
+    return [...list.filter(c => c.type !== "gj"), ...gj];
+  };
+  const p0 = cctvPlay;
+  cctvPlay = async function (c, vid, msg) {
+    clearTimeout(cctvPlay.t60);
+    const out = await p0.apply(this, arguments);
+    if (c && c.type === "gj") cctvPlay.t60 = setTimeout(() => {
+      if (!vid.isConnected) return;
+      cctvStop();
+      if (msg) { msg.textContent = "경찰청 UTIC 정책에 따라 영상은 한 번에 60초만 재생돼요. ↻ 다시 보기를 눌러 주세요."; msg.style.display = "flex"; }
+    }, 60000);
+    return out;
+  };
+})();
+function cctvIcon(c) {
+  const bg = c.type === "ex" ? "#2f9e44" : c.type === "gj" ? "#7048e8" : "#3b5bdb";
+  return L.divIcon({ className: "", iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -14],
+    html: `<div class="nv-cctv" style="background:${bg}"><svg viewBox="0 0 24 24" width="15" height="15" fill="#fff"><path d="M4 7h10a2 2 0 0 1 2 2v1.6l3.6-2.4A.9.9 0 0 1 21 9v6a.9.9 0 0 1-1.4.8L16 13.4V15a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z"/></svg></div>` });
+}
+function cctvPopupHtml(c, i) {
+  const kind = c.type === "ex" ? "고속도로" : c.type === "gj" ? "광주 시내 교차로" : "국도·일반도로";
+  const src = c.type === "gj" ? "제공: 경찰청 도시교통정보센터(UTIC) · 광주교통정보센터 · 60초 재생" : "제공: 국가교통정보센터 · 실시간 영상";
+  return `<div class="cctv-pop nv-cpop">
+    <div class="nv-cpop-h"><b>${esc(c.name)}</b><span>${kind}</span></div>
+    <div class="nv-cpop-v">
+      <video class="cctv-vid" data-i="${i}" muted playsinline autoplay></video>
+      <span class="nv-live">● LIVE</span>
+      <div class="cctv-msg">영상 불러오는 중…</div>
+      <div class="nv-cpop-btns"><button type="button" class="cctv-re" data-i="${i}" title="다시 보기">↻</button><button type="button" class="cctv-big" data-i="${i}" title="크게 보기">⛶</button></div>
+    </div>
+    <div class="nv-cpop-f">${src}</div></div>`;
+}
+
+// 🏷 정밀 지도(브이월드)는 바탕 지도에 가게 이름·아이콘이 이미 있어서, 우리가 그리는 가게 이름은 겹치지 않게 숨겨요 (기본 지도일 때만 표시)
+(() => {
+  const vwOn = m => m._baseTiles && Object.entries(m._baseTiles).some(([n, l]) => n !== "🗺 기본 지도" && m.hasLayer(l));
+  const sync = m => {
+    const lay = m && m.__poiLbl; if (!lay) return;
+    if (vwOn(m)) { if (m.hasLayer(lay)) m.removeLayer(lay); }
+    else if (!m.hasLayer(lay)) lay.addTo(m);
+  };
+  const hook = m => {
+    if (!m || m.__lblSync) return; m.__lblSync = true;
+    m.on("baselayerchange layeradd layerremove", e => { if (!e.layer || !e.layer._poiLblSkip) setTimeout(() => sync(m), 0); });
+    sync(m);
+  };
+  const a0 = attachPoi;
+  attachPoi = function (m) { const ctl = a0.apply(this, arguments); try { hook(m); } catch {} return ctl; };
+  const sweep = () => [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { try { if (s && s.map) hook(s.map); } catch {} });
+  sweep(); setTimeout(sweep, 2000);
+})();
+
+// 🧭 경유지 최대 5곳
+async function viaFind() {
+  const vias = viaValid();
+  const pts = [planState.start, ...vias, planState.end];
+  const names = ["출발", ...vias.map((v, i) => `경유${vias.length > 1 ? i + 1 : ""}`), "도착"];
+  const mode = planState.mode || "transit";
+  const res = document.getElementById("shortestResult"), road = document.getElementById("roadResult");
+  const legTitle = k => `${"①②③④⑤⑥⑦"[k]} ${names[k]}(${esc(pts[k].name || "")}) → ${names[k + 1]}(${esc(pts[k + 1].name || "")})`;
+  if (mode !== "transit") {
+    res.style.display = "none";
+    road.innerHTML = `<p class="muted">${ROAD_MODES[mode].ic} 경유지 ${vias.length}곳을 지나는 ${ROAD_MODES[mode].nm} 경로를 찾는 중이에요...</p>`;
+    try {
+      const legs = [];
+      for (let k = 0; k < pts.length - 1; k++) { const rs = await roadFetch(mode, pts[k], pts[k + 1]); legs.push(rs[0]); }
+      const coords = [], steps = [];
+      legs.forEach((r, k) => { const c = r.geometry.coordinates; coords.push(...(k ? c.slice(1) : c)); ((r.legs && r.legs[0] && r.legs[0].steps) || []).forEach(s => steps.push(s)); });
+      const dist = legs.reduce((a, r) => a + r.distance, 0);
+      const minOf = r => mode === "car" ? Math.round(r.duration / 60 * 1.15) + 2 : Math.round(r.duration / 60);
+      const tot = legs.reduce((a, r) => a + minOf(r), 0);
+      const all = { geometry: { type: "LineString", coordinates: coords }, distance: dist, duration: legs.reduce((a, r) => a + r.duration, 0), legs: [{ steps }] };
+      planState.roadRoutes = [all]; planState.roadCourse = null;
+      const arr = new Date(Date.now() + tot * 60000);
+      road.innerHTML = `<div class="nv-card sel via-card" data-road="0">
+        <div class="nv-top"><div class="nv-min">${Math.floor(tot / 60) ? `${Math.floor(tot / 60)}<small>시간</small> ` : ""}${tot % 60}<small>분</small></div>
+        <div class="nv-arr">${hhmm(arr)} 도착</div><div class="nv-tags"><span>경유 ${vias.length}곳</span></div></div>
+        <div class="nv-sub">${ROAD_MODES[mode].ic} ${ROAD_MODES[mode].nm} · 총 <b>${(dist / 1000).toFixed(1)}km</b></div>
+        <div class="via-legs">${legs.map((r, k) => `${legTitle(k)} · <b>${(r.distance / 1000).toFixed(1)}km · ${minOf(r)}분</b>`).join("<br>")}</div></div>`;
+      roadShowOnMap(0); viaMarks();
+    } catch (err) { road.innerHTML = `<div class="status-note err">경유지를 지나는 경로를 찾지 못했어요. 잠시 후 다시 해 보세요. (${esc(err.message || "")})</div>`; }
+    return;
+  }
+  // 대중교통: 구간마다 가장 좋은 경로
+  road.innerHTML = ""; res.style.display = "";
+  const s0 = planState.start, e0 = planState.end, hs = typeof planHistorySave === "function" ? planHistorySave : null;
+  const legs = [];
+  try {
+    if (hs) planHistorySave = () => {};
+    for (let k = 0; k < pts.length - 1; k++) {
+      planState.start = pts[k]; planState.end = pts[k + 1];
+      res.innerHTML = `<p class="muted">${legTitle(k)} 구간 경로를 찾는 중이에요...</p>`;
+      await findShortestRouteTransit();
+      const rs = planState.results || [];
+      const i = Math.max(0, rs.findIndex(j => !j.walkOnly && !j.taxiOnly && !j.offHours));
+      const card = res.querySelector(`.nv-card[data-plan-card="${i}"]`);
+      legs.push({ j: rs[i], html: card ? card.outerHTML : res.innerHTML });
+    }
+  } finally { planState.start = s0; planState.end = e0; if (hs) planHistorySave = hs; }
+  const tot = legs.reduce((a, l) => a + ((l.j && l.j.total) || 0), 0);
+  planState.viaLegs = legs;
+  res.innerHTML = `<div class="nv-card via-card" style="cursor:default;"><div class="nv-top"><div class="nv-min">${Math.floor(tot / 60) ? `${Math.floor(tot / 60)}<small>시간</small> ` : ""}${tot % 60}<small>분</small></div>
+      <div class="nv-arr">${hhmm(new Date(Date.now() + tot * 60000))} 도착 (예상)</div><div class="nv-tags"><span>경유 ${vias.length}곳</span></div></div>
+      <div class="nv-sub">구간마다 가장 좋은 대중교통 경로를 이었어요 · 경유지에서 머무는 시간은 빼고 계산 · 아래 구간을 누르면 지도에 보여요</div></div>`
+    + legs.map((l, k) => `<div class="via-leg-h">${legTitle(k)}</div><div data-via-leg="${k}">${l.html.replace(/onclick="[^"]*"/g, "")}</div>`).join("");
+  res.querySelectorAll("[data-via-leg]").forEach(d => d.addEventListener("click", e => {
+    if (e.target.closest("button,a,summary,details")) return;
+    const l = planState.viaLegs[+d.dataset.viaLeg]; if (!l || !l.j) return;
+    planState.results = [l.j]; planShowOnMap(0); viaMarks();
+    res.querySelectorAll("[data-via-leg] .nv-card").forEach(c => c.classList.toggle("sel", c.closest("[data-via-leg]") === d));
+  }));
+  const first = res.querySelector('[data-via-leg="0"]'); if (first) first.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+}
+(() => {
+  const r0 = viaRender;
+  viaRender = function () { const out = r0.apply(this, arguments); const vb = document.querySelector(".plan-acts .pa-via"); if (vb) vb.disabled = (planState.via || []).length >= 5; return out; };
+  const set = () => {
+    const vb = document.querySelector(".plan-acts .pa-via"); if (!vb) return false;
+    vb.onclick = () => {
+      if ((planState.via || []).length >= 5) return;
+      planState.via.push(null); viaRender();
+      const ins = document.querySelectorAll(".plan-via input"); if (ins.length) ins[ins.length - 1].focus();
+    };
+    vb.disabled = (planState.via || []).length >= 5;
+    return true;
+  };
+  if (!set()) { setTimeout(set, 600); setTimeout(set, 2500); }
+})();
