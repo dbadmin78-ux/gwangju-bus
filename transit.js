@@ -11117,3 +11117,191 @@ function poiAutoLabels(m, ctl) {
   m.getContainer().addEventListener("click", e => { if (e.target.closest && e.target.closest("[data-barg]")) setTimeout(run, 80); });
   setTimeout(run, 600);
 }
+
+// 🧭 길찾기 입력: 네이버 지도처럼 「↺ 다시입력 · ＋ 경유지 · 🔍 길찾기」 버튼을 입력칸 아래 한 줄에, 경유지(최대 3곳)를 넣어서 경로 찾기
+//  - 경유지는 이름·주소로 찾기(입력하면 아래에 후보) · ✕로 빼기 · ⇅ 바꾸기는 경유지 순서도 거꾸로
+//  - 자동차·도보·자전거: 구간마다 경로를 찾아 이어서 한 경로로(총 거리·시간, 구간별 거리·시간) · 대중교통: 구간마다 가장 좋은 경로
+planState.via = planState.via || [];
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .plan-od2{grid-template-columns:1fr 44px !important;position:relative;}
+  .plan-od2 > div.plan-go{display:none !important;}
+  .plan-od2 > div.plan-via{grid-column:1;display:flex;align-items:center;gap:8px;min-height:50px;border-bottom:1px solid var(--border);position:relative;}
+  .plan-od2 > div.plan-via input{flex:1;min-width:0;border:none !important;box-shadow:none !important;outline:none;font-size:16px;padding:10px 4px;background:transparent;}
+  .plan-od2 > div.plan-via .lbl{margin:0;font-size:14px;font-weight:800;white-space:nowrap;color:#e8590c;}
+  .plan-od2 > div.plan-via .vx{flex:none;width:30px;height:30px;border-radius:50%;border:none;background:#f1f3f5;color:#495057;font-size:15px;cursor:pointer;}
+  .plan-od2 .plan-swap{position:absolute;right:8px;top:50%;transform:translateY(-50%);}
+  .via-dd{position:absolute;left:0;right:0;top:100%;z-index:2100;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.15);max-height:260px;overflow:auto;}
+  .via-dd button{display:block;width:100%;text-align:left;border:none;background:#fff;padding:9px 12px;font-size:14px;cursor:pointer;border-bottom:1px solid #f1f3f5;}
+  .via-dd button small{display:block;color:#868e96;font-size:12px;}
+  .plan-acts{display:flex;gap:8px;margin-top:8px;}
+  .plan-acts button{min-height:46px;border-radius:12px;font-size:15px;font-weight:800;cursor:pointer;border:1px solid var(--border);background:#fff;color:#333d4b;padding:0 14px;white-space:nowrap;}
+  .plan-acts .pa-go{flex:1;background:#03c75a;border-color:#03c75a;color:#fff;font-size:16px;}
+  .plan-acts .pa-via:disabled{opacity:.4;cursor:default;}
+  .via-card .via-legs{margin-top:8px;font-size:13px;line-height:1.7;}
+  .via-card .via-legs b{color:#111827;}
+  .via-leg-h{font-size:14px;font-weight:800;margin:14px 2px 6px;color:#333d4b;}
+  .via-mk{width:26px;height:26px;border-radius:50%;background:#f08c00;color:#fff;font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);}
+  /* 지도 위: 왼쪽 도구(전체화면 등)와 「주변 편의시설 상세 보기」 사이 띄우기 */
+  .leaflet-container .poi-bar{left:76px !important;}
+  `;
+  document.head.appendChild(st);
+})();
+function viaValid() { return (planState.via || []).filter(v => v && v.lat && v.lng); }
+function viaRender() {
+  const g = document.querySelector(".plan-od2"); if (!g) return;
+  g.querySelectorAll(".plan-via").forEach(x => x.remove());
+  const endRow = document.getElementById("planEndText") && document.getElementById("planEndText").closest(".plan-od2 > div");
+  (planState.via || []).forEach((v, i) => {
+    const d = document.createElement("div");
+    d.className = "plan-via";
+    d.innerHTML = `<span class="lbl">🟠 경유${planState.via.length > 1 ? i + 1 : ""}</span><input type="text" placeholder="경유지 입력 (예: 상무지구)" autocomplete="off" value="${esc((v && v.name) || "")}"><button type="button" class="vx" title="경유지 빼기">✕</button>`;
+    const inp = d.querySelector("input");
+    let tmr = null, dd = null;
+    const close = () => { if (dd) { dd.remove(); dd = null; } };
+    const pick = x => { planState.via[i] = { lat: x.lat, lng: x.lng, name: x.name }; inp.value = x.name; close(); viaMarks(); };
+    inp.addEventListener("input", () => {
+      planState.via[i] = { name: inp.value.trim() }; // 이름이 바뀌면 다시 찾아야 해요
+      clearTimeout(tmr);
+      tmr = setTimeout(async () => {
+        const q = inp.value.trim(); if (q.length < 2) { close(); return; }
+        let list = [];
+        try { list = (await vwSearch(q, { lat: 35.1595, lng: 126.8526 })).slice(0, 6); } catch {}
+        if (inp.value.trim() !== q) return;
+        close();
+        if (!list.length) return;
+        dd = document.createElement("div"); dd.className = "via-dd";
+        dd.innerHTML = list.map((x, k) => `<button type="button" data-k="${k}">${esc(x.name)}<small>${esc(x.addr || x.cat || "")}</small></button>`).join("");
+        dd.addEventListener("mousedown", e => e.preventDefault());
+        dd.addEventListener("click", e => { const b = e.target.closest("[data-k]"); if (b) pick(list[+b.dataset.k]); });
+        d.appendChild(dd);
+      }, 300);
+    });
+    inp.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); const b = dd && dd.querySelector("[data-k]"); if (b) b.click(); } });
+    inp.addEventListener("blur", () => setTimeout(close, 200));
+    d.querySelector(".vx").onclick = () => { planState.via.splice(i, 1); viaRender(); viaMarks(); };
+    if (endRow) g.insertBefore(d, endRow); else g.appendChild(d);
+  });
+  // 줄 구분선: 마지막 줄(도착)만 선 없음
+  const vb = document.querySelector(".plan-acts .pa-via"); if (vb) vb.disabled = (planState.via || []).length >= 3;
+}
+function viaMarks() {
+  if (!planState.map) return;
+  if (!planState.viaLayer) planState.viaLayer = L.layerGroup().addTo(planState.map);
+  planState.viaLayer.clearLayers();
+  viaValid().forEach((v, i) => L.marker([v.lat, v.lng], { zIndexOffset: 900, icon: L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13], html: `<div class="via-mk">${viaValid().length > 1 ? i + 1 : "경"}</div>` }) })
+    .bindTooltip(`경유${viaValid().length > 1 ? i + 1 : ""}: ${esc(v.name || "")}`, { direction: "top", offset: [0, -12] }).addTo(planState.viaLayer));
+}
+async function viaResolve() {
+  for (let i = 0; i < (planState.via || []).length; i++) {
+    const v = planState.via[i];
+    if (!v || (v.lat && v.lng) || !v.name) continue;
+    try { const x = (await vwSearch(v.name, { lat: 35.1595, lng: 126.8526 }))[0]; if (x) planState.via[i] = { lat: x.lat, lng: x.lng, name: x.name }; } catch {}
+  }
+  planState.via = (planState.via || []).filter(v => v && (v.lat || v.name));
+  viaRender(); viaMarks();
+}
+// 경유지를 넣었을 때의 경로 찾기
+async function viaFind() {
+  const vias = viaValid();
+  const pts = [planState.start, ...vias, planState.end];
+  const names = ["출발", ...vias.map((v, i) => `경유${vias.length > 1 ? i + 1 : ""}`), "도착"];
+  const mode = planState.mode || "transit";
+  const res = document.getElementById("shortestResult"), road = document.getElementById("roadResult");
+  const legTitle = k => `${["①", "②", "③", "④"][k]} ${names[k]}(${esc(pts[k].name || "")}) → ${names[k + 1]}(${esc(pts[k + 1].name || "")})`;
+  if (mode !== "transit") {
+    res.style.display = "none";
+    road.innerHTML = `<p class="muted">${ROAD_MODES[mode].ic} 경유지 ${vias.length}곳을 지나는 ${ROAD_MODES[mode].nm} 경로를 찾는 중이에요...</p>`;
+    try {
+      const legs = [];
+      for (let k = 0; k < pts.length - 1; k++) { const rs = await roadFetch(mode, pts[k], pts[k + 1]); legs.push(rs[0]); }
+      const coords = [], steps = [];
+      legs.forEach((r, k) => { const c = r.geometry.coordinates; coords.push(...(k ? c.slice(1) : c)); ((r.legs && r.legs[0] && r.legs[0].steps) || []).forEach(s => steps.push(s)); });
+      const dist = legs.reduce((a, r) => a + r.distance, 0);
+      const minOf = r => mode === "car" ? Math.round(r.duration / 60 * 1.15) + 2 : Math.round(r.duration / 60);
+      const tot = legs.reduce((a, r) => a + minOf(r), 0);
+      const all = { geometry: { type: "LineString", coordinates: coords }, distance: dist, duration: legs.reduce((a, r) => a + r.duration, 0), legs: [{ steps }] };
+      planState.roadRoutes = [all]; planState.roadCourse = null;
+      const arr = new Date(Date.now() + tot * 60000);
+      road.innerHTML = `<div class="nv-card sel via-card" data-road="0">
+        <div class="nv-top"><div class="nv-min">${Math.floor(tot / 60) ? `${Math.floor(tot / 60)}<small>시간</small> ` : ""}${tot % 60}<small>분</small></div>
+        <div class="nv-arr">${hhmm(arr)} 도착</div><div class="nv-tags"><span>경유 ${vias.length}곳</span></div></div>
+        <div class="nv-sub">${ROAD_MODES[mode].ic} ${ROAD_MODES[mode].nm} · 총 <b>${(dist / 1000).toFixed(1)}km</b></div>
+        <div class="via-legs">${legs.map((r, k) => `${legTitle(k)} · <b>${(r.distance / 1000).toFixed(1)}km · ${minOf(r)}분</b>`).join("<br>")}</div></div>`;
+      roadShowOnMap(0); viaMarks();
+    } catch (err) { road.innerHTML = `<div class="status-note err">경유지를 지나는 경로를 찾지 못했어요. 잠시 후 다시 해 보세요. (${esc(err.message || "")})</div>`; }
+    return;
+  }
+  // 대중교통: 구간마다 가장 좋은 경로
+  road.innerHTML = ""; res.style.display = "";
+  const s0 = planState.start, e0 = planState.end, hs = typeof planHistorySave === "function" ? planHistorySave : null;
+  const legs = [];
+  try {
+    if (hs) planHistorySave = () => {};
+    for (let k = 0; k < pts.length - 1; k++) {
+      planState.start = pts[k]; planState.end = pts[k + 1];
+      res.innerHTML = `<p class="muted">${legTitle(k)} 구간 경로를 찾는 중이에요...</p>`;
+      await findShortestRouteTransit();
+      const rs = planState.results || [];
+      const i = Math.max(0, rs.findIndex(j => !j.walkOnly && !j.taxiOnly && !j.offHours));
+      const card = res.querySelector(`.nv-card[data-plan-card="${i}"]`);
+      legs.push({ j: rs[i], html: card ? card.outerHTML : res.innerHTML });
+    }
+  } finally { planState.start = s0; planState.end = e0; if (hs) planHistorySave = hs; }
+  const tot = legs.reduce((a, l) => a + ((l.j && l.j.total) || 0), 0);
+  planState.viaLegs = legs;
+  res.innerHTML = `<div class="nv-card via-card" style="cursor:default;"><div class="nv-top"><div class="nv-min">${Math.floor(tot / 60) ? `${Math.floor(tot / 60)}<small>시간</small> ` : ""}${tot % 60}<small>분</small></div>
+      <div class="nv-arr">${hhmm(new Date(Date.now() + tot * 60000))} 도착 (예상)</div><div class="nv-tags"><span>경유 ${vias.length}곳</span></div></div>
+      <div class="nv-sub">구간마다 가장 좋은 대중교통 경로를 이었어요 · 경유지에서 머무는 시간은 빼고 계산 · 아래 구간을 누르면 지도에 보여요</div></div>`
+    + legs.map((l, k) => `<div class="via-leg-h">${legTitle(k)}</div><div data-via-leg="${k}">${l.html.replace(/onclick="[^"]*"/g, "")}</div>`).join("");
+  res.querySelectorAll("[data-via-leg]").forEach(d => d.addEventListener("click", e => {
+    if (e.target.closest("button,a,summary,details")) return;
+    const l = planState.viaLegs[+d.dataset.viaLeg]; if (!l || !l.j) return;
+    planState.results = [l.j]; planShowOnMap(0); viaMarks();
+    res.querySelectorAll("[data-via-leg] .nv-card").forEach(c => c.classList.toggle("sel", c.closest("[data-via-leg]") === d));
+  }));
+  const first = res.querySelector('[data-via-leg="0"]'); if (first) first.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+}
+(() => {
+  // 아래 버튼 줄
+  const mk = () => {
+    const g = document.querySelector(".plan-od2");
+    if (!g || document.querySelector(".plan-acts")) return !!g;
+    g.insertAdjacentHTML("afterend", `<div class="plan-acts">
+      <button type="button" class="pa-reset">↺ 다시입력</button>
+      <button type="button" class="pa-via">＋ 경유지</button>
+      <button type="button" class="pa-go">🔍 길찾기</button></div>`);
+    const a = document.querySelector(".plan-acts");
+    a.querySelector(".pa-reset").onclick = () => {
+      planState.via = []; viaRender(); viaMarks();
+      if (typeof planReset === "function") planReset();
+      ["planStartText", "planEndText"].forEach(id => { const x = document.getElementById(id); if (x) x.value = ""; });
+    };
+    a.querySelector(".pa-via").onclick = () => {
+      if ((planState.via || []).length >= 3) return;
+      planState.via.push(null); viaRender();
+      const ins = document.querySelectorAll(".plan-via input"); if (ins.length) ins[ins.length - 1].focus();
+    };
+    a.querySelector(".pa-go").onclick = () => planGoBtn();
+    viaRender();
+    return true;
+  };
+  if (!mk()) { setTimeout(mk, 500); setTimeout(mk, 2000); }
+  const f0 = findShortestRoute;
+  findShortestRoute = async function () {
+    if (planState.start && planState.end && viaValid().length) return viaFind();
+    if (planState.viaLayer) planState.viaLayer.clearLayers();
+    return f0.apply(this, arguments);
+  };
+  const g0 = planGoBtn;
+  planGoBtn = async function () { await viaResolve(); return g0.apply(this, arguments); };
+  if (typeof planSwap === "function") {
+    const w0 = planSwap;
+    planSwap = function () { planState.via = (planState.via || []).slice().reverse(); viaRender(); viaMarks(); return w0.apply(this, arguments); };
+  }
+  if (typeof planReset === "function") {
+    const r0 = planReset;
+    planReset = function () { planState.via = []; viaRender(); viaMarks(); return r0.apply(this, arguments); };
+  }
+})();
