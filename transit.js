@@ -11035,3 +11035,85 @@ function vwDedupeNames(list) {
   const p0 = vwPoiCell;
   vwPoiCell = async function () { const r = await p0.apply(this, arguments); return Array.isArray(r) ? vwDedupeNames(r.map(x => ({ ...x, addr: x.addr || (x.t && x.t["addr:full"]) || "" }))) : r; };
 })();
+
+// 📱 휴대폰: 모든 지도를 휴대폰 화면에 맞는 크기로 (화면 높이에서 위쪽 메뉴만큼 뺀 높이, 좌우는 화면 끝까지)
+//  - 「크게」를 누르면 화면 거의 전체, 「전체화면」은 화면 전체
+(() => {
+  const ids = ["map", "planMap", "srchMap", "citsMap", "tagoMap", "nearMap", "xferMap", "medMap", "gasMap"];
+  const H = "clamp(360px, calc(100vh - 150px), 760px)", HD = "clamp(360px, calc(100dvh - 150px), 760px)";
+  const norm = ids.map(i => `html body #${i}:not([data-big="1"]):not(.map-full)`).concat(["#tab-map #map:not([data-big=\"1\"]):not(.map-full)"]).join(",");
+  const big = ids.map(i => `html body #${i}[data-big="1"]:not(.map-full)`).concat(["#tab-map #map[data-big=\"1\"]:not(.map-full)"]).join(",");
+  const edge = ids.map(i => `html body #${i}:not(.map-full)`).join(",");
+  const st = document.createElement("style");
+  st.textContent = `@media (max-width:640px){
+    ${norm}{height:${H} !important;height:${HD} !important;min-height:360px !important;}
+    ${big}{height:calc(100vh - 56px) !important;height:calc(100dvh - 56px) !important;}
+    ${edge}{margin-left:-28px !important;margin-right:-28px !important;width:calc(100% + 56px) !important;border-radius:0 !important;border-left:0 !important;border-right:0 !important;}
+  }`;
+  document.head.appendChild(st);
+  // 크기가 바뀐 지도는 다시 맞추기 (화면 회전·주소창 접힘 포함)
+  let t = null;
+  const fit = () => { clearTimeout(t); t = setTimeout(() => {
+    [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { try { if (s && s.map) s.map.invalidateSize(); } catch {} });
+  }, 200); };
+  window.addEventListener("resize", fit);
+  window.addEventListener("orientationchange", fit);
+  fit();
+})();
+
+// 🏷 가게 이름 표시를 네이버 지도처럼: 검은 글씨 대신 분류 색 글씨 + 작은 색 동그라미 아이콘, 확대 정도에 따라 보이는 개수 조절
+//  - 17단계: 가까운 25곳 · 18단계: 60곳 · 19단계 이상: 140곳 (겹치는 이름은 하나만), 16단계 이하는 숨김
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.nv-lbl{display:flex;align-items:center;gap:3px;white-space:nowrap;font-size:11px;font-weight:600;line-height:16px;letter-spacing:-.4px;cursor:pointer;
+    text-shadow:-1px -1px 0 #fff,1px -1px 0 #fff,-1px 1px 0 #fff,1px 1px 0 #fff,0 0 3px #fff;}
+  .nv-lbl .d{flex:none;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:9px;line-height:1;box-shadow:0 0 0 1.5px #fff,0 1px 2px rgba(0,0,0,.25);text-shadow:none;}
+  .nv-lbl:hover span.t{text-decoration:underline;}`;
+  document.head.appendChild(st);
+})();
+const NV_LBL_COLOR = { food: "#e8590c", cafe: "#9c6b3c", conv: "#1c7ed6", mart: "#7048e8", gas: "#495057", hotel: "#0c8599", motel: "#c2255c", hair: "#ae3ec9", bank: "#1971c2", pharm: "#2f9e44", hosp: "#e03131", er: "#e03131", cinema: "#0b7285", park: "#1864ab", bar: "#d9480f" };
+function poiAutoLabels(m, ctl) {
+  if (!m || !ctl || m.__poiLbl) return;
+  const lay = L.layerGroup().addTo(m);
+  m.__poiLbl = lay;
+  let seq = 0, tmr = null;
+  const run = async () => {
+    const my = ++seq;
+    if (ctl.on || m.getZoom() < 17 || !m.getContainer().offsetParent && !m.getContainer().classList.contains("split-map") && !m.getContainer().classList.contains("map-full")) { lay.clearLayers(); return; }
+    const b = m.getBounds(), keys = new Set();
+    for (let y = Math.floor(b.getSouth() / POI_CELL); y <= Math.floor(b.getNorth() / POI_CELL); y++)
+      for (let x = Math.floor(b.getWest() / POI_CELL); x <= Math.floor(b.getEast() / POI_CELL); x++) keys.add(`${y}:${x}`);
+    if (keys.size > 6) { lay.clearLayers(); return; }
+    const parts = await Promise.all([...keys].map(async k => {
+      const c = poiCache.get(k); if (c instanceof Array) return c;
+      try { const v = await poiFetchCell(k); if (v) poiCache.set(k, v); return v || []; } catch { return []; }
+    }));
+    if (my !== seq) return;
+    lay.clearLayers();
+    if (ctl.on || m.getZoom() < 17) return;
+    const z = m.getZoom(), lim = z >= 19 ? 140 : z >= 18 ? 60 : 25, c = m.getCenter();
+    const gap = z >= 19 ? 2 : z >= 18 ? 6 : 12;   // 덜 확대했을 때는 이름 사이를 더 띄워서 덜 빽빽하게
+    const seen = new Set();
+    const all = parts.flat().filter(p => p && p.name && b.contains([p.lat, p.lng]) && !seen.has(p.id) && seen.add(p.id))
+      .sort((x, y) => ((x.lat - c.lat) ** 2 + (x.lng - c.lng) ** 2) - ((y.lat - c.lat) ** 2 + (y.lng - c.lng) ** 2));
+    const boxes = []; let n = 0;
+    for (const p of all) {
+      if (n >= lim) break;
+      const name = p.name.length > 12 ? p.name.slice(0, 11) + "…" : p.name;
+      const pt = m.latLngToContainerPoint([p.lat, p.lng]);
+      const w = 20 + name.length * 10.5, r = [pt.x - 8 - gap, pt.y - 9 - gap, pt.x - 8 + w + gap, pt.y + 9 + gap];
+      if (boxes.some(q => !(r[2] < q[0] || r[0] > q[2] || r[3] < q[1] || r[1] > q[3]))) continue;
+      boxes.push(r); n++;
+      const col = NV_LBL_COLOR[p.grp] || "#5c6670";
+      L.marker([p.lat, p.lng], { zIndexOffset: -1000, keyboard: false,
+        icon: L.divIcon({ className: "", iconSize: [w, 16], iconAnchor: [8, 8],
+          html: `<div class="nv-lbl" style="color:${col}"><span class="d" style="background:${col}">${p.ic || "•"}</span><span class="t">${esc(name)}</span></div>` }) })
+        .bindPopup(() => poiPopup(p)).addTo(lay);
+    }
+  };
+  const later = () => { clearTimeout(tmr); tmr = setTimeout(run, 400); };
+  m.on("moveend zoomend", later);
+  m.on("zoomstart", () => lay.clearLayers());
+  m.getContainer().addEventListener("click", e => { if (e.target.closest && e.target.closest("[data-barg]")) setTimeout(run, 80); });
+  setTimeout(run, 600);
+}
