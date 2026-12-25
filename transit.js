@@ -10913,3 +10913,41 @@ function nightPharmMark(p, n) {
   if (card) new MutationObserver(() => { clearTimeout(upd.t); upd.t = setTimeout(upd, 30); }).observe(card, { subtree: true, attributes: true, attributeFilter: ["class", "hidden"], childList: true, characterData: true });
   upd();
 })();
+
+// 🗺 PC와 휴대폰에서 같은 지도: 바탕 지도를 「🗺 정밀 지도(브이월드)」로 맞춰요
+//  - 예전에 저장된 「기본 지도(오픈스트리트맵)」 선택은 한 번 정밀 지도로 되돌림 (그 뒤 직접 고르면 그대로 기억)
+//  - 정밀 지도 서버가 잠깐 응답하지 않아 기본 지도로 바뀌었으면, 1분마다 확인해서 다시 정밀 지도로 돌아와요
+(() => {
+  const FB = "🗺 기본 지도", VW = "🗺 정밀 지도";
+  try {
+    if (!localStorage.getItem("gjbis_basemap_mig1")) {
+      if (localStorage.getItem("gjbis_basemap2") !== VW) localStorage.setItem("gjbis_basemap2", VW);
+      localStorage.setItem("gjbis_basemap_mig1", "1");
+    }
+  } catch {}
+  const maps = new Set();
+  const toVW = m => {
+    const t = m._baseTiles; if (!t || !t[VW] || m.hasLayer(t[VW])) return;
+    Object.entries(t).forEach(([nm, l]) => { if (m.hasLayer(l)) m.removeLayer(l); });
+    t[VW].addTo(m);
+  };
+  const hook = m => {
+    if (!m || maps.has(m) || !m._baseTiles) return;
+    maps.add(m);
+    m.on("baselayerchange", e => { m.__userBase = e.name; });
+    let saved = ""; try { saved = localStorage.getItem("gjbis_basemap2") || ""; } catch {}
+    if (saved === VW || !saved) toVW(m);
+  };
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); try { hook(m); } catch {} return out; };
+  const sweep = () => { try { [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { if (s && s.map) hook(s.map); }); } catch {} };
+  sweep(); setTimeout(sweep, 2000);
+  // 자동으로 기본 지도로 바뀐 지도는 정밀 지도 서버가 살아나면 되돌리기
+  setInterval(() => {
+    const need = [...maps].filter(m => m._baseTiles && m._baseTiles[FB] && m.hasLayer(m._baseTiles[FB]) && m.__userBase !== FB);
+    if (!need.length || document.hidden) return;
+    const img = new Image();
+    img.onload = () => need.forEach(m => { try { toVW(m); m.__vwGuard && (m.__vwBack = Date.now()); } catch {} });
+    img.src = `https://api.vworld.kr/req/wmts/1.0.0/${vworldKey()}/Base/12/1620/3492.png?t=${Date.now()}`;
+  }, 60000);
+})();
