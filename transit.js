@@ -11323,3 +11323,75 @@ async function viaFind() {
     return out;
   };
 })();
+
+// 📹 CCTV 보기를 네이버 지도처럼
+//  - 지도 왼쪽 도구에 「CCTV」 버튼 (지도 위 칸·목록 대신) · 누르면 켜지고 한 번 더 누르면 꺼져요
+//  - 지도 위 파란 카메라 아이콘(고속도로는 초록) · 누르면 이름 + LIVE 표시가 있는 실시간 영상 카드
+//  - 켤 때·지도를 옮길 때 지도 위쪽에 「CCTV ○곳」 안내가 잠깐 떠요
+function cctvIcon(c) {
+  const bg = c.type === "ex" ? "#2f9e44" : "#3b5bdb";
+  return L.divIcon({ className: "", iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -14],
+    html: `<div class="nv-cctv" style="background:${bg}"><svg viewBox="0 0 24 24" width="15" height="15" fill="#fff"><path d="M4 7h10a2 2 0 0 1 2 2v1.6l3.6-2.4A.9.9 0 0 1 21 9v6a.9.9 0 0 1-1.4.8L16 13.4V15a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z"/></svg></div>` });
+}
+function cctvPopupHtml(c, i) {
+  return `<div class="cctv-pop nv-cpop">
+    <div class="nv-cpop-h"><b>${esc(c.name)}</b><span>${c.type === "ex" ? "고속도로" : "국도·일반도로"}</span></div>
+    <div class="nv-cpop-v">
+      <video class="cctv-vid" data-i="${i}" muted playsinline autoplay></video>
+      <span class="nv-live">● LIVE</span>
+      <div class="cctv-msg">영상 불러오는 중…</div>
+      <div class="nv-cpop-btns"><button type="button" class="cctv-re" data-i="${i}" title="다시 보기">↻</button><button type="button" class="cctv-big" data-i="${i}" title="크게 보기">⛶</button></div>
+    </div>
+    <div class="nv-cpop-f">제공: 국가교통정보센터 · 실시간 영상</div></div>`;
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .cctv-bar,#cctvList,#cctvPurp{display:none !important;}
+  .nv-cctv{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);box-sizing:border-box;}
+  .leaflet-popup-content:has(.nv-cpop){margin:0 !important;width:auto !important;}
+  .leaflet-popup-content-wrapper:has(.nv-cpop){padding:0;border-radius:12px;overflow:hidden;}
+  .nv-cpop{width:min(320px,78vw);font-family:inherit;}
+  .nv-cpop-h{display:flex;align-items:baseline;gap:6px;padding:10px 34px 8px 12px;}
+  .nv-cpop-h b{font-size:14px;font-weight:800;color:#111827;word-break:keep-all;}
+  .nv-cpop-h span{font-size:11.5px;color:#868e96;white-space:nowrap;}
+  .nv-cpop-v{position:relative;background:#000;aspect-ratio:16/10;}
+  .nv-cpop-v video{width:100%;height:100%;display:block;object-fit:cover;}
+  .nv-cpop-v .nv-live{position:absolute;left:8px;top:8px;background:#e03131;color:#fff;font-size:11px;font-weight:800;padding:2px 7px;border-radius:4px;letter-spacing:.3px;}
+  .nv-cpop-v .cctv-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;font-size:13px;text-align:center;padding:10px;background:rgba(0,0,0,.35);}
+  .nv-cpop-btns{position:absolute;right:6px;bottom:6px;display:flex;gap:4px;}
+  .nv-cpop-btns button{width:30px;height:30px;border-radius:8px;border:none;background:rgba(0,0,0,.55);color:#fff;font-size:15px;cursor:pointer;}
+  .nv-cpop-f{font-size:11px;color:#868e96;padding:7px 12px 9px;}
+  .cctv-toast{position:absolute;left:50%;top:58px;transform:translateX(-50%);z-index:850;background:rgba(33,37,41,.88);color:#fff;font-size:12.5px;font-weight:700;padding:6px 12px;border-radius:16px;white-space:nowrap;pointer-events:none;transition:opacity .3s;max-width:90%;overflow:hidden;text-overflow:ellipsis;}
+  `;
+  document.head.appendChild(st);
+  const cam = '<path d="M3.5 8h10a2 2 0 0 1 2 2v1.2l4-2.4v6.4l-4-2.4V14a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z"/>';
+  const add = () => {
+    const m = window.srchState && srchState.map; if (!m) return false;
+    const c = m.getContainer(), bar = c.querySelector(".mt-bar"), tog = document.getElementById("cctvTog");
+    if (!bar || !tog || bar.querySelector(".mt-cctv")) return !!(bar && tog);
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "mt-btn mt-cctv"; b.title = "CCTV 보기/끄기 (국가교통정보센터 실시간 영상)";
+    b.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${cam}</svg><span>CCTV</span>`;
+    L.DomEvent.on(b, "click", e => { L.DomEvent.stop(e); tog.click(); b.classList.toggle("on", !!CCTV.on); toast(); });
+    const tr = [...bar.children].find(x => /교통/.test(x.textContent));
+    if (tr && tr.nextSibling) bar.insertBefore(b, tr.nextSibling); else bar.appendChild(b);
+    // 안내 띄우기
+    let tt = null, box = null;
+    const toast = () => {
+      if (!box) { box = document.createElement("div"); box.className = "cctv-toast"; c.appendChild(box); }
+      if (!CCTV.on) { box.style.opacity = 0; return; }
+      const s = document.getElementById("cctvStat");
+      const raw = (s && s.textContent) || "CCTV 찾는 중…";
+      const cnt = /CCTV (\d+)곳/.exec(raw), loc = /설치 위치 (\d+)건/.exec(raw);
+      box.textContent = /찾는 중/.test(raw) && !cnt ? "📹 CCTV 찾는 중…" : `📹 CCTV ${cnt ? cnt[1] : 0}곳${loc ? ` · 📍 설치 위치 ${loc[1]}곳` : /더 확대/.test(raw) ? " · 확대하면 시내 CCTV 위치도 보여요" : ""}`;
+      box.style.opacity = 1; clearTimeout(tt); tt = setTimeout(() => { if (box) box.style.opacity = 0; }, 3500);
+    };
+    const s = document.getElementById("cctvStat");
+    if (s) new MutationObserver(() => { if (CCTV.on) toast(); }).observe(s, { childList: true, characterData: true, subtree: true });
+    return true;
+  };
+  if (!add()) {
+    const t = setInterval(() => { if (add()) clearInterval(t); }, 1000);
+  }
+})();
