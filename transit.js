@@ -11847,3 +11847,77 @@ const gjStore = (() => {
     } catch { return cf0.apply(this, arguments); }
   };
 })();
+
+// 📱 스마트폰 CCTV 재생 고침
+//  - 안드로이드 크롬 등은 「기본 영상 재생」이 된다고 답하지만 실제로는 CCTV 영상을 못 여는 경우가 있어요
+//    → 영상 도구(hls.js)를 쓸 수 있으면 먼저 쓰고, 안 되면 기본 재생으로, 그것도 안 되면 반대로 바꿔서 한 번 더
+//  - 9초 안에 영상이 안 나오면 다른 방법으로 자동 전환
+//  - 절전 모드 등으로 자동 재생이 막히면 「▶ 눌러서 영상 보기」를 누르면 재생
+async function cctvPlay(c, vid, msg) {
+  cctvStop();
+  if (c.type !== "gj" && Date.now() - c.at > 60 * 60000) {
+    try {
+      const fresh = await cctvFetch(L.latLngBounds([c.lat - 0.002, c.lng - 0.002], [c.lat + 0.002, c.lng + 0.002]));
+      const f = fresh.find(x => x.name === c.name); if (f) { c.url = f.url; c.at = f.at; }
+    } catch {}
+  }
+  if (!vid || !vid.isConnected) return;
+  const say = (t, tap) => {
+    if (!msg) return;
+    msg.textContent = t; msg.style.display = "flex"; msg.style.cursor = tap ? "pointer" : "";
+    msg.onclick = tap ? (e => { e.stopPropagation(); msg.textContent = "영상 불러오는 중…"; msg.style.cursor = ""; msg.onclick = null; vid.play().catch(() => say("▶ 눌러서 영상 보기", true)); }) : null;
+  };
+  vid.muted = true; vid.defaultMuted = true; vid.playsInline = true; vid.autoplay = true;
+  vid.setAttribute("muted", ""); vid.setAttribute("playsinline", ""); vid.setAttribute("webkit-playsinline", "");
+  try { vid.disableRemotePlayback = true; } catch {}
+  const run = (cctvPlay.seq = (cctvPlay.seq || 0) + 1);
+  let playing = false, tried = { hls: false, nat: false };
+  vid.addEventListener("playing", () => { if (run !== cctvPlay.seq) return; playing = true; if (msg) { msg.style.display = "none"; msg.onclick = null; } }, { once: true });
+  const kick = () => { const p = vid.play(); if (p && p.catch) p.catch(err => { if (run === cctvPlay.seq && !playing && err && err.name === "NotAllowedError") say("▶ 눌러서 영상 보기", true); }); };
+  let Hls = null;
+  try { Hls = await cctvHlsLoad(); } catch {}
+  if (run !== cctvPlay.seq || !vid.isConnected) return;
+  const canHls = !!(Hls && Hls.isSupported());
+  const canNat = !!vid.canPlayType("application/vnd.apple.mpegurl");
+  const clear = () => {
+    try { if (CCTV.hls) CCTV.hls.destroy(); } catch {}
+    CCTV.hls = null; vid.onerror = null;
+    try { vid.pause(); vid.removeAttribute("src"); vid.load(); } catch {}
+  };
+  const giveUp = () => { if (run === cctvPlay.seq && !playing) say("영상을 불러오지 못했어요. 잠시 후 ↻ 다시 보기를 눌러 주세요. (점검 중인 CCTV일 수 있어요)"); };
+  let next = null;
+  const startHls = () => {
+    tried.hls = true; clear();
+    const h = new Hls({ liveSyncDurationCount: 2, maxBufferLength: 8 });
+    CCTV.hls = h; h.__gjRetry = true; // 자동 전환은 여기서 직접 해요
+    let media = 0;
+    h.on(Hls.Events.ERROR, (_, d) => {
+      if (!d || !d.fatal || CCTV.hls !== h || run !== cctvPlay.seq) return;
+      if (d.type === Hls.ErrorTypes.MEDIA_ERROR && media++ < 1) { try { h.recoverMediaError(); } catch {} return; }
+      next ? next() : giveUp();
+    });
+    h.on(Hls.Events.MEDIA_ATTACHED, () => kick());
+    h.loadSource(c.url); h.attachMedia(vid);
+  };
+  const startNat = () => {
+    tried.nat = true; clear();
+    vid.onerror = () => { if (run === cctvPlay.seq && !playing) (next ? next() : giveUp()); };
+    vid.src = c.url; kick();
+  };
+  const order = canHls ? [startHls, canNat && startNat] : [canNat && startNat];
+  const steps = order.filter(Boolean);
+  if (!steps.length) { say("이 브라우저에서는 영상을 재생할 수 없어요. 크롬이나 사파리에서 열어 주세요."); return; }
+  let i = 0;
+  const go = () => {
+    const f = steps[i++];
+    next = i < steps.length ? () => { if (run === cctvPlay.seq && !playing) { say("다른 방법으로 영상 여는 중…"); go(); } } : null;
+    f();
+    clearTimeout(cctvPlay.wd);
+    cctvPlay.wd = setTimeout(() => {
+      if (run !== cctvPlay.seq || playing || !vid.isConnected) return;
+      if (vid.readyState >= 2 && vid.paused) { say("▶ 눌러서 영상 보기", true); return; }
+      if (next) next(); else say("영상이 늦게 오고 있어요… 잠시만 기다리거나 ↻ 다시 보기를 눌러 주세요.");
+    }, 9000);
+  };
+  go();
+}
