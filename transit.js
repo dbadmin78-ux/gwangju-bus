@@ -12012,3 +12012,280 @@ function cctvFull(c, pop) {
   `;
   document.head.appendChild(st);
 })();
+
+// ⛽ 주유소 최저가 (오피넷 한국석유공사 자료)
+//  - oil.json(가격) · oilinfo.json(주소·전화·세차 등)은 GitHub에서 2시간마다 오피넷 자료로 새로 만들어요. 인증키는 사이트 파일에 없어요.
+//  - 「⛽ 주유소 최저가」 화면: 연료·지역(구)별 최저가 TOP20, 내 주변 싼 곳, 평균 가격, 지도
+//  - 모든 지도 왼쪽 도구에 「유가」 버튼: 지도에 주유소 가격표를 띄워요 (가장 싼 곳은 초록)
+const OIL = { data: null, info: {}, byId: new Map(), prod: "B027", area: "all", near: null, map: null, lay: null, p: null };
+const OIL_PROD = { B027: "휘발유", D047: "경유", B034: "고급휘발유", K015: "LPG" };
+const OIL_GU = { "2001": "동구", "2002": "서구", "2003": "북구", "2004": "광산구", "2005": "남구" };
+const OIL_BRAND = { SKE: ["SK에너지", "#e4002b"], GSC: ["GS칼텍스", "#00a651"], HDO: ["HD현대오일뱅크", "#0057b8"], SOL: ["S-OIL", "#f6b400"],
+  RTE: ["자영알뜰", "#7c3aed"], RTO: ["자영알뜰", "#7c3aed"], RTX: ["고속도로알뜰", "#7c3aed"], NHO: ["농협알뜰", "#2f9e44"], ETC: ["자가상표", "#6b7280"],
+  E1G: ["E1", "#e8590c"], SKG: ["SK가스", "#e4002b"] };
+const oilBrand = b => OIL_BRAND[b] || ["기타", "#6b7280"];
+const oilWon = n => n ? n.toLocaleString() + "원" : "-";
+function oilLoad() {
+  if (OIL.p) return OIL.p;
+  const slot = Math.floor(Date.now() / 6e5);
+  OIL.p = Promise.all([
+    fetch(`oil.json?t=${slot}`).then(r => r.ok ? r.json() : null).catch(() => null),
+    fetch(`oilinfo.json?t=${Math.floor(Date.now() / 36e5)}`).then(r => r.ok ? r.json() : {}).catch(() => ({}))
+  ]).then(([d, info]) => {
+    if (!d || !d.st) { OIL.p = null; return null; }
+    OIL.data = d; OIL.info = info || {};
+    OIL.byId = new Map(d.st.map(a => {
+      const i = OIL.info[a[0]] || {};
+      return [a[0], { id: a[0], n: a[1], b: a[2], lat: a[3], lng: a[4], pr: { B027: a[5], D047: a[6], B034: a[7], K015: a[8] }, a: i.a || "", tel: i.tel || "", sg: i.sg || "", w: i.w, c: i.c, m: i.m, q: i.q, self: i.s || /셀프|self/i.test(a[1]) }];
+    }));
+    return d;
+  });
+  return OIL.p;
+}
+function oilTime() {
+  const t = OIL.data && new Date(OIL.data.t);
+  if (!t || isNaN(t)) return "";
+  return `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+}
+function oilAvgOf(prod, area) {
+  const a = OIL.data && OIL.data.avg; if (!a) return 0;
+  if (area && a.gu[area] && a.gu[area][prod]) return a.gu[area][prod][0];
+  return (a.sido[prod] || [0])[0];
+}
+function oilGuOf(s) {
+  if (OIL_GU[s.sg]) return s.sg;
+  const m = /(동구|서구|남구|북구|광산구)/.exec(s.a || ""); if (m) return Object.keys(OIL_GU).find(k => OIL_GU[k] === m[1]);
+  const low = OIL.data && OIL.data.low;
+  if (low) for (const g of Object.keys(low)) if (Object.values(low[g]).some(l => l.includes(s.id))) return g;
+  return "";
+}
+function oilBadges(s) {
+  return [s.self && "셀프", s.w && "세차", s.c && "편의점", s.m && "경정비", s.q && "품질인증"].filter(Boolean).map(t => `<span class="oil-bd">${t}</span>`).join("");
+}
+function oilPopupHtml(s) {
+  const [bn, bc] = oilBrand(s.b), gu = oilGuOf(s);
+  const rows = Object.keys(OIL_PROD).filter(k => s.pr[k]).map(k => {
+    const avg = oilAvgOf(k, gu), d = avg ? Math.round(s.pr[k] - avg) : 0;
+    return `<tr${k === OIL.prod ? ' class="on"' : ""}><td>${OIL_PROD[k]}</td><td><b>${oilWon(s.pr[k])}</b></td><td class="${d < 0 ? "dn" : d > 0 ? "up" : ""}">${avg ? (d < 0 ? "▼" + (-d) : d > 0 ? "▲" + d : "평균") : ""}</td></tr>`;
+  }).join("");
+  return `<div class="oil-pop"><div class="oil-pop-h"><span class="oil-dot" style="background:${bc}"></span><b>${esc(s.n)}</b></div>
+    <div class="muted" style="font-size:12px;">${esc(bn)}${gu ? " · " + OIL_GU[gu] : ""}${s.a ? " · " + esc(s.a) : ""}</div>
+    <div style="margin:4px 0;">${oilBadges(s)}</div>
+    <table class="oil-tb">${rows}</table>
+    <div class="muted" style="font-size:11px;">▼▲ = ${gu ? OIL_GU[gu] : "전남광주"} 평균보다 싸거나 비싼 금액 · 기준 ${oilTime()} (오피넷)</div>
+    <div class="oil-pop-b"><button type="button" class="btn" onclick="oilRoute('${s.id}')">🧭 길찾기</button>${s.tel ? `<a class="btn secondary" href="tel:${esc(s.tel)}">📞 전화</a>` : ""}</div></div>`;
+}
+function oilRoute(id) {
+  const s = OIL.byId.get(id); if (!s) return;
+  showTab("tab-shortest"); planEnsureMap();
+  if (OIL.near && OIL.near.me) planSetPoint("start", { lat: OIL.near.lat, lng: OIL.near.lng }, "내 위치");
+  planSetPoint("end", { lat: s.lat, lng: s.lng }, s.n);
+  setTimeout(() => { const el = document.getElementById("planMap"); if (el) el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 150);
+}
+function oilPill(s, cheap) {
+  const [, bc] = oilBrand(s.b), p = s.pr[OIL.prod];
+  return L.divIcon({ className: "", iconSize: null, iconAnchor: [0, 0], popupAnchor: [0, -22],
+    html: `<div class="oil-pill${cheap ? " cheap" : ""}"><i style="background:${bc}"></i>${p.toLocaleString()}</div>` });
+}
+// 목록 만들기
+function oilList() {
+  const prod = OIL.prod;
+  let list;
+  if (OIL.area === "near" && OIL.near) {
+    const R = OIL.near.r || 3000, C = { LATITUDE: OIL.near.lat, LONGITUDE: OIL.near.lng };
+    list = [...OIL.byId.values()].filter(s => s.pr[prod]).map(s => ({ s, d: distM(C, { LATITUDE: s.lat, LONGITUDE: s.lng }) })).filter(x => x.d <= R)
+      .sort((a, b) => a.s.pr[prod] - b.s.pr[prod] || a.d - b.d).slice(0, 20);
+  } else if (OIL.area === "all") {
+    const ids = new Set(Object.values(OIL.data.low).flatMap(g => g[prod] || []));
+    list = [...ids].map(id => OIL.byId.get(id)).filter(s => s && s.pr[prod]).sort((a, b) => a.pr[prod] - b.pr[prod]).slice(0, 20).map(s => ({ s }));
+  } else {
+    list = ((OIL.data.low[OIL.area] || {})[prod] || []).map(id => OIL.byId.get(id)).filter(s => s && s.pr[prod]).sort((a, b) => a.pr[prod] - b.pr[prod]).map(s => ({ s }));
+  }
+  if (OIL.near) { const C = { LATITUDE: OIL.near.lat, LONGITUDE: OIL.near.lng }; list.forEach(x => { if (x.d == null) x.d = distM(C, { LATITUDE: x.s.lat, LONGITUDE: x.s.lng }); }); }
+  return list;
+}
+function oilRender() {
+  const box = document.getElementById("oilBox"); if (!box) return;
+  if (!OIL.data) { box.innerHTML = `<p class="muted">주유소 가격을 불러오는 중…</p>`; return; }
+  const prod = OIL.prod, a = OIL.data.avg, list = oilList();
+  const av = (o, k) => o && o[k] ? `<b>${Math.round(o[k][0]).toLocaleString()}원</b> <span class="${o[k][1] < 0 ? "dn" : o[k][1] > 0 ? "up" : ""}">${o[k][1] < 0 ? "▼" : o[k][1] > 0 ? "▲" : ""}${o[k][1] ? Math.abs(o[k][1]).toFixed(1) : "-"}</span>` : "-";
+  const guAvg = OIL_GU[OIL.area] ? `<div><span>${OIL_GU[OIL.area]} 평균</span>${av(a.gu[OIL.area], prod)}</div>` : "";
+  const base = OIL_GU[OIL.area] ? OIL.area : "";
+  const title = OIL.area === "near" ? `📍 ${esc(OIL.near ? OIL.near.name : "내 주변")} ${((OIL.near && OIL.near.r) || 3000) / 1000}km 안 싼 곳` : OIL.area === "all" ? "광주 전체 최저가 TOP20" : `${OIL_GU[OIL.area]} 최저가 TOP${list.length}`;
+  box.innerHTML = `
+    <div class="oil-avg"><div><span>전국 평균</span>${av(a.all, prod)}</div><div><span>전남광주 평균</span>${av(a.sido, prod)}</div>${guAvg}</div>
+    <div class="oil-tt">${title} <span class="muted">· ${OIL_PROD[prod]} · 기준 ${oilTime()}</span></div>
+    ${list.length ? `<ol class="oil-list">${list.map((x, i) => {
+      const s = x.s, [bn, bc] = oilBrand(s.b), avg = oilAvgOf(prod, base || oilGuOf(s)), d = avg ? Math.round(s.pr[prod] - avg) : 0;
+      return `<li data-oid="${s.id}"><span class="oil-rk${i < 3 ? " top" : ""}">${i + 1}</span>
+        <div class="oil-mid"><div class="oil-nm"><span class="oil-dot" style="background:${bc}"></span>${esc(s.n)}</div>
+          <div class="oil-sub">${esc(bn)}${x.d != null ? ` · ${x.d < 1000 ? Math.round(x.d) + "m" : (x.d / 1000).toFixed(1) + "km"}` : ""}${s.a ? " · " + esc(s.a.replace(/^(전남광주통합특별시|전남광주|광주광역시)\s*/, "")) : ""}</div>
+          <div>${oilBadges(s)}</div></div>
+        <div class="oil-pr"><b>${s.pr[prod].toLocaleString()}</b><small>원</small>${avg ? `<div class="${d < 0 ? "dn" : d > 0 ? "up" : ""}">${d < 0 ? "평균보다 " + (-d) + "원↓" : d > 0 ? "평균보다 " + d + "원↑" : "평균"}</div>` : ""}</div></li>`;
+    }).join("")}</ol>` : `<p class="muted">조건에 맞는 주유소가 없어요. ${OIL.area === "near" ? "반경을 넓혀 보세요." : ""}</p>`}
+    <p class="muted" style="font-size:12px;margin-top:6px;">자료: 오피넷(한국석유공사) · 2시간마다 갱신 · 실제 판매가와 다를 수 있어요.</p>`;
+  box.querySelectorAll("[data-oid]").forEach(li => li.onclick = () => oilFocus(li.dataset.oid));
+  oilDraw(list);
+}
+function oilDraw(list) {
+  const el = document.getElementById("oilMap"); if (!el) return;
+  if (!OIL.map) {
+    OIL.map = L.map(el, { zoomControl: true }).setView([35.16, 126.85], 12);
+    addBaseLayers(OIL.map);
+    OIL.lay = L.layerGroup().addTo(OIL.map);
+  }
+  setTimeout(() => OIL.map.invalidateSize(), 60);
+  OIL.lay.clearLayers(); OIL.marks = {};
+  const pts = [];
+  if (OIL.near) { L.circleMarker([OIL.near.lat, OIL.near.lng], { radius: 7, color: "#fff", weight: 2, fillColor: "#1b64da", fillOpacity: 1 }).addTo(OIL.lay); pts.push([OIL.near.lat, OIL.near.lng]); }
+  list.forEach((x, i) => {
+    const s = x.s;
+    OIL.marks[s.id] = L.marker([s.lat, s.lng], { icon: oilPill(s, i < 3), zIndexOffset: 1000 - i }).bindPopup(() => oilPopupHtml(s), { maxWidth: 300 }).addTo(OIL.lay);
+    pts.push([s.lat, s.lng]);
+  });
+  if (pts.length > 1) OIL.map.fitBounds(pts, { padding: [30, 30], maxZoom: 15 }); else if (pts.length) OIL.map.setView(pts[0], 15);
+}
+function oilFocus(id) {
+  const mk = OIL.marks && OIL.marks[id]; if (!mk) return;
+  document.getElementById("oilMap").scrollIntoView({ behavior: "smooth", block: "center" });
+  setTimeout(() => { OIL.map.setView(mk.getLatLng(), 16); mk.openPopup(); }, 250);
+}
+function oilNearMe() {
+  const box = document.getElementById("oilBox");
+  if (!navigator.geolocation) { box.insertAdjacentHTML("afterbegin", `<p class="error">이 브라우저는 위치 기능을 지원하지 않아요.</p>`); return; }
+  box.insertAdjacentHTML("afterbegin", `<p class="muted oil-wait">내 위치를 찾는 중… 위치 권한을 물으면 「허용」을 눌러 주세요.</p>`);
+  navigator.geolocation.getCurrentPosition(p => {
+    OIL.near = { lat: p.coords.latitude, lng: p.coords.longitude, name: "내 위치", me: true, r: +(document.getElementById("oilR") || {}).value || 3000 };
+    OIL.area = "near"; oilChips(); oilRender();
+  }, e => {
+    const w = box.querySelector(".oil-wait"); if (w) w.outerHTML = `<p class="error">${e.code === 1 ? "위치 권한이 꺼져 있어요. 주소창 왼쪽 자물쇠(🔒) → 위치 → 허용으로 바꿔 주세요." : "현재 위치를 가져오지 못했어요."} 아래 칸에 장소를 입력해도 돼요.</p>`;
+  }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+}
+async function oilByPlace() {
+  const q = document.getElementById("oilQ").value.trim(); if (!q) return;
+  let hit = null; try { hit = (await vwSearch(q, { lat: 35.1595, lng: 126.8526 }))[0]; } catch {}
+  if (!hit) { const b = document.getElementById("oilBox"); b.insertAdjacentHTML("afterbegin", `<p class="error">「${esc(q)}」을(를) 찾지 못했어요.</p>`); return; }
+  OIL.near = { lat: hit.lat, lng: hit.lng, name: hit.name, r: +(document.getElementById("oilR") || {}).value || 3000 };
+  OIL.area = "near"; oilChips(); oilRender();
+}
+function oilChips() {
+  const c = document.getElementById("oilCard"); if (!c) return;
+  c.querySelectorAll("[data-op]").forEach(b => b.classList.toggle("on", b.dataset.op === OIL.prod));
+  c.querySelectorAll("[data-oa]").forEach(b => b.classList.toggle("on", b.dataset.oa === OIL.area));
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  #oilCard .oil-chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;}
+  #oilCard .oil-chips button{border:1px solid var(--border);background:transparent;border-radius:18px;padding:6px 12px;font-size:13.5px;font-weight:700;cursor:pointer;color:inherit;font-family:inherit;}
+  #oilCard .oil-chips button.on{background:#1b64da;border-color:#1b64da;color:#fff;}
+  .oil-avg{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;}
+  .oil-avg>div{flex:1;min-width:110px;background:var(--card-2,#f5f7fb);border-radius:10px;padding:8px 10px;font-size:13px;}
+  .oil-avg span:first-child{display:block;color:#6b7684;font-size:12px;}
+  .oil-avg b{font-size:16px;}
+  .dn{color:#1b64da;} .up{color:#e03131;}
+  .oil-tt{font-weight:800;font-size:15px;margin:10px 0 4px;}
+  .oil-list{list-style:none;margin:0;padding:0;}
+  .oil-list li{display:flex;gap:10px;align-items:center;padding:10px 4px;border-bottom:1px solid var(--border);cursor:pointer;}
+  .oil-list li:hover{background:rgba(27,100,218,.05);}
+  .oil-rk{width:24px;height:24px;border-radius:50%;background:#e9ecef;color:#495057;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+  .oil-rk.top{background:#2f9e44;color:#fff;}
+  .oil-mid{flex:1;min-width:0;} .oil-nm{font-weight:800;font-size:14.5px;display:flex;align-items:center;gap:5px;}
+  .oil-sub{font-size:12px;color:#6b7684;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .oil-dot{width:9px;height:9px;border-radius:50%;display:inline-block;flex-shrink:0;}
+  .oil-bd{display:inline-block;font-size:10.5px;border:1px solid #ced4da;border-radius:6px;padding:0 5px;margin:2px 3px 0 0;color:#495057;}
+  .oil-pr{text-align:right;flex-shrink:0;} .oil-pr b{font-size:18px;} .oil-pr small{font-size:12px;margin-left:1px;} .oil-pr div{font-size:11px;}
+  .oil-pill{display:inline-flex;align-items:center;gap:4px;transform:translate(-50%,-100%);background:#fff;border:1.5px solid #343a40;border-radius:12px;padding:2px 7px 2px 5px;font-size:12px;font-weight:800;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.3);color:#212529;position:relative;}
+  .oil-pill:after{content:"";position:absolute;left:50%;bottom:-6px;margin-left:-5px;border:5px solid transparent;border-top-color:#343a40;border-bottom:0;}
+  .oil-pill i{width:8px;height:8px;border-radius:50%;display:inline-block;}
+  .oil-pill.cheap{background:#2f9e44;border-color:#2f9e44;color:#fff;} .oil-pill.cheap:after{border-top-color:#2f9e44;}
+  .oil-pop{min-width:220px;} .oil-pop-h{display:flex;align-items:center;gap:6px;font-size:14.5px;}
+  .oil-tb{width:100%;border-collapse:collapse;margin:4px 0;font-size:13px;} .oil-tb td{padding:3px 2px;border-bottom:1px solid #f1f3f5;} .oil-tb td:nth-child(2),.oil-tb td:nth-child(3){text-align:right;}
+  .oil-tb tr.on td{background:#e7f5ff;}
+  .oil-pop-b{display:flex;gap:6px;margin-top:6px;} .oil-pop-b .btn{flex:1;padding:6px;font-size:13px;text-align:center;text-decoration:none;}
+  .oil-toast{position:absolute;left:50%;top:10px;transform:translateX(-50%);z-index:1000;background:rgba(33,37,41,.88);color:#fff;font-size:12.5px;padding:6px 12px;border-radius:16px;pointer-events:none;transition:opacity .3s;white-space:nowrap;}
+  `;
+  document.head.appendChild(st);
+  // 「⛽ 주유소」 화면 맨 위에 최저가 카드
+  const sec = document.getElementById("tab-gas");
+  if (sec && !document.getElementById("oilCard")) {
+    const card = document.createElement("div");
+    card.className = "card"; card.id = "oilCard";
+    card.innerHTML = `<h2 style="margin-top:0;font-size:18px;">⛽ 주유소 최저가 <span class="muted" style="font-size:12px;font-weight:600;">오피넷(한국석유공사)</span></h2>
+      <div class="oil-chips">${Object.entries(OIL_PROD).map(([k, v]) => `<button type="button" data-op="${k}">${v}</button>`).join("")}</div>
+      <div class="oil-chips"><button type="button" data-oa="all">광주 전체</button>${Object.entries(OIL_GU).map(([k, v]) => `<button type="button" data-oa="${k}">${v}</button>`).join("")}<button type="button" data-oa="near">📍 내 주변</button></div>
+      <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px;">
+        <input id="oilQ" class="grow" placeholder="장소 주변 싼 곳 (예: 상무지구, 광주송정역)" style="min-width:170px;" />
+        <select id="oilR"><option value="1000">1km</option><option value="2000">2km</option><option value="3000" selected>3km</option><option value="5000">5km</option></select>
+        <button class="btn secondary" type="button" id="oilGo">검색</button>
+      </div>
+      <div id="oilBox" style="margin-top:6px;"></div>
+      <div id="oilMap" style="height:380px;border-radius:10px;border:1px solid var(--border);margin-top:10px;z-index:0;"></div>`;
+    sec.prepend(card);
+    card.querySelectorAll("[data-op]").forEach(b => b.onclick = () => { OIL.prod = b.dataset.op; oilChips(); oilRender(); oilLayerRefreshAll(); });
+    card.querySelectorAll("[data-oa]").forEach(b => b.onclick = () => {
+      if (b.dataset.oa === "near") { if (OIL.near) { OIL.area = "near"; oilChips(); oilRender(); } else oilNearMe(); return; }
+      OIL.area = b.dataset.oa; oilChips(); oilRender();
+    });
+    card.querySelector("#oilGo").onclick = oilByPlace;
+    card.querySelector("#oilQ").addEventListener("keydown", e => { if (e.key === "Enter") oilByPlace(); });
+    card.querySelector("#oilR").onchange = e => { if (OIL.near) { OIL.near.r = +e.target.value; if (OIL.area === "near") oilRender(); } };
+    oilChips();
+    const open = () => { oilLoad().then(() => oilRender()); };
+    document.querySelectorAll('.tab-btn[data-tab="tab-gas"]').forEach(b => { b.textContent = "⛽ 주유소 최저가"; b.addEventListener("click", open); });
+    if (!sec.classList.contains("hidden")) open();
+  }
+  // 지도·길찾기 메뉴에 다시 넣기
+  try {
+    const g = MAIN_NAV.find(x => x.k === "map");
+    if (g && !g.subs.some(s => s[0] === "tab-gas")) g.subs.push(["tab-gas", "⛽ 주유소 최저가"]);
+    const act = document.querySelector(".tab-btn.active"), sub = document.getElementById("subNav");
+    if (g && sub && act && g.subs.some(s => s[0] === act.dataset.tab))
+      sub.innerHTML = g.subs.map(([id, label]) => `<button type="button" class="sn${id === act.dataset.tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("");
+  } catch {}
+})();
+
+// 🗺 모든 지도: 왼쪽 도구 「유가」 → 보이는 지역 주유소 가격표
+function oilLayerRefreshAll() { (window.__gjMaps || []).forEach(m => { try { if (m.__oil && m.__oil.on) m.__oil.refresh(); } catch {} }); }
+function oilAttach(m) {
+  if (!m || m.__oil) return;
+  const c = m.getContainer(); if (!c || c.id === "oilMap") return;
+  const bar = c.querySelector(".mt-bar"); if (!bar) return;
+  const S = m.__oil = { on: false, layer: L.layerGroup(), box: null, tt: null };
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "mt-btn mt-oil"; b.title = "주유소 가격 보기/끄기 (오피넷)";
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v15M3 20h12M7 8h4"/><path d="M14 10h2a2 2 0 0 1 2 2v4a1.5 1.5 0 0 0 3 0V8l-3-3"/></svg><span>유가</span>`;
+  const cc = bar.querySelector(".mt-cctv");
+  if (cc && cc.nextSibling) bar.insertBefore(b, cc.nextSibling); else bar.appendChild(b);
+  const toast = t => {
+    if (!S.box) { S.box = document.createElement("div"); S.box.className = "oil-toast"; c.appendChild(S.box); }
+    S.box.textContent = t; S.box.style.opacity = 1; clearTimeout(S.tt); S.tt = setTimeout(() => { if (S.box) S.box.style.opacity = 0; }, 3500);
+  };
+  S.refresh = async () => {
+    if (!S.on) return;
+    await oilLoad();
+    if (!S.on) return;
+    S.layer.clearLayers();
+    if (!OIL.data) { toast("⛽ 주유소 가격을 불러오지 못했어요"); return; }
+    const z = m.getZoom(), bb = m.getBounds().pad(0.1), prod = OIL.prod;
+    if (z < 11) { toast("⛽ 지도를 조금 더 확대하면 주유소 가격이 보여요"); return; }
+    const vis = [...OIL.byId.values()].filter(s => s.pr[prod] && bb.contains([s.lat, s.lng])).sort((a, b2) => a.pr[prod] - b2.pr[prod]);
+    const show = vis.slice(0, z >= 15 ? 120 : z >= 13 ? 60 : 30);
+    const min = show.length ? show[0].pr[prod] : 0;
+    show.forEach((s, i) => L.marker([s.lat, s.lng], { icon: oilPill(s, s.pr[prod] === min || i < 3), zIndexOffset: 900 - i }).bindPopup(() => oilPopupHtml(s), { maxWidth: 300 }).addTo(S.layer));
+    toast(vis.length ? `⛽ ${OIL_PROD[prod]} · 이 지역 최저 ${min.toLocaleString()}원 · ${vis.length}곳 (초록 = 가장 싼 곳)` : "⛽ 이 지역에는 주유소 가격 자료가 없어요");
+  };
+  let mt = null; const onMove = () => { clearTimeout(mt); mt = setTimeout(S.refresh, 400); };
+  L.DomEvent.on(b, "click", e => {
+    L.DomEvent.stop(e);
+    S.on = !S.on; b.classList.toggle("on", S.on);
+    if (S.on) { S.layer.addTo(m); m.on("moveend", onMove); toast("⛽ 주유소 가격 불러오는 중…"); S.refresh(); }
+    else { m.off("moveend", onMove); S.layer.clearLayers(); m.removeLayer(S.layer); if (S.box) S.box.style.opacity = 0; }
+  });
+}
+(() => {
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); setTimeout(() => { try { oilAttach(m); } catch {} }, 30); return out; };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { oilAttach(m); } catch {} });
+  sweep(); setTimeout(sweep, 2500);
+})();
