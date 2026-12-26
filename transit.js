@@ -12641,3 +12641,185 @@ function oilChipUpdate(m) {
   document.head.appendChild(st);
   setTimeout(oilBannerRender, 800);
 })();
+
+// 🛣 한국도로공사 실시간 고속도로 정체 (data.ex.co.kr)
+//  - 정체 구간(trafficAmountByCongest): 노선·구간(콘존)·방향·속도·교통량·소통등급, 몇 분마다 갱신
+//  - 구간 위치는 도로공사 영업소(IC) 위치 자료(locationinfoUnit)로 찾아 지도에 그려요 (없으면 브이월드 검색)
+//  - 모든 지도 「교통」을 켜면 고속도로 정체 구간도 함께 표시 · 「🚦 교통·주차」 화면에 정체 목록(광주·전남 먼저)
+//  - 인증키는 암호화해서 넣었고, 로그인해야 풀려요 (사이트 파일에 키 그대로 없음)
+const EX_ENC = { salt: "DZsWqclzWaxr9HgnPipxng==", iv: "etGwBJxX+Zej6zAW", ct: "mSdyGAbKvlJ+LYMrwtzQTRd7EWuH8ShEFDY=", iter: 100000 };
+let exKeyCache = "";
+async function exKey() {
+  if (exKeyCache) return exKeyCache;
+  const pass = getEncodedServiceKey();
+  if (!pass) throw new Error("로그인한 뒤에 볼 수 있어요");
+  const enc = new TextEncoder(), b = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const base = await crypto.subtle.importKey("raw", enc.encode(pass), "PBKDF2", false, ["deriveKey"]);
+  const k = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b(EX_ENC.salt), iterations: EX_ENC.iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  exKeyCache = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b(EX_ENC.iv) }, k, b(EX_ENC.ct)));
+  return exKeyCache;
+}
+const EXC = { at: 0, p: null, list: [], units: null, unitsP: null, geo: new Map() };
+const EX_GRADE = { "1": ["원활", "#12b886"], "2": ["서행", "#fd7e14"], "3": ["정체", "#e03131"] };
+const exNorm = s => String(s || "").replace(/\(.*?\)/g, "").replace(/\s+/g, "").replace(/(나들목|분기점|요금소|휴게소|영업소|IC|JC|TG|IC$|JCT)$/i, "").trim();
+async function exUnits() {
+  if (EXC.units) return EXC.units;
+  if (EXC.unitsP) return EXC.unitsP;
+  EXC.unitsP = (async () => {
+    let list = null;
+    try { list = await gjStore.get("ex:units", 7 * 864e5); } catch {}
+    if (!Array.isArray(list) || !list.length) {
+      const k = await exKey(); list = [];
+      for (let p = 1; p <= 10; p++) {
+        const j = await (await fetch(`https://data.ex.co.kr/openapi/locationinfo/locationinfoUnit?numOfRows=99&pageNo=${p}&key=${k}&type=json`)).json();
+        if (!j.list || !j.list.length) break;
+        j.list.forEach(x => { if (+x.yValue && +x.xValue) list.push([exNorm(x.unitName), +(+x.yValue).toFixed(6), +(+x.xValue).toFixed(6), String(x.routeName || "")]); });
+        if (j.list.length < 99) break;
+      }
+      if (list.length) try { gjStore.set("ex:units", list); } catch {}
+    }
+    EXC.units = list;
+    return list;
+  })().catch(() => { EXC.unitsP = null; return []; });
+  return EXC.unitsP;
+}
+// 구간 끝 이름(예: "서광주IC") → 위치
+async function exPlace(name, routeName) {
+  const n = exNorm(name); if (!n) return null;
+  if (EXC.geo.has(n)) return EXC.geo.get(n);
+  const units = await exUnits();
+  const rn = String(routeName || "").replace(/\(.*?\)|선$/g, "");
+  let hit = units.filter(u => u[0] === n);
+  if (hit.length > 1 && rn) hit = hit.filter(u => u[3].replace(/선.*$/, "").startsWith(rn.slice(0, 2))).concat(hit).slice(0, 1);
+  let pt = hit.length ? { lat: hit[0][1], lng: hit[0][2] } : null;
+  if (!pt) {
+    try {
+      const k = "ex:geo:" + n, c = await gjStore.get(k, 30 * 864e5);
+      if (c && c.lat) pt = c;
+      else {
+        const r = (await vwSearch(`${n}${/JC|분기점/i.test(name) ? "분기점" : "IC"}`, null)) || [];
+        const f = r.find(x => /고속|IC|JC|분기점|나들목|요금소|톨게이트|교차로/.test(`${x.name} ${x.cat}`)) || r[0];
+        if (f && f.lat) { pt = { lat: f.lat, lng: f.lng }; gjStore.set(k, pt); }
+      }
+    } catch {}
+  }
+  EXC.geo.set(n, pt);
+  return pt;
+}
+async function exFetch(force) {
+  if (!force && EXC.p && Date.now() - EXC.at < 120000) return EXC.p;
+  EXC.at = Date.now();
+  EXC.p = (async () => {
+    const k = await exKey();
+    const j = await (await fetch(`https://data.ex.co.kr/openapi/odtraffic/trafficAmountByCongest?key=${k}&type=json`)).json();
+    const raw = Array.isArray(j.list) ? j.list : [];
+    const list = await Promise.all(raw.map(async x => {
+      const [a, b] = String(x.conzoneName || "").split(/\s*-\s*/);
+      const pa = await exPlace(a, x.routeName), pb = b ? await exPlace(b, x.routeName) : null;
+      const from = x.updownTypeCode === "S" ? b : a, to = x.updownTypeCode === "S" ? a : b;
+      return { id: x.conzoneId + x.updownTypeCode, route: String(x.routeName || "").trim(), routeNo: x.routeNo, zone: x.conzoneName, from: from || a, to: to || "", dir: x.updownTypeCode,
+        speed: +x.speed || 0, amount: +x.trafficAmout || 0, share: +x.shareRatio || 0, grade: String(x.grade || ""), date: x.stdDate, hour: x.stdHour, pa, pb };
+    }));
+    EXC.list = list;
+    return list;
+  })().catch(e => { EXC.at = 0; EXC.err = String(e.message || e); return []; });
+  return EXC.p;
+}
+const exNear = x => { const p = x.pa || x.pb; return p && p.lat > 34.3 && p.lat < 35.8 && p.lng > 126.0 && p.lng < 127.9; }; // 광주·전남·전북 남부 주변
+const exTime = x => x && x.hour ? `${String(x.hour).slice(0, 2)}:${String(x.hour).slice(2, 4)}` : "";
+function exPopup(x) {
+  const [gn, gc] = EX_GRADE[x.grade] || ["-", "#868e96"];
+  return `<div style="min-width:210px"><div style="font-weight:800;font-size:14px;">🛣 ${esc(x.route)}</div>
+    <div style="font-size:13px;margin:2px 0 4px;">${esc(x.from)} → ${esc(x.to)}</div>
+    <div><span style="background:${gc};color:#fff;border-radius:8px;padding:1px 8px;font-weight:800;font-size:12.5px;">${gn}</span> <b style="font-size:15px;">${x.speed}km/h</b></div>
+    <div class="muted" style="font-size:12px;margin-top:4px;">교통량 ${x.amount}대 · 점유율 ${x.share}% · ${exTime(x)} 기준<br>제공: 한국도로공사 (구간 선은 IC 사이를 이은 대략 위치)</div></div>`;
+}
+function exDraw(m, list) {
+  if (!m._exg) m._exg = L.layerGroup().addTo(m);
+  else if (!m.hasLayer(m._exg)) m._exg.addTo(m);
+  m._exg.clearLayers();
+  list.forEach(x => {
+    const [, gc] = EX_GRADE[x.grade] || ["", "#e03131"];
+    if (x.pa && x.pb) {
+      const off = x.dir === "S" ? 0.0006 : -0.0006;
+      const ln = L.polyline([[x.pa.lat + off, x.pa.lng + off], [x.pb.lat + off, x.pb.lng + off]], { color: gc, weight: 7, opacity: .8, dashArray: "10 6", lineCap: "round" }).bindPopup(() => exPopup(x));
+      ln.addTo(m._exg);
+    }
+    const p = x.pa && x.pb ? { lat: (x.pa.lat + x.pb.lat) / 2, lng: (x.pa.lng + x.pb.lng) / 2 } : (x.pa || x.pb);
+    if (p) L.marker([p.lat, p.lng], { icon: L.divIcon({ className: "", iconSize: null, iconAnchor: [0, 0], html: `<div class="ex-badge" style="background:${gc}">🛣 ${x.speed}km/h</div>` }), zIndexOffset: 800 })
+      .bindPopup(() => exPopup(x)).addTo(m._exg);
+  });
+}
+// 「교통」을 켜면 고속도로 정체도 함께
+(() => {
+  const r0 = trRefresh;
+  trRefresh = function (m) {
+    const out = r0.apply(this, arguments);
+    try { if (m && m._tr && m._tr.on) exFetch().then(list => { if (m._tr && m._tr.on) exDraw(m, list); }); } catch {}
+    return out;
+  };
+  const t0 = trToggle;
+  trToggle = function (m) {
+    const out = t0.apply(this, arguments);
+    try { if (m && m._tr && !m._tr.on && m._exg) m._exg.clearLayers(); } catch {}
+    return out;
+  };
+})();
+// 「🚦 교통·주차」 화면: 고속도로 정체 목록
+function exCardRender() {
+  const box = document.getElementById("exBox"); if (!box) return;
+  box.innerHTML = `<p class="muted">고속도로 정체 정보를 불러오는 중…</p>`;
+  exFetch(true).then(list => {
+    if (!list.length) { box.innerHTML = EXC.err ? `<p class="error">불러오지 못했어요: ${esc(EXC.err)}</p>` : `<p class="ok" style="font-weight:700;">✅ 지금 전국 고속도로에 정체 구간이 없어요.</p>`; return; }
+    const near = list.filter(exNear), far = list.filter(x => !exNear(x));
+    const sortF = (a, b) => (+b.grade - +a.grade) || a.speed - b.speed;
+    const item = x => {
+      const [gn, gc] = EX_GRADE[x.grade] || ["-", "#868e96"];
+      return `<li data-ex="${esc(x.id)}"><span class="ex-g" style="background:${gc}">${gn}</span><div class="ex-m"><b>${esc(x.route)}</b><span>${esc(x.from)} → ${esc(x.to)}</span></div><div class="ex-s"><b>${x.speed}</b><small>km/h</small></div></li>`;
+    };
+    box.innerHTML = `<div class="ex-sum">지금 정체·서행 구간 <b>${list.length}곳</b> (광주·전남 주변 ${near.length}곳) · ${exTime(list[0])} 기준</div>
+      ${near.length ? `<div class="ex-h">📍 광주·전남 주변</div><ol class="ex-list">${near.sort(sortF).map(item).join("")}</ol>` : `<p class="ok" style="font-weight:700;margin:6px 0;">✅ 광주·전남 주변 고속도로는 지금 막히는 곳이 없어요.</p>`}
+      ${far.length ? `<details ${near.length ? "" : "open"}><summary class="ex-h">🇰🇷 전국 (${far.length}곳)</summary><ol class="ex-list">${far.sort(sortF).map(item).join("")}</ol></details>` : ""}
+      <p class="muted" style="font-size:12px;margin-top:6px;">목록을 누르면 지도에서 보여 줘요 · 모든 지도에서 「교통」을 켜면 고속도로 정체도 함께 나와요 · 제공: 한국도로공사</p>`;
+    box.querySelectorAll("[data-ex]").forEach(li => li.onclick = () => {
+      const x = list.find(y => y.id === li.dataset.ex); if (!x) return;
+      const m = typeof citsState !== "undefined" && citsState.map; const p = x.pa && x.pb ? null : (x.pa || x.pb);
+      if (!m) return;
+      exDraw(m, list);
+      if (x.pa && x.pb) m.fitBounds([[x.pa.lat, x.pa.lng], [x.pb.lat, x.pb.lng]], { padding: [50, 50], maxZoom: 14 });
+      else if (p) m.setView([p.lat, p.lng], 13);
+      else return;
+      m.getContainer().scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => L.popup().setLatLng(x.pa && x.pb ? [(x.pa.lat + x.pb.lat) / 2, (x.pa.lng + x.pb.lng) / 2] : [p.lat, p.lng]).setContent(exPopup(x)).openOn(m), 400);
+    });
+  });
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .ex-badge{display:inline-block;transform:translate(-50%,-50%);color:#fff;font-size:11.5px;font-weight:800;border-radius:10px;padding:2px 7px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.35);border:1.5px solid #fff;}
+  .ex-sum{font-size:14px;margin:4px 0 6px;} .ex-sum b{color:#e03131;}
+  .ex-h{font-weight:800;font-size:14px;margin:8px 0 4px;cursor:pointer;}
+  .ex-list{list-style:none;margin:0;padding:0;}
+  .ex-list li{display:flex;align-items:center;gap:10px;padding:9px 4px;border-bottom:1px solid var(--border);cursor:pointer;}
+  .ex-list li:hover{background:rgba(224,49,49,.05);}
+  .ex-g{flex:0 0 auto;color:#fff;font-size:12px;font-weight:800;border-radius:8px;padding:3px 8px;}
+  .ex-m{flex:1;min-width:0;} .ex-m b{display:block;font-size:14px;} .ex-m span{display:block;font-size:12.5px;color:#4e5968;}
+  .ex-s{text-align:right;} .ex-s b{font-size:18px;} .ex-s small{font-size:11px;margin-left:1px;}
+  `;
+  document.head.appendChild(st);
+  const sec = document.getElementById("tab-cits");
+  if (sec && !document.getElementById("exCard")) {
+    const card = document.createElement("div");
+    card.className = "card"; card.id = "exCard";
+    card.innerHTML = `<h2 style="margin-top:0;font-size:18px;">🛣 고속도로 실시간 정체 <span class="muted" style="font-size:12px;font-weight:600;">한국도로공사</span>
+      <button type="button" class="btn secondary" id="exRe" style="float:right;padding:4px 10px;font-size:13px;">↻ 새로고침</button></h2><div id="exBox"></div>`;
+    const first = sec.querySelector(".card");
+    if (first) first.after(card); else sec.prepend(card);
+    card.querySelector("#exRe").onclick = exCardRender;
+    let done = false;
+    const open = () => { if (!done) { done = true; exCardRender(); } };
+    document.querySelectorAll('.tab-btn[data-tab="tab-cits"]').forEach(b => b.addEventListener("click", open));
+    if (!sec.classList.contains("hidden")) open();
+  }
+})();
