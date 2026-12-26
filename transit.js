@@ -11987,6 +11987,9 @@ function cctvFull(c, pop) {
   const st = document.createElement("style");
   st.textContent = `
   .nv-cpop-v{touch-action:manipulation;}
+  /* 영상 카드 오른쪽(전체화면 버튼)이 잘리지 않게: 카드와 바깥 틀의 폭을 똑같이 */
+  .leaflet-popup-content-wrapper:has(.nv-cpop),.leaflet-popup-content:has(.nv-cpop){width:min(330px, calc(100vw - 56px)) !important;min-width:0 !important;max-width:none !important;box-sizing:border-box;}
+  .leaflet-popup-content .nv-cpop{width:100% !important;box-sizing:border-box;}
   .nv-cpop-acts{display:flex;gap:8px;padding:8px 10px 0;}
   .nv-cpop-acts button{flex:1;min-height:48px;display:flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;border:1.5px solid #ced4da;background:#fff;color:#212529;font:inherit;font-size:15px;font-weight:800;cursor:pointer;touch-action:manipulation;white-space:nowrap;}
   .nv-cpop-acts .cctv-big{background:#1b64da;border-color:#1b64da;color:#fff;}
