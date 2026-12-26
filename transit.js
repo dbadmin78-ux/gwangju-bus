@@ -12492,3 +12492,152 @@ function srchRouteBar() {
   const sweep = () => (window.__gjMaps || []).forEach(auto);
   setTimeout(sweep, 3000); setTimeout(sweep, 6000);
 })();
+
+// ⛽ 최저가 주유소 쉽게 찾기
+//  - 맨 위 큰 메뉴에 「⛽ 주유소」 추가 (한 번에 최저가 화면으로)
+//  - 첫 화면(버스 검색) 위에 「오늘 광주 휘발유 최저가 ○원」 띠 → 누르면 최저가 화면
+//  - 최저가 화면 맨 위에 「🏆 가장 싼 곳」 큰 카드 + 50L 넣으면 평균보다 얼마 아끼는지 + 바로 길찾기
+//  - 「📍 내 주변 최저가」 큰 버튼 (누르면 내 위치 3km 안 가장 싼 곳)
+//  - 유가 가격표가 켜진 지도 아래쪽에 「⛽ 이 지역 최저가 ○원 ›」 단추 → 누르면 그 주유소로 이동
+function oilCheapest(list, prod) { return list.filter(s => s.pr[prod]).sort((a, b) => a.pr[prod] - b.pr[prod])[0] || null; }
+function oilSave50(s, prod, area) {
+  const avg = oilAvgOf(prod, area || oilGuOf(s));
+  return avg ? Math.round((avg - s.pr[prod]) * 50) : 0;
+}
+function oilHeroHtml() {
+  if (!OIL.data) return "";
+  const prod = OIL.prod, list = oilList();
+  if (!list.length) return "";
+  const top = list[0].s, d = list[0].d, [bn, bc] = oilBrand(top.b);
+  const area = OIL_GU[OIL.area] ? OIL.area : "", save = oilSave50(top, prod, area);
+  const where = OIL.area === "near" ? `${esc(OIL.near ? OIL.near.name : "내 주변")} 근처` : OIL.area === "all" ? "광주 전체" : OIL_GU[OIL.area];
+  return `<div class="oil-hero">
+    <div class="oil-hero-l"><div class="oil-hero-k">🏆 ${where}에서 가장 싼 ${OIL_PROD[prod]}</div>
+      <div class="oil-hero-n"><span class="oil-dot" style="background:${bc}"></span>${esc(top.n)}</div>
+      <div class="oil-hero-s">${esc(bn)}${d != null ? ` · ${d < 1000 ? Math.round(d) + "m" : (d / 1000).toFixed(1) + "km"}` : ""}${top.a ? " · " + esc(top.a.replace(/^(전남광주통합특별시|전남광주|광주광역시)\s*/, "")) : ""}</div>
+      ${save > 0 ? `<div class="oil-hero-save">50L 넣으면 평균보다 약 <b>${save.toLocaleString()}원</b> 아껴요</div>` : ""}</div>
+    <div class="oil-hero-r"><div class="oil-hero-p">${top.pr[prod].toLocaleString()}<small>원</small></div>
+      <button type="button" class="oil-hero-go" onclick="oilRoute('${top.id}')">🧭 길찾기</button>
+      <button type="button" class="oil-hero-map" onclick="oilFocus('${top.id}')">🗺 지도</button></div></div>`;
+}
+// 최저가 화면: 결과 위에 큰 카드
+(() => {
+  const r0 = oilRender;
+  oilRender = function () {
+    const out = r0.apply(this, arguments);
+    const box = document.getElementById("oilBox");
+    if (box && OIL.data) {
+      const avg = box.querySelector(".oil-avg");
+      const h = oilHeroHtml();
+      if (h && avg) avg.insertAdjacentHTML("afterend", h);
+    }
+    return out;
+  };
+  const card = document.getElementById("oilCard");
+  if (card && !card.querySelector(".oil-nearbig")) {
+    const chips = card.querySelectorAll(".oil-chips")[1];
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.className = "oil-nearbig"; btn.innerHTML = "📍 내 주변 최저가 찾기 <small>(내 위치 3km 안)</small>";
+    btn.onclick = () => { const r = document.getElementById("oilR"); if (r) r.value = r.value || "3000"; oilLoad().then(() => oilNearMe()); };
+    if (chips) chips.after(btn);
+  }
+})();
+// 맨 위 큰 메뉴에 「⛽ 주유소」
+(() => {
+  try {
+    const mapG = MAIN_NAV.find(x => x.k === "map");
+    if (mapG) mapG.subs = mapG.subs.filter(s => s[0] !== "tab-gas");
+    if (!MAIN_NAV.some(x => x.k === "oil")) MAIN_NAV.splice(Math.max(1, MAIN_NAV.findIndex(x => x.k === "map") + 1), 0, { k: "oil", ic: "⛽", t: "주유소", d: "최저가·내 주변 싼 곳", subs: [["tab-gas", "⛽ 주유소 최저가"]] });
+    const nav = document.getElementById("mainNav");
+    if (nav && !nav.querySelector('[data-g="oil"]')) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "mn"; b.dataset.g = "oil";
+      b.innerHTML = `<span class="i">⛽</span><span class="t">주유소</span><span class="d">최저가·내 주변 싼 곳</span>`;
+      const after = nav.querySelector('[data-g="map"]');
+      if (after) after.after(b); else nav.appendChild(b);
+      const paintOil = on => {
+        if (on) {
+          nav.querySelectorAll(".mn").forEach(x => x.classList.toggle("on", x === b));
+          const sub = document.getElementById("subNav"); if (sub) sub.innerHTML = "";
+        } else b.classList.remove("on");
+      };
+      document.querySelectorAll(".tab-btn[data-tab]").forEach(t => t.addEventListener("click", () => setTimeout(() => paintOil(t.dataset.tab === "tab-gas"), 0)));
+      if (document.querySelector('.tab-btn.active[data-tab="tab-gas"]')) paintOil(true);
+    }
+  } catch {}
+})();
+// 첫 화면 띠: 오늘 최저가
+function oilBannerRender() {
+  const easy = document.getElementById("tab-easy"); if (!easy) return;
+  let bn = document.getElementById("oilBanner");
+  if (!bn) {
+    bn = document.createElement("button");
+    bn.type = "button"; bn.id = "oilBanner";
+    bn.onclick = () => { OIL.area = "all"; OIL.prod = "B027"; const t = document.querySelector('.tab-btn[data-tab="tab-gas"]'); if (t) t.click(); try { oilChips(); oilRender(); } catch {} };
+    easy.prepend(bn);
+  }
+  oilLoad().then(() => {
+    if (!OIL.data) { bn.style.display = "none"; return; }
+    const all = [...OIL.byId.values()], g = oilCheapest(all.filter(s => oilGuOf(s)), "B027"), d = oilCheapest(all.filter(s => oilGuOf(s)), "D047");
+    if (!g) { bn.style.display = "none"; return; }
+    bn.style.display = "";
+    bn.innerHTML = `<span class="ob-i">⛽</span><span class="ob-t"><b>오늘 광주 최저가</b> 휘발유 <em>${g.pr.B027.toLocaleString()}원</em>${d ? ` · 경유 <em>${d.pr.D047.toLocaleString()}원</em>` : ""}<small>${esc(g.n)} 등 · 기준 ${oilTime()}</small></span><span class="ob-a">›</span>`;
+  });
+}
+// 지도 아래 「이 지역 최저가」 단추
+function oilChipUpdate(m) {
+  const S = m.__oil; if (!S) return;
+  const c = m.getContainer();
+  let chip = c.querySelector(".oil-best");
+  if (!S.on || !OIL.data || m.getZoom() < 11) { if (chip) chip.style.display = "none"; return; }
+  const bb = m.getBounds(), prod = OIL.prod;
+  const best = oilCheapest([...OIL.byId.values()].filter(s => bb.contains([s.lat, s.lng])), prod);
+  if (!best) { if (chip) chip.style.display = "none"; return; }
+  if (!chip) {
+    chip = document.createElement("button"); chip.type = "button"; chip.className = "oil-best";
+    L.DomEvent.disableClickPropagation(chip);
+    c.appendChild(chip);
+  }
+  chip.style.display = "";
+  chip.innerHTML = `⛽ 이 지역 ${OIL_PROD[prod]} 최저가 <b>${best.pr[prod].toLocaleString()}원</b> · ${esc(best.n.length > 12 ? best.n.slice(0, 12) + "…" : best.n)} ›`;
+  chip.onclick = e => {
+    e.stopPropagation();
+    m.setView([best.lat, best.lng], Math.max(m.getZoom(), 16));
+    setTimeout(() => L.popup({ maxWidth: 300, offset: [0, -22] }).setLatLng([best.lat, best.lng]).setContent(oilPopupHtml(best)).openOn(m), 350);
+  };
+}
+(() => {
+  const wrap = m => {
+    const S = m && m.__oil; if (!S || S.__chipWrap || !S.refresh) return;
+    S.__chipWrap = true;
+    const r0 = S.refresh;
+    S.refresh = async function () { const out = await r0.apply(this, arguments); try { oilChipUpdate(m); } catch {} return out; };
+    m.getContainer().addEventListener("click", e => { if (e.target.closest(".mt-oil")) setTimeout(() => oilChipUpdate(m), 50); }, false);
+  };
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); setTimeout(() => wrap(m), 100); return out; };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { wrap(m); try { if (m.__oil && m.__oil.on) oilChipUpdate(m); } catch {} });
+  sweep(); setTimeout(sweep, 2500); setTimeout(sweep, 7000);
+  const st = document.createElement("style");
+  st.textContent = `
+  #mainNav{grid-template-columns:repeat(6,1fr) !important;}
+  @media (max-width:560px){ #mainNav{grid-template-columns:repeat(6,1fr) !important;gap:4px !important;} #mainNav .mn{padding:9px 1px 7px !important;} #mainNav .mn .t{font-size:10.5px !important;} #mainNav .mn .i{font-size:20px !important;} }
+  .oil-hero{display:flex;gap:10px;align-items:stretch;background:linear-gradient(135deg,#ebfbee,#d3f9d8);border:1.5px solid #8ce99a;border-radius:16px;padding:12px 14px;margin:8px 0;}
+  .oil-hero-l{flex:1;min-width:0;} .oil-hero-k{font-size:12.5px;font-weight:800;color:#2b8a3e;}
+  .oil-hero-n{font-size:17px;font-weight:900;color:#191f28;display:flex;align-items:center;gap:6px;margin-top:2px;overflow-wrap:anywhere;}
+  .oil-hero-s{font-size:12px;color:#495057;margin-top:2px;} .oil-hero-save{font-size:12.5px;color:#2b8a3e;margin-top:4px;} .oil-hero-save b{font-weight:900;}
+  .oil-hero-r{flex:0 0 auto;display:flex;flex-direction:column;align-items:stretch;gap:5px;text-align:right;}
+  .oil-hero-p{font-size:26px;font-weight:900;color:#2b8a3e;line-height:1.1;} .oil-hero-p small{font-size:14px;}
+  .oil-hero-r button{border:none;border-radius:10px;padding:7px 10px;font-size:13px;font-weight:800;cursor:pointer;font-family:inherit;}
+  .oil-hero-go{background:#2f9e44;color:#fff;} .oil-hero-map{background:#fff;color:#2b8a3e;}
+  .oil-nearbig{display:block;width:100%;min-height:48px;border:none;border-radius:12px;background:#1b64da;color:#fff;font-size:15.5px;font-weight:800;cursor:pointer;font-family:inherit;margin:4px 0 6px;}
+  .oil-nearbig small{font-size:12px;font-weight:600;opacity:.85;}
+  #oilBanner{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:1.5px solid #8ce99a;background:linear-gradient(135deg,#ebfbee,#d3f9d8);border-radius:14px;padding:10px 12px;margin:0 0 10px;cursor:pointer;font-family:inherit;color:#191f28;}
+  #oilBanner .ob-i{font-size:24px;} #oilBanner .ob-t{flex:1;min-width:0;font-size:14px;} #oilBanner em{font-style:normal;font-weight:900;color:#2b8a3e;font-size:15.5px;}
+  #oilBanner small{display:block;font-size:11.5px;color:#495057;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} #oilBanner .ob-a{font-size:22px;color:#2b8a3e;font-weight:800;}
+  .oil-best{position:absolute;left:50%;bottom:26px;transform:translateX(-50%);z-index:1000;border:none;border-radius:20px;background:#2f9e44;color:#fff;font-size:13px;font-weight:700;padding:8px 14px;box-shadow:0 2px 10px rgba(0,0,0,.3);cursor:pointer;font-family:inherit;white-space:nowrap;max-width:calc(100% - 120px);overflow:hidden;text-overflow:ellipsis;}
+  .oil-best b{font-weight:900;}
+  `;
+  document.head.appendChild(st);
+  setTimeout(oilBannerRender, 800);
+})();
