@@ -13302,3 +13302,171 @@ function tcsRender() {
   const t0 = mapTapInfo;
   mapTapInfo = function () { if (Date.now() - lastUi < 700) return; return t0.apply(this, arguments); };
 })();
+
+// 🎤 음성으로 출발지·도착지 지정 (지도 검색 · 길찾기) + 지도 검색 「🕘 최근 길찾기」를 길찾기 화면처럼 목록으로
+//  - 칸 옆 🎤를 누르고 장소 이름을 말하면 찾아서 바로 지정 (예: "광주송정역")
+//  - 「🎤 말로 길찾기」: "광주송정역에서 전남대까지"처럼 말하면 출발·도착을 한 번에
+//  - 크롬(안드로이드·PC)·사파리(아이폰) 등 음성 인식을 지원하는 브라우저에서만 보여요
+(() => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const HAS = !!SR;
+  let rec = null, busyBtn = null;
+  const toast = (t, ms = 3500) => {
+    let el = document.getElementById("micToast");
+    if (!el) { el = document.createElement("div"); el.id = "micToast"; document.body.appendChild(el); }
+    el.innerHTML = t; el.style.opacity = 1; clearTimeout(toast.t); toast.t = setTimeout(() => { el.style.opacity = 0; }, ms);
+  };
+  const stop = () => { try { if (rec) rec.abort(); } catch {} rec = null; if (busyBtn) busyBtn.classList.remove("on"); busyBtn = null; };
+  function listen(btn, onText) {
+    if (rec) { stop(); return; }
+    rec = new SR(); rec.lang = "ko-KR"; rec.interimResults = true; rec.maxAlternatives = 3; rec.continuous = false;
+    busyBtn = btn; if (btn) btn.classList.add("on");
+    let finalText = "";
+    toast("🎤 듣고 있어요… 장소 이름을 말해 주세요", 8000);
+    rec.onresult = e => {
+      let t = ""; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+      toast(`🎤 「${esc(t)}」`, 8000);
+      if (e.results[e.results.length - 1].isFinal) finalText = t;
+    };
+    rec.onerror = e => { const m = e.error === "not-allowed" || e.error === "service-not-allowed" ? "마이크 권한이 꺼져 있어요. 주소창 왼쪽 자물쇠(🔒) → 마이크 → 허용으로 바꿔 주세요." : e.error === "no-speech" ? "말소리가 들리지 않았어요. 🎤를 다시 눌러 주세요." : "음성을 알아듣지 못했어요. 다시 해 주세요."; toast("⚠️ " + m, 5000); };
+    rec.onend = () => { const t = finalText.trim().replace(/[.?!。]+$/, ""); stop(); if (t) onText(t); };
+    try { rec.start(); } catch { stop(); }
+  }
+  const clean = t => t.replace(/\s*(가는\s*길|가줘|가 줘|가자|안내해\s*줘|찾아\s*줘|해\s*줘|부탁해)\s*$/, "").replace(/^(출발지|출발|도착지|도착|목적지|경유지)\s*(는|은|를|을)?\s*/, "").trim();
+  async function findPlace(q) {
+    const m = (window.srchState && srchState.map) || planState.map, c = m ? m.getCenter() : { lat: 35.1595, lng: 126.8526 };
+    let r = [];
+    try { r = await vwSearch(q, { lat: c.lat, lng: c.lng }); } catch {}
+    if (!r.length) { const st = typeof searchStations === "function" && searchStations(q, 1)[0]; if (st && +st.LATITUDE) r = [{ lat: +st.LATITUDE, lng: +st.LONGITUDE, name: st.BUSSTOP_NAME }]; }
+    return r[0] || null;
+  }
+  async function setByVoice(w, text) {
+    const q = clean(text);
+    if (!q) return;
+    toast(`🔎 「${esc(q)}」 찾는 중…`);
+    const x = await findPlace(q);
+    if (!x) { toast(`⚠️ 「${esc(q)}」을(를) 찾지 못했어요. 다시 말하거나 글자로 써 주세요.`, 5000); return false; }
+    if (/^via\d+$/.test(w)) srbSet(w, x.lat, x.lng, x.name);
+    else if (document.querySelector('.tab-btn.active[data-tab="tab-msearch"]') && typeof srbSet === "function") srbSet(w, x.lat, x.lng, x.name);
+    else { planEnsureMap(); planSetPoint(w, { lat: x.lat, lng: x.lng }, x.name); const inp = document.getElementById(w === "start" ? "planStartText" : "planEndText"); if (inp) inp.value = x.name; }
+    toast(`✅ ${w === "start" ? "출발지" : w === "end" ? "도착지" : "경유지"}: <b>${esc(x.name)}</b>`);
+    return true;
+  }
+  // "A에서 B까지" → 출발·도착 한 번에
+  async function routeByVoice(text) {
+    const t = clean(text);
+    const m = t.match(/^(.+?)\s*에서\s*(.+?)\s*(까지)?$/);
+    if (!m) { toast(`⚠️ 「${esc(t)}」 — "광주송정역에서 전남대까지"처럼 말해 주세요.`, 5000); return; }
+    const a = m[1].trim(), b = m[2].trim();
+    // "충장로"처럼 이름이 「로」로 끝날 수도 있어 그대로 먼저 찾고, 없으면 「로·으로」를 떼고 찾아요
+    const findB = async () => {
+      if (!/(으로|로)$/.test(b)) return findPlace(b);
+      const bs = b.replace(/(으로|로)$/, "");
+      const [raw, cut] = await Promise.all([findPlace(b), findPlace(bs)]);
+      return (raw && raw.name && raw.name.replace(/\s/g, "").includes(b.replace(/\s/g, ""))) ? raw : (cut || raw);
+    };
+    const [pa, pb] = await Promise.all([findPlace(a), findB()]);
+    if (!pa || !pb) { toast(`⚠️ ${!pa ? `「${esc(a)}」` : ""}${!pa && !pb ? "·" : ""}${!pb ? `「${esc(b)}」` : ""}을(를) 찾지 못했어요.`, 5000); return; }
+    const inSrch = document.querySelector('.tab-btn.active[data-tab="tab-msearch"]');
+    planEnsureMap();
+    planSetPoint("start", { lat: pa.lat, lng: pa.lng }, pa.name);
+    planSetPoint("end", { lat: pb.lat, lng: pb.lng }, pb.name);
+    ["planStartText", "planEndText"].forEach((id, i) => { const inp = document.getElementById(id); if (inp) inp.value = i ? pb.name : pa.name; });
+    if (inSrch) { try { srchRouteBar(); const mm = srchState.map; mm.fitBounds([[pa.lat, pa.lng], [pb.lat, pb.lng]], { padding: [60, 60], maxZoom: 16 }); } catch {} }
+    toast(`✅ 출발 <b>${esc(pa.name)}</b> → 도착 <b>${esc(pb.name)}</b> · 「길찾기」를 누르세요`, 5000);
+  }
+  const micSvg = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+  // 지도 검색 칸에 🎤
+  const bar0 = srchRouteBar;
+  srchRouteBar = function () {
+    const out = bar0.apply(this, arguments);
+    const bar = document.getElementById("srchRoute"); if (!bar) return out;
+    if (HAS) bar.querySelectorAll(".srb-r[data-w]").forEach(r => {
+      const w = r.dataset.w, inn = r.querySelector(".srb-in");
+      if (!inn || r.querySelector(".srb-mic")) return;
+      inn.insertAdjacentHTML("afterend", `<button type="button" class="srb-mic" data-mic="${w}" title="음성으로 말하기">${micSvg}</button>`);
+    });
+    // 🕘 최근 길찾기: 길찾기 화면처럼 목록으로 (출발 → 도착 · 날짜 · 넣기 · 다시 찾기 · ✕)
+    const oldH = bar.querySelector(".srb-hist"); if (oldH) oldH.remove();
+    const hist = (typeof planHistLoad === "function" ? planHistLoad() : []);
+    if (hist.length) {
+      const d = t => { const x = new Date(t); return isNaN(x) ? "" : `${x.getMonth() + 1}/${x.getDate()}`; };
+      bar.insertAdjacentHTML("beforeend", `<div class="srb-hl"><div class="srb-hl-h"><b>🕘 최근 길찾기</b> <span class="muted">${hist.length}개</span><button type="button" data-hl="clear">전체 삭제</button></div>
+        <div class="srb-hl-list">${hist.map((x, k) => `<div class="srb-hl-r"><button type="button" class="srb-hl-n" data-hl="u${k}" title="출발·도착에 넣기"><span style="color:#03c75a;">●</span> ${esc(x.s.name)} <span class="muted">→</span> <span style="color:#e03131;">●</span> ${esc(x.e.name)} <small>${d(x.at)}</small></button>
+          <button type="button" class="srb-hl-go" data-hl="g${k}">다시 찾기</button><button type="button" class="srb-hl-x" data-hl="d${k}" title="지우기">✕</button></div>`).join("")}</div>
+        <div class="muted" style="font-size:11px;margin-top:4px;">이름을 누르면 출발·도착에 넣고, 「다시 찾기」를 누르면 바로 경로를 찾아요. 이 기기(브라우저)에만 저장돼요.</div></div>`);
+    }
+    if (!bar.__hl) {
+      bar.__hl = true;
+      bar.addEventListener("click", e => {
+        const b = e.target.closest("[data-hl]"); if (!b) return;
+        e.stopPropagation(); e.preventDefault();
+        const k = b.dataset.hl;
+        if (k === "clear") { if (!confirm("최근 길찾기 기록을 모두 지울까요?")) return; planHistStore([]); try { planHistoryRender(); } catch {} srchRouteBar(); return; }
+        const i = +k.slice(1), x = planHistLoad()[i]; if (!x && k[0] !== "d") return;
+        if (k[0] === "d") { const l = planHistLoad(); l.splice(i, 1); planHistStore(l); try { planHistoryRender(); } catch {} srchRouteBar(); return; }
+        try { srbPickEnd(); } catch {}
+        planEnsureMap(); planState.via = []; try { viaRender(); viaMarks(); } catch {}
+        planSetPoint("start", { lat: x.s.lat, lng: x.s.lng }, x.s.name);
+        planSetPoint("end", { lat: x.e.lat, lng: x.e.lng }, x.e.name);
+        srchRouteBar();
+        if (k[0] === "g") { try { srchGoPlan(); } catch {} return; }
+        const m = window.srchState && srchState.map; if (m) m.fitBounds([[x.s.lat, x.s.lng], [x.e.lat, x.e.lng]], { padding: [60, 60], maxZoom: 16 });
+      }, true);
+    }
+    const acts = bar.querySelector(".srb-acts");
+    if (HAS && acts && !acts.querySelector("[data-micr]")) acts.insertAdjacentHTML("beforeend", `<button type="button" data-micr="1" class="srb-micr">🎤 말로 길찾기</button>`);
+    if (!bar.__mic) {
+      bar.__mic = true;
+      bar.addEventListener("click", e => {
+        const b = e.target.closest("[data-mic],[data-micr]"); if (!b) return;
+        e.stopPropagation(); e.preventDefault();
+        if (b.dataset.micr) listen(b, routeByVoice); else listen(b, t => setByVoice(b.dataset.mic, t));
+      }, true);
+    }
+    return out;
+  };
+  // 길찾기 화면 칸에 🎤
+  const addPlanMics = () => {
+    [["planStartText", "start"], ["planEndText", "end"]].forEach(([id, w]) => {
+      const inp = document.getElementById(id); if (!inp || inp.__mic) return;
+      inp.__mic = true;
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "plan-mic"; b.title = "음성으로 말하기"; b.innerHTML = micSvg;
+      b.onclick = e => { e.preventDefault(); e.stopPropagation(); listen(b, t => setByVoice(w, t)); };
+      inp.insertAdjacentElement("afterend", b);
+      const p = inp.parentElement; if (p && getComputedStyle(p).position === "static") p.style.position = "relative";
+      inp.style.paddingRight = "44px";
+    });
+    const acts = document.querySelector("#tab-shortest .plan-acts");
+    if (acts && !acts.querySelector(".pa-mic")) {
+      const b = document.createElement("button"); b.type = "button"; b.className = "pa-mic"; b.textContent = "🎤 말로";
+      b.title = "\"광주송정역에서 전남대까지\"처럼 말하면 출발·도착을 한 번에";
+      b.onclick = () => listen(b, routeByVoice);
+      acts.insertBefore(b, acts.querySelector(".pa-go"));
+    }
+  };
+  if (HAS) { addPlanMics(); setTimeout(addPlanMics, 1500); }
+  if (HAS) document.querySelectorAll('.tab-btn[data-tab="tab-shortest"]').forEach(b => b.addEventListener("click", () => setTimeout(addPlanMics, 100)));
+  const st = document.createElement("style");
+  st.textContent = `
+  .srb-mic{flex:0 0 36px;height:36px;border:none;border-radius:10px;background:#f3f0ff;color:#6741d9;cursor:pointer;display:flex;align-items:center;justify-content:center;}
+  .srb-mic.on,.plan-mic.on,.srb-micr.on,.pa-mic.on{background:#e03131 !important;color:#fff !important;animation:micPulse 1s infinite;}
+  .srb-acts .srb-micr{color:#6741d9;border-color:#d0bfff;background:#f8f5ff;}
+  .plan-mic{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:34px;height:34px;border:none;border-radius:50%;background:#f3f0ff;color:#6741d9;cursor:pointer;display:flex;align-items:center;justify-content:center;z-index:2;}
+  .plan-acts .pa-mic{color:#6741d9;border-color:#d0bfff;background:#f8f5ff;}
+  @keyframes micPulse{0%{box-shadow:0 0 0 0 rgba(224,49,49,.5);}100%{box-shadow:0 0 0 10px rgba(224,49,49,0);}}
+  .srb-hl{margin-top:10px;border-top:1px solid #f2f4f6;padding-top:8px;}
+  .srb-hl-h{display:flex;align-items:center;gap:6px;font-size:14.5px;margin-bottom:6px;} .srb-hl-h .muted{font-size:12px;}
+  .srb-hl-h button{margin-left:auto;border:1px solid #e5e8eb;background:#fff;border-radius:8px;padding:4px 10px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit;color:#4e5968;}
+  .srb-hl-list{display:flex;flex-direction:column;gap:4px;max-height:232px;overflow-y:auto;overscroll-behavior:contain;padding-right:2px;}
+  .srb-hl-r{display:flex;align-items:center;gap:6px;border:1px solid var(--border,#e5e8eb);border-radius:10px;padding:4px 6px 4px 4px;}
+  .srb-hl-n{flex:1;min-width:0;text-align:left;border:none;background:transparent;font-size:14px;font-weight:600;color:#191f28;padding:6px;cursor:pointer;font-family:inherit;overflow-wrap:anywhere;}
+  .srb-hl-n small{font-size:12px;color:#8b95a1;margin-left:4px;font-weight:500;}
+  .srb-hl-go{flex:none;border:1px solid #d0ebff;background:#f1f8ff;color:#1864ab;border-radius:8px;padding:6px 10px;font-size:13px;font-weight:800;cursor:pointer;font-family:inherit;white-space:nowrap;}
+  .srb-hl-x{flex:none;width:30px;height:30px;border:none;border-radius:50%;background:#f1f3f5;color:#868e96;cursor:pointer;}
+  #micToast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:5000;background:rgba(33,37,41,.92);color:#fff;font-size:14.5px;padding:10px 16px;border-radius:22px;max-width:calc(100vw - 32px);text-align:center;transition:opacity .3s;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.3);}
+  `;
+  document.head.appendChild(st);
+  setTimeout(() => { try { if (document.getElementById("srchRoute")) srchRouteBar(); } catch {} }, 600);
+})();
