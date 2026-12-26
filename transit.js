@@ -13273,3 +13273,32 @@ function tcsRender() {
   document.head.appendChild(st);
   setTimeout(() => { try { if (document.getElementById("srchRoute")) srchRouteBar(); } catch {} }, 500);
 })();
+
+// 🗺 지도 위 버튼(「주변 편의시설 상세 보기」 등)을 눌러도 그 아래 지도가 눌린 것으로 처리되지 않게
+//  - 전에는 버튼을 누르면 지도에도 눌림이 전해져 「이 자리」 창이 뜨며 특정 위치가 선택됐어요
+(() => {
+  const SEL = ".poi-bar, .srb-pick-tip, .oil-best, .ex-guard, .nv-cctv-bar, .map-overlay-btn";
+  const guard = el => {
+    if (!el || el.__noMapClick) return;
+    el.__noMapClick = true;
+    try { L.DomEvent.disableClickPropagation(el); L.DomEvent.disableScrollPropagation(el); } catch {}
+    // 버튼을 누르면 목록이 새로 그려져 눌린 버튼이 사라지는 경우가 있어, 지도까지 전해지지 않게 직접 막아요
+    el.addEventListener("click", e => e.stopPropagation());
+    el.addEventListener("dblclick", e => e.stopPropagation());
+  };
+  const sweep = root => { try { (root || document).querySelectorAll(".leaflet-container " + SEL.split(", ").join(", .leaflet-container ")).forEach(guard); } catch {} };
+  sweep();
+  const mo = new MutationObserver(list => {
+    for (const r of list) for (const n of r.addedNodes) {
+      if (n.nodeType !== 1) continue;
+      if (n.matches && n.matches(SEL) && n.closest(".leaflet-container")) guard(n);
+      if (n.querySelectorAll) n.querySelectorAll(SEL).forEach(x => { if (x.closest(".leaflet-container")) guard(x); });
+    }
+  });
+  mo.observe(document.body, { childList: true, subtree: true });
+  // 혹시 막지 못한 경우에도: 방금 지도 위 버튼을 눌렀다면 「이 자리」 창을 띄우지 않아요
+  let lastUi = 0;
+  ["pointerdown", "touchstart", "mousedown"].forEach(t => document.addEventListener(t, e => { if (e.target.closest && e.target.closest(SEL + ", .leaflet-control, .mt-bar")) lastUi = Date.now(); }, true));
+  const t0 = mapTapInfo;
+  mapTapInfo = function () { if (Date.now() - lastUi < 700) return; return t0.apply(this, arguments); };
+})();
