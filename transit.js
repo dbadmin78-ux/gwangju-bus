@@ -10234,23 +10234,25 @@ function cctvHlsLoad() {
   });
   return cctvHlsLoad.p;
 }
-async function cctvFetch(b) {
+async function cctvItsFetch(b) { // 국도·고속도로 CCTV: 범위 하나를 요청 두 번(국도/고속도로)으로 받아요 · 하나라도 실패하면 list.bad = true
   const k = await itsKey();
   const box = [b.getWest(), b.getEast(), b.getSouth(), b.getNorth()].map(v => v.toFixed(3));
-  const key = box.join(",");
-  const hit = CCTV.cache.get(key);
-  if (hit && Date.now() - hit.at < 30 * 60000) return hit.list;
+  let bad = false;
   const one = async type => {
-    const u = `https://openapi.its.go.kr:9443/cctvInfo?apiKey=${k}&type=${type}&cctvType=4&minX=${box[0]}&maxX=${box[1]}&minY=${box[2]}&maxY=${box[3]}&getType=json`;
-    const j = await (await fetch(u)).json();
-    const d = (j.response && j.response.data) || [];
-    return (Array.isArray(d) ? d : [d]).filter(x => x && x.cctvurl && +x.coordy && +x.coordx).map(x => ({
-      type, name: String(x.cctvname || "CCTV").trim(), lat: +x.coordy, lng: +x.coordx, url: x.cctvurl, at: Date.now()
-    }));
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), 8000);
+    try {
+      const u = `https://openapi.its.go.kr:9443/cctvInfo?apiKey=${k}&type=${type}&cctvType=4&minX=${box[0]}&maxX=${box[1]}&minY=${box[2]}&maxY=${box[3]}&getType=json`;
+      const r = await fetch(u, { signal: ac.signal }); if (!r.ok) throw new Error("its " + r.status);
+      const j = await r.json();
+      if (!j.response) throw new Error("its");
+      const d = j.response.data || [];
+      return (Array.isArray(d) ? d : [d]).filter(x => x && x.cctvurl && +x.coordy && +x.coordx).map(x => ({
+        type, name: String(x.cctvname || "CCTV").trim(), lat: +x.coordy, lng: +x.coordx, url: x.cctvurl, at: Date.now()
+      }));
+    } catch { bad = true; return []; } finally { clearTimeout(t); }
   };
-  const [a, e] = await Promise.all([one("its").catch(() => []), one("ex").catch(() => [])]);
-  const seen = new Set(), list = [...a, ...e].filter(c => { const id = `${c.name}|${c.lat.toFixed(4)}|${c.lng.toFixed(4)}`; if (seen.has(id)) return false; seen.add(id); return true; });
-  CCTV.cache.set(key, { at: Date.now(), list });
+  const list = (await Promise.all([one("its"), one("ex")])).flat();
+  list.bad = bad;
   return list;
 }
 const cctvTypeName = t => t === "ex" ? "고속도로" : "국도·일반도로";
@@ -10318,32 +10320,14 @@ function cctvRenderList() {
 async function cctvRefresh() {
   const m = window.srchState.map; if (!CCTV.on || !m) return;
   const my = ++CCTV.seq;
-  let b = m.getBounds();
-  // 너무 넓으면 가운데 쪽만 (한 번에 너무 많이 받지 않게)
-  if (b.getNorth() - b.getSouth() > 0.6) { const c = b.getCenter(); b = L.latLngBounds([c.lat - 0.3, c.lng - 0.36], [c.lat + 0.3, c.lng + 0.36]); }
   CCTV.loading = true; CCTV.err = ""; cctvRenderList();
-  let list = [];
-  try { list = await cctvFetch(b); }
+  const show = list => { if (my !== CCTV.seq || !CCTV.on) return; cctvSync(m, CCTV, list); cctvRenderList(); };
+  let list = null;
+  try { list = await cctvFetch(cctvArea(m), show); }
   catch { CCTV.err = "CCTV 정보를 불러오지 못했어요. (로그인 후 사용할 수 있어요)"; }
   if (my !== CCTV.seq) return;
   CCTV.loading = false;
-  // 열려 있는 영상은 그대로 두고 표시만 바꿔요
-  const open = CCTV.list.find(c => c.mk && c.mk.isPopupOpen());
-  if (open) list = [open, ...list.filter(c => !(c.name === open.name && Math.abs(c.lat - open.lat) < 1e-4))];
-  CCTV.list.forEach(c => { if (c.mk && c !== open) CCTV.layer.removeLayer(c.mk); });
-  CCTV.list = list;
-  list.forEach((c, i) => {
-    if (c.mk && c === open) { c.mk.__i = i; return; }
-    c.mk = L.marker([c.lat, c.lng], { icon: cctvIcon(c), zIndexOffset: 400 }).bindTooltip(esc(c.name), { direction: "top", offset: [0, -12] })
-      .bindPopup(() => cctvPopupHtml(c, CCTV.list.indexOf(c)), { maxWidth: 380, minWidth: 260, autoPanPaddingTopLeft: [10, 60] });
-    c.mk.on("popupopen", ev => {
-      const el = ev.popup.getElement(), vid = el && el.querySelector("video.cctv-vid");
-      if (vid) cctvPlay(c, vid, el.querySelector(".cctv-msg"));
-    });
-    c.mk.on("popupclose", () => cctvStop());
-    c.mk.addTo(CCTV.layer);
-  });
-  cctvRenderList();
+  if (list) show(list); else cctvRenderList();
 }
 (() => {
   const st = document.createElement("style");
@@ -10356,10 +10340,7 @@ async function cctvRefresh() {
 .cctv-row{display:flex;align-items:center;gap:6px;border:1px solid var(--border);background:#fff;border-radius:16px;padding:4px 10px;font-size:13px;cursor:pointer;color:inherit;}
 .cctv-row small{color:#868e96;font-size:11px;}
 .cctv-dot{width:9px;height:9px;border-radius:50%;display:inline-block;}
-.cctv-full{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px;}
-.cctv-full video{max-width:100%;max-height:85vh;width:960px;background:#000;border-radius:8px;}
-.cctv-full .ttl{color:#fff;font-weight:800;margin-bottom:8px;font-size:16px;}
-.cctv-full button{margin-top:10px;}`;
+`;
   document.head.appendChild(st);
   const mapEl = document.getElementById("srchMap"); if (!mapEl) return;
   mapEl.insertAdjacentHTML("beforebegin", `<div class="cctv-bar">
@@ -10369,7 +10350,7 @@ async function cctvRefresh() {
   </div><div id="cctvList"></div>`);
   const tog = document.getElementById("cctvTog"), qi = document.getElementById("cctvQ"), stat = document.getElementById("cctvStat");
   let moveT = null;
-  const onMove = () => { clearTimeout(moveT); moveT = setTimeout(cctvRefresh, 700); };
+  const onMove = () => { clearTimeout(moveT); moveT = setTimeout(cctvRefresh, 300); };
   tog.addEventListener("click", () => {
     if (!srchEnsureMap()) return;
     const m = window.srchState.map;
@@ -10399,16 +10380,7 @@ async function cctvRefresh() {
     const pop = e.target.closest(".cctv-pop"), vid = pop && pop.querySelector("video.cctv-vid");
     const c = CCTV.list.find(x => x.mk && x.mk.isPopupOpen()); if (!c || !vid) return;
     if (re) { const msg = pop.querySelector(".cctv-msg"); msg.textContent = "영상 불러오는 중…"; msg.style.display = "flex"; cctvPlay(c, vid, msg); return; }
-    // 크게 보기: 화면 전체에 띄워요
-    cctvStop();
-    const ov = document.createElement("div");
-    ov.className = "cctv-full";
-    ov.innerHTML = `<div class="ttl">📹 ${esc(c.name)}</div><video class="cctv-vid" muted playsinline autoplay controls></video><div class="cctv-msg" style="color:#fff;font-size:13px;margin-top:6px;">영상 불러오는 중…</div><button class="btn">닫기</button>`;
-    document.body.appendChild(ov);
-    const close = () => { cctvStop(); ov.remove(); const v2 = pop.querySelector("video.cctv-vid"); if (v2 && c.mk.isPopupOpen()) cctvPlay(c, v2, pop.querySelector(".cctv-msg")); };
-    ov.querySelector("button").onclick = close;
-    ov.addEventListener("click", ev => { if (ev.target === ov) close(); });
-    cctvPlay(c, ov.querySelector("video"), ov.querySelector(".cctv-msg"));
+    cctvFull(c, pop); // 전체화면
   }, true);
 })();
 
@@ -10457,9 +10429,11 @@ function cctvLocPopup(p) {
 }
 function cctvLocDraw() {
   if (!CCTV.locLayer) return;
+  const q = CCTV.q.trim().toLowerCase(), sig = `${CCTV.on}|${q}|${[...CCTV.purpOff].join(",")}`;
+  if (CCTV.locDrawn === CCTV.loc && CCTV.locSig === sig && (!CCTV.loc.length || CCTV.locLayer.getLayers().length)) return; // 바뀐 게 없으면 그대로
+  CCTV.locDrawn = CCTV.loc; CCTV.locSig = sig;
   CCTV.locLayer.clearLayers();
   if (!CCTV.on) return;
-  const q = CCTV.q.trim().toLowerCase();
   CCTV.loc.forEach(p => {
     const vis = p.recs.filter(r => !CCTV.purpOff.has(r.purp));
     if (!vis.length) return;
@@ -11400,17 +11374,11 @@ function cctvPopupHtml(c, i) {
 //  - CCTV 위치·채널 목록은 UTIC 개방데이터(인증키로 받은 자료)에서 미리 받아 넣었어요 (영상 주소에는 인증키가 들어가지 않아요)
 //  - 지도 검색 「CCTV」를 켜면 고속도로·국도 CCTV와 함께 보라색 카메라로 표시 · UTIC 정책에 따라 한 번에 60초씩 재생
 const GJ_CCTV = [["0032", "각화문흥지구입구", 35.189613, 126.934009, 6, "2124"], ["0002", "각화사거리", 35.18052, 126.937313, 5, "1039"], ["0106", "계림오거리", 35.154678, 126.920793, 6, "2024"], ["0040", "계수사거리", 35.163001, 126.856366, 5, "1067"], ["0050", "광산IC사거리", 35.218538, 126.825196, 5, "1040"], ["0059", "광주공항사거리", 35.143939, 126.81188, 5, "1045"], ["0003", "광주역", 35.16444, 126.908765, 5, "1034"], ["0037", "광주청입구", 35.162464, 126.801449, 5, "1072"], ["0102", "광천사거리", 35.16157, 126.883534, 5, "1042"], ["0035", "광천오거리", 35.161071, 126.887503, 4, "1022"], ["0009", "금남로4가역", 35.150271, 126.915316, 5, "1038"], ["0010", "금남로5가역", 35.153687, 126.909682, 6, "2013"], ["0085", "금호동CBS사거리", 35.138115, 126.858892, 4, "2121"], ["0064", "금호삼거리", 35.132157, 126.848939, 4, "1101"], ["0022", "남광주사거리", 35.139421, 126.922671, 5, "1030"], ["0018", "내남동입구", 35.093497, 126.9408, 4, "1003"], ["0054", "농성광장", 35.153278, 126.883799, 5, "1036"], ["0067", "대성여고삼거리", 35.118887, 126.899282, 5, "1050"], ["0024", "대성초교사거리", 35.143966, 126.903394, 5, "1043"], ["0101", "대인광장", 35.155379, 126.912276, 5, "1049"], ["0122", "대촌교차로", 35.079706, 126.831597, 4, "1025"], ["0029", "도동고개삼거리", 35.202692, 126.935081, 4, "2111"], ["0004", "돌고개사거리", 35.151585, 126.895846, 4, "1112"], ["0099", "동구청오거리", 35.145645, 126.921682, 4, "2113"], ["0045", "동림IC", 35.1881, 126.862893, 5, "1076"], ["0103", "동운고가", 35.170909, 126.884311, 5, "1035"], ["0096", "두암IC", 35.16166, 126.939295, 4, "1021"], ["0033", "말바우사거리", 35.170768, 126.922457, 4, "1020"], ["0025", "매일유업사거리", 35.152323, 126.780457, 5, "1078"], ["0093", "목련사거리", 35.171836, 126.817107, 4, "1008"], ["0086", "무각사삼거리", 35.152591, 126.854941, 4, "2118"], ["0034", "무등경기장사거리", 35.169093, 126.89048, 4, "2110"], ["0039", "무진대로(유덕교~유덕IC)", 35.16165, 126.83689, 4, "2119"], ["0001", "문화사거리", 35.181481, 126.930945, 5, "1047"], ["0119", "문흥지구입구사거리", 35.189827, 126.92891, 4, "1017"], ["0011", "미래로21병원", 35.140889, 126.885903, 4, "1102"], ["0008", "민주광장", 35.147304, 126.919517, 4, "1113"], ["0065", "백운광장", 35.133049, 126.901536, 5, "1029"], ["0028", "본덕교차로", 35.083481, 126.770053, 4, "2108"], ["0117", "본촌산단사거리", 35.19791, 126.876241, 4, "1014"], ["0082", "북구청사거리", 35.173758, 126.912613, 5, "1048"], ["0073", "북부경찰서사거리", 35.1872, 126.898109, 4, "2116"], ["0069", "빛고을CC사거리", 35.1017, 126.901102, 4, "2115"], ["0110", "산수오거리", 35.154486, 126.931527, 5, "1031"], ["0043", "산월IC", 35.202292, 126.839512, 5, "1065"], ["0107", "산장입구사거리", 35.161064, 126.920765, 6, "2025"], ["0058", "상록공원교차로", 35.15348, 126.887919, 6, "2055"], ["0038", "상무교차로", 35.161285, 126.81971, 5, "1077"], ["0056", "상무마륵역삼거리", 35.143101, 126.841211, 4, "1027"], ["0057", "상무역사거리", 35.146537, 126.848664, 4, "1023"], ["0098", "서광주역교차로", 35.126592, 126.848038, 4, "2120"], ["0071", "서방사거리", 35.164592, 126.919368, 5, "1032"], ["0055", "서창IC", 35.139805, 126.832354, 5, "1071"], ["0030", "석곡파출소", 35.210404, 126.945131, 5, "1066"], ["0017", "소태IC", 35.116567, 126.934543, 6, "2066"], ["0068", "송암고가IC", 35.106214, 126.880169, 5, "1070"], ["0075", "송정사랑병원사거리", 35.134789, 126.796886, 4, "1006"], ["0053", "송정역", 35.134543, 126.789685, 4, "1105"], ["0027", "송정유림마을", 35.101437, 126.777912, 4, "1005"], ["0089", "수완골웃교", 35.202665, 126.819245, 6, "2072"], ["0092", "수완성덕교사거리", 35.190413, 126.823796, 4, "1009"], ["0111", "신가지구입구사거리", 35.178555, 126.829475, 5, "1073"], ["0016", "신너릿재입구", 35.087495, 126.950336, 4, "2114"], ["0072", "신안교삼거리", 35.170901, 126.895925, 4, "1019"], ["0094", "신용교차로", 35.213917, 126.866658, 4, "2123"], ["0019", "신우아파트사거리", 35.140262, 126.894231, 4, "2109"], ["0060", "쌍촌역사거리", 35.151559, 126.873134, 5, "1055"], ["0005", "양동시장사거리", 35.155611, 126.902585, 5, "1037"], ["0021", "양림주공사거리", 35.134367, 126.915996, 5, "1051"], ["0087", "양산사거리", 35.211013, 126.874183, 6, "2067"], ["0090", "어린이교통공원", 35.217299, 126.853086, 4, "1012"], ["0047", "연제교차로", 35.206, 126.867, 4, "1013"], ["0013", "염주체육관사거리", 35.137399, 126.877868, 5, "1059"], ["0062", "영광통사거리", 35.141, 126.794549, 4, "1110"], ["0042", "예술고사거리", 35.181809, 126.873202, 5, "1075"], ["0116", "오선교차로", 35.20326, 126.79334, 4, "1106"], ["0084", "오치사거리", 35.187043, 126.905116, 4, "1016"], ["0046", "용두교차로", 35.224747, 126.870967, 4, "2122"], ["0074", "용봉IC", 35.184045, 126.89862, 5, "1062"], ["0041", "용산IC", 35.12211, 126.918236, 6, "2065"], ["0081", "용산교차로", 35.239132, 126.892451, 4, "1104"], ["0048", "우석교", 35.17288, 126.856755, 5, "1053"], ["0088", "운남6단지사거리", 35.179412, 126.81782, 4, "1111"], ["0036", "운수IC", 35.160122, 126.787169, 4, "1108"], ["0044", "운암사거리", 35.176411, 126.879364, 5, "1041"], ["0020", "운진각사거리", 35.14387, 126.891279, 5, "1052"], ["0061", "운천저수지사거리", 35.149733, 126.856313, 5, "1060"], ["0120", "원광대한방병원사거리", 35.130116, 126.88675, 5, "1068"], ["0012", "월드컵경기장", 35.134463, 126.871624, 5, "1063"], ["0051", "월출교차로", 35.244804, 126.881965, 4, "1018"], ["0006", "유동사거리", 35.156884, 126.905009, 6, "2012"], ["0083", "일곡교차로", 35.214617, 126.901625, 4, "1015"], ["0076", "일곡지구입구", 35.203191, 126.899914, 6, "2069"], ["0007", "임동오거리", 35.158993, 126.899513, 5, "1054"], ["0100", "장동사거리", 35.149861, 126.922164, 6, "2016"], ["0070", "전대입구사거리", 35.168717, 126.902887, 5, "1033"], ["0115", "절골", 35.168738, 126.781317, 4, "1107"], ["0108", "정부청사입구", 35.226599, 126.847906, 6, "2068"], ["0109", "조대사거리", 35.144216, 126.925566, 6, "2003"], ["0124", "주월파출소사거리", 35.133141, 126.893219, 6, "2039"], ["0105", "중앙대교사거리", 35.147393, 126.911922, 5, "1044"], ["0104", "중앙초교사거리", 35.152012, 126.917899, 6, "2023"], ["0118", "중외공원삼거리", 35.181098, 126.880946, 4, "1103"], ["0078", "지평교차로", 35.154758, 126.7276, 4, "1001"], ["0023", "천교사거리", 35.151121, 126.906667, 5, "1057"], ["0091", "첨단고가사거리", 35.212999, 126.828821, 4, "1011"], ["0114", "첨단과학기술원후문", 35.228717, 126.834958, 4, "2112"], ["0095", "첨단우리은행사거리", 35.217551, 126.841732, 4, "2117"], ["0052", "첨단은혜학교삼거리", 35.231845, 126.852623, 4, "1028"], ["0026", "평동산단4번로사거리", 35.125796, 126.775618, 4, "1004"], ["0014", "풍금사거리", 35.132178, 126.85912, 5, "1064"], ["0121", "풍암IC", 35.120749, 126.859951, 5, "1069"], ["0123", "풍암저수지", 35.125718, 126.869586, 4, "1109"], ["0049", "하남9번로입구삼거리", 35.213692, 126.818353, 5, "1061"], ["0112", "하남부영아파트사거리", 35.180273, 126.795054, 4, "1007"], ["0079", "하남산단6번로사거리", 35.202381, 126.810109, 4, "1010"], ["0080", "하남홈플러스사거리", 35.174601, 126.804978, 4, "1026"], ["0015", "학동삼거리", 35.133491, 126.928066, 5, "1056"], ["0097", "학운IC", 35.132294, 126.939259, 4, "1024"], ["0063", "한국은행사거리", 35.159106, 126.847988, 5, "1074"], ["0077", "호남대캠퍼스사거리", 35.149372, 126.768629, 4, "1002"], ["0066", "효덕IC", 35.1117, 126.896313, 5, "1046"], ["0031", "효죽", 35.172518, 126.924404, 6, "2037"], ["0113", "흑석사거리", 35.180385, 126.808558, 5, "1058"]];
+const cctvGj = b => GJ_CCTV.filter(x => b.contains([x[2], x[3]])).map(x => ({
+  type: "gj", id: "L31" + x[0], name: x[1], lat: x[2], lng: x[3],
+  url: `https://gjtic.go.kr/cctv${x[4]}/livehttp/${x[5]}_video2/chunklist.m3u8`, at: 9e15
+}));
 (() => {
-  const f0 = cctvFetch;
-  cctvFetch = async function (b) {
-    let list = [];
-    try { list = await f0.apply(this, arguments); } catch (e) { list = []; }
-    const gj = GJ_CCTV.filter(x => b.contains([x[2], x[3]])).map(x => ({
-      type: "gj", id: "L31" + x[0], name: x[1], lat: x[2], lng: x[3],
-      url: `https://gjtic.go.kr/cctv${x[4]}/livehttp/${x[5]}_video2/chunklist.m3u8`, at: 9e15
-    }));
-    return [...list.filter(c => c.type !== "gj"), ...gj];
-  };
   const p0 = cctvPlay;
   cctvPlay = async function (c, vid, msg) {
     clearTimeout(cctvPlay.t60);
@@ -11437,8 +11405,8 @@ function cctvPopupHtml(c, i) {
       <video class="cctv-vid" data-i="${i}" muted playsinline autoplay></video>
       <span class="nv-live">● LIVE</span>
       <div class="cctv-msg">영상 불러오는 중…</div>
-      <div class="nv-cpop-btns"><button type="button" class="cctv-re" data-i="${i}" title="다시 보기">↻</button><button type="button" class="cctv-big" data-i="${i}" title="크게 보기">⛶</button></div>
     </div>
+    <div class="nv-cpop-acts"><button type="button" class="cctv-re" data-i="${i}">${CCTV_IC.re}다시 보기</button><button type="button" class="cctv-big" data-i="${i}">${CCTV_IC.full}전체화면</button></div>
     <div class="nv-cpop-f">${src}</div></div>`;
 }
 
@@ -11562,27 +11530,16 @@ function cctvAttach(m) {
   const refresh = async () => {
     if (!S.on) return;
     const my = ++S.seq;
-    let bb = m.getBounds();
-    if (bb.getNorth() - bb.getSouth() > 0.6) { const ct = bb.getCenter(); bb = L.latLngBounds([ct.lat - 0.3, ct.lng - 0.36], [ct.lat + 0.3, ct.lng + 0.36]); }
+    const show = list => { if (my === S.seq && S.on) cctvSync(m, S, list); };
     let list = [];
-    try { list = (await cctvFetch(bb)).map(x => ({ ...x, mk: null })); } catch { list = []; } // 지도 검색과 같은 자료를 써도 표시는 따로
+    try { list = await cctvFetch(cctvArea(m), show); } catch {}
     if (my !== S.seq || !S.on) return;
-    const open = S.list.find(x => x.mk && x.mk.isPopupOpen());
-    S.list.forEach(x => { if (x.mk && x !== open) S.layer.removeLayer(x.mk); });
-    if (open) list = [open, ...list.filter(x => !(x.name === open.name && Math.abs(x.lat - open.lat) < 1e-4))];
-    S.list = list;
-    list.forEach((x, i) => {
-      if (x === open) return;
-      x.mk = L.marker([x.lat, x.lng], { icon: cctvIcon(x), zIndexOffset: 400 }).bindTooltip(esc(x.name), { direction: "top", offset: [0, -12] })
-        .bindPopup(() => cctvPopupHtml(x, S.list.indexOf(x)), { maxWidth: 380, minWidth: 260, autoPanPaddingTopLeft: [10, 60] });
-      x.mk.on("popupopen", ev => { const el = ev.popup.getElement(), v = el && el.querySelector("video.cctv-vid"); if (v) cctvPlay(x, v, el.querySelector(".cctv-msg")); });
-      x.mk.on("popupclose", () => cctvStop());
-      x.mk.addTo(S.layer);
-    });
-    toast(list.length ? `📹 CCTV ${list.length}곳 · 아이콘을 누르면 실시간 영상` : "📹 이 지역에는 CCTV가 없어요 · 지도를 옮기거나 축소해 보세요");
+    show(list);
+    const vb = m.getBounds(), n = list.filter(x => vb.contains([x.lat, x.lng])).length;
+    toast(n ? `📹 CCTV ${n}곳 · 아이콘을 누르면 실시간 영상` : list.bad ? "📹 CCTV 목록이 늦어지고 있어요 · 지도를 조금 움직이면 다시 불러와요" : "📹 이 지역에는 CCTV가 없어요 · 지도를 옮기거나 축소해 보세요");
   };
   let mt = null;
-  const onMove = () => { clearTimeout(mt); mt = setTimeout(refresh, 700); };
+  const onMove = () => { clearTimeout(mt); mt = setTimeout(refresh, 300); };
   L.DomEvent.on(b, "click", e => {
     L.DomEvent.stop(e);
     S.on = !S.on; b.classList.toggle("on", S.on);
@@ -11597,7 +11554,7 @@ function cctvAttach(m) {
     const pop = e.target.closest(".cctv-pop"), vid = pop && pop.querySelector("video.cctv-vid");
     const x = S.list.find(y => y.mk && y.mk.isPopupOpen()); if (!x || !vid) return;
     if (re) { const msg = pop.querySelector(".cctv-msg"); msg.textContent = "영상 불러오는 중…"; msg.style.display = "flex"; cctvPlay(x, vid, msg); return; }
-    try { (vid.requestFullscreen || vid.webkitRequestFullscreen || vid.webkitEnterFullscreen).call(vid); } catch {}
+    cctvFull(x, pop); // 전체화면
   }, true);
 }
 (() => {
@@ -11729,7 +11686,7 @@ function cctvAttach(m) {
 
 // 🚀 전체 속도 개선
 //  - 한 번 받은 주변 가게·편의시설, 장소 검색 결과, CCTV 목록은 휴대폰(브라우저) 저장소에 보관해 두고 다음부터 바로 보여 줘요
-//  - CCTV 목록은 약 5km 칸 단위로 받아 두어, 지도를 조금 옮길 때마다 다시 받지 않아요
+//  - CCTV 목록은 약 10km 칸 단위로 받아 두어, 지도를 조금 옮길 때마다 다시 받지 않아요
 //  - 지도 바탕은 지도를 움직이는 동안에도 미리 불러오고, 주변 칸을 넉넉히 남겨 두어 다시 그리지 않아요
 //  - 자주 쓰는 서버들과 미리 연결해 둬요
 const gjStore = (() => {
@@ -11812,40 +11769,6 @@ const gjStore = (() => {
     return r;
   };
 
-  // 5) CCTV 목록: 약 5km 칸으로 나눠 받아 두고(40분 보관), 지도를 옮겨도 이미 받은 칸은 바로
-  const CELL = 0.05, CCTV_AGE = 40 * 60000, cellMem = new Map();
-  const cf0 = cctvFetch;
-  const cellGet = async (y, x) => {
-    const k = `cctv:${y}:${x}`;
-    const m = cellMem.get(k);
-    if (m && Date.now() - m.t < CCTV_AGE) return m.p;
-    const p = (async () => {
-      const hit = await gjStore.get(k, CCTV_AGE);
-      if (Array.isArray(hit)) return hit;
-      const b = L.latLngBounds([y * CELL, x * CELL], [(y + 1) * CELL, (x + 1) * CELL]);
-      const list = await cf0(b);
-      const keep = (list || []).map(({ mk, ...c }) => c);
-      gjStore.set(k, keep);
-      return keep;
-    })().catch(() => { cellMem.delete(k); return []; });
-    cellMem.set(k, { t: Date.now(), p });
-    return p;
-  };
-  cctvFetch = async function (b) {
-    try {
-      const y0 = Math.floor(b.getSouth() / CELL), y1 = Math.floor(b.getNorth() / CELL);
-      const x0 = Math.floor(b.getWest() / CELL), x1 = Math.floor(b.getEast() / CELL);
-      if ((y1 - y0 + 1) * (x1 - x0 + 1) > 16) return cf0.apply(this, arguments);
-      const jobs = [];
-      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) jobs.push(cellGet(y, x));
-      const all = (await Promise.all(jobs)).flat(), seen = new Set();
-      return all.filter(c => {
-        if (!c || !b.contains([c.lat, c.lng])) return false;
-        const id = `${c.type}|${c.name}|${(+c.lat).toFixed(4)}|${(+c.lng).toFixed(4)}`;
-        if (seen.has(id)) return false; seen.add(id); return true;
-      }).map(c => ({ ...c }));
-    } catch { return cf0.apply(this, arguments); }
-  };
 })();
 
 // 📱 스마트폰 CCTV 재생 고침
@@ -11857,7 +11780,7 @@ async function cctvPlay(c, vid, msg) {
   cctvStop();
   if (c.type !== "gj" && Date.now() - c.at > 60 * 60000) {
     try {
-      const fresh = await cctvFetch(L.latLngBounds([c.lat - 0.002, c.lng - 0.002], [c.lat + 0.002, c.lng + 0.002]));
+      const fresh = await cctvItsFetch(L.latLngBounds([c.lat - 0.002, c.lng - 0.002], [c.lat + 0.002, c.lng + 0.002]));
       const f = fresh.find(x => x.name === c.name); if (f) { c.url = f.url; c.at = f.at; }
     } catch {}
   }
@@ -11921,3 +11844,168 @@ async function cctvPlay(c, vid, msg) {
   };
   go();
 }
+
+// 📹 CCTV 빠르게 불러오기 + 스마트폰 전체화면
+//  - 지금 보이는 화면과 바로 주변의 CCTV만 불러와요. 광주 시내 목록은 앱 안에 있어 바로 보이고, 국도·고속도로는 받는 대로 더해져요
+//  - 약 10km 칸으로 40분 보관 · 처음 보는 칸들은 요청 한 번으로 묶어 받기 · 실패한 결과는 보관하지 않아요
+//  - 지도를 옮기면 새로 보이는 것만 더하고 벗어난 것만 지워요 · 축소하면 가까운 것끼리 숫자로 묶어요 (누르면 확대)
+//  - 전체화면: 「전체화면」 버튼 또는 영상 두 번 누르기 · 보던 영상이 끊기지 않고 그대로 커져요
+const CCTV_IC = (() => {
+  const v = d => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  return {
+    re: v('<path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7"/>'), full: v('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>'),
+    x: v('<path d="M5 5l14 14M19 5L5 19"/>'), rot: v('<rect x="3" y="9" width="18" height="11" rx="2"/><path d="M8 5a6 6 0 0 1 8 0M16 2v3h-3"/>')
+  };
+})();
+// 불러올 범위: 보이는 화면 + 둘레 15% (너무 넓게 보면 가운데 쪽만)
+function cctvArea(m) {
+  const b = m.getBounds(), c = b.getCenter();
+  if (b.getNorth() - b.getSouth() > 0.6 || b.getEast() - b.getWest() > 0.8) return L.latLngBounds([c.lat - 0.3, c.lng - 0.36], [c.lat + 0.3, c.lng + 0.36]);
+  return b.pad(0.15);
+}
+const cctvId = c => `${c.type}|${c.name}|${(+c.lat).toFixed(4)}|${(+c.lng).toFixed(4)}`;
+const CCTV_CELL = 0.1, CCTV_AGE = 40 * 60000, cctvCells = new Map(); // 칸 → { t, v: 받은 목록, p: 받는 중 }
+// onPart: 먼저 준비된 것부터 알려줘요 (앱 안 목록 → 보관해 둔 칸 → 새로 받은 칸)
+async function cctvFetch(b, onPart) {
+  const cell = v => Math.floor(v / CCTV_CELL + 1e-9), gj = cctvGj(b), keys = [];
+  for (let y = cell(b.getSouth()); y <= cell(b.getNorth()); y++) for (let x = cell(b.getWest()); x <= cell(b.getEast()); x++) keys.push(`${y}:${x}`);
+  const out = () => {
+    const seen = new Set(), its = keys.flatMap(k => (cctvCells.get(k) || {}).v || []);
+    return [...gj, ...its].filter(c => { if (!b.contains([c.lat, c.lng])) return false; const id = cctvId(c); if (seen.has(id)) return false; seen.add(id); return true; });
+  };
+  const need = keys.filter(k => { const e = cctvCells.get(k); return !e || Date.now() - e.t > CCTV_AGE; });
+  if (need.length) {
+    const ents = need.map(k => { const e = { t: Date.now(), v: null, p: null }; cctvCells.set(k, e); return e; });
+    const p = (async () => {
+      const miss = [];
+      await Promise.all(need.map(async (k, i) => { const hit = await gjStore.get("cctv2:" + k, CCTV_AGE); if (Array.isArray(hit)) ents[i].v = hit; else miss.push(i); }));
+      if (!miss.length) return;
+      if (onPart && miss.length < need.length) onPart(out());
+      const ys = miss.map(i => +need[i].split(":")[0]), xs = miss.map(i => +need[i].split(":")[1]);
+      let list = [];
+      try {
+        list = await cctvItsFetch(L.latLngBounds([Math.min(...ys) * CCTV_CELL, Math.min(...xs) * CCTV_CELL], [(Math.max(...ys) + 1) * CCTV_CELL, (Math.max(...xs) + 1) * CCTV_CELL]));
+      } catch { list.bad = true; }
+      const by = new Map();
+      list.forEach(c => { const k = `${cell(c.lat)}:${cell(c.lng)}`; by.has(k) ? by.get(k).push(c) : by.set(k, [c]); });
+      miss.forEach(i => {
+        const k = need[i], v = by.get(k) || [];
+        ents[i].v = v;
+        if (list.bad) { ents[i].t = 0; ents[i].bad = true; } else gjStore.set("cctv2:" + k, v); // 실패했으면 다음에 다시 받아요
+      });
+    })();
+    ents.forEach(e => { e.p = p; });
+  }
+  const wait = [...new Set(keys.map(k => cctvCells.get(k)).filter(e => e && !e.v).map(e => e.p))];
+  if (wait.length) { if (onPart) onPart(out()); await Promise.all(wait); }
+  const list = out();
+  list.bad = keys.some(k => (cctvCells.get(k) || {}).bad);
+  return list;
+}
+// 지도 표시 맞추기: 그대로인 것은 두고 달라진 것만 (S = { layer, list })
+function cctvSync(m, S, list) {
+  const z = m.getZoom(), old = new Map();
+  S.list.forEach(x => { if (x.mk) old.set(cctvId(x), x); });
+  const open = S.list.find(x => x.mk && x.mk.isPopupOpen());
+  if (open && !list.some(c => cctvId(c) === cctvId(open))) list = [...list, open]; // 보고 있는 영상은 그대로
+  const next = list.map(c => { const o = old.get(cctvId(c)); if (!o) return { ...c, mk: null }; o.url = c.url; o.at = c.at; return o; });
+  // 축소했을 때는 가까운 것끼리 묶기
+  const groups = new Map(), solo = new Set();
+  if (z <= 13) next.forEach(x => { const p = m.project([x.lat, x.lng], z), k = `${Math.floor(p.x / 60)}:${Math.floor(p.y / 60)}`; groups.has(k) ? groups.get(k).push(x) : groups.set(k, [x]); });
+  else next.forEach(x => solo.add(x));
+  (S.groups || []).forEach(g => S.layer.removeLayer(g)); S.groups = [];
+  groups.forEach(g => {
+    if (g.includes(open)) solo.add(open);
+    g = g.filter(x => x !== open);
+    if (g.length < 2) { g.forEach(x => solo.add(x)); return; }
+    const at = [g.reduce((a, x) => a + x.lat, 0) / g.length, g.reduce((a, x) => a + x.lng, 0) / g.length];
+    const mk = L.marker(at, { zIndexOffset: 390, icon: L.divIcon({ className: "", iconSize: [40, 40], iconAnchor: [20, 20], html: `<div class="cctv-grp" aria-label="CCTV ${g.length}곳">${g.length}</div>` }) });
+    mk.on("click", () => m.setView(at, Math.min(z + 2, m.getMaxZoom() || 18)));
+    S.groups.push(mk.addTo(S.layer));
+  });
+  const keep = new Set(next);
+  S.list.forEach(x => { if (x.mk && !(keep.has(x) && solo.has(x))) { S.layer.removeLayer(x.mk); x.mk = null; } });
+  S.list = next;
+  solo.forEach(x => {
+    if (x.mk) return;
+    x.mk = L.marker([x.lat, x.lng], { icon: cctvIcon(x), zIndexOffset: 400 }).bindTooltip(esc(x.name), { direction: "top", offset: [0, -12] })
+      .bindPopup(() => cctvPopupHtml(x, S.list.indexOf(x)), { maxWidth: 380, minWidth: 260, autoPanPaddingTopLeft: [10, 60] });
+    x.mk.on("popupopen", ev => {
+      const el = ev.popup.getElement(), v = el && el.querySelector("video.cctv-vid"); if (!v) return;
+      cctvDblTap(v.parentElement, () => cctvFull(x, el.querySelector(".cctv-pop")));
+      cctvPlay(x, v, el.querySelector(".cctv-msg"));
+    });
+    x.mk.on("popupclose", () => cctvStop());
+    x.mk.addTo(S.layer);
+  });
+}
+// 두 번 누르기 (스마트폰·마우스 공통)
+function cctvDblTap(el, fn) {
+  if (el.__dbl) { el.__dbl = fn; return; }
+  el.__dbl = fn; let last = 0;
+  el.addEventListener("click", () => { const n = Date.now(); if (n - last < 350) { last = 0; el.__dbl(); } else last = n; });
+  el.addEventListener("dblclick", e => e.stopPropagation()); // 지도 확대로 넘어가지 않게
+}
+// 전체화면: 보던 영상 칸을 그대로 옮겨서 크게 (아이폰은 전체화면 기능이 없어도 화면을 꽉 채워요)
+function cctvFull(c, pop) {
+  const box = pop && pop.querySelector(".nv-cpop-v"), vid = box && box.querySelector("video");
+  if (!vid || document.querySelector(".cfx")) return;
+  const msg = box.querySelector(".cctv-msg"), hole = document.createElement("div"), ov = document.createElement("div");
+  hole.className = "nv-cpop-v";
+  ov.className = "cfx"; ov.setAttribute("role", "dialog"); ov.setAttribute("aria-label", c.name + " CCTV 전체화면");
+  ov.innerHTML = `<div class="cfx-in"><div class="cfx-top"><b>${esc(c.name)}</b><button type="button" class="cfx-x">${CCTV_IC.x}닫기</button></div>
+    <div class="cfx-bot"><button type="button" class="cfx-re">${CCTV_IC.re}다시 보기</button><button type="button" class="cfx-rot">${CCTV_IC.rot}가로로 보기</button></div></div>`;
+  (document.fullscreenElement || document.body).appendChild(ov);
+  L.DomEvent.disableClickPropagation(ov); L.DomEvent.disableScrollPropagation(ov);
+  box.replaceWith(hole); ov.firstChild.prepend(box);
+  const resume = () => { if (vid.paused && vid.readyState) vid.play().catch(() => {}); };
+  resume();
+  const dbl0 = box.__dbl;
+  let done = false, was = false;
+  const close = () => {
+    if (done) return; done = true;
+    document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("keydown", onKey, true);
+    try { screen.orientation.unlock(); } catch {}
+    if (hole.isConnected) { hole.replaceWith(box); if (dbl0) box.__dbl = dbl0; resume(); } else cctvStop();
+    if (document.fullscreenElement === ov) document.exitFullscreen().catch(() => {});
+    ov.remove();
+  };
+  const onFs = () => { if (document.fullscreenElement === ov) was = true; else if (was) close(); }; // 뒤로 가기로 나가도 닫혀요
+  const onKey = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  document.addEventListener("fullscreenchange", onFs); document.addEventListener("keydown", onKey, true);
+  cctvDblTap(box, close);
+  ov.querySelector(".cfx-x").onclick = close;
+  ov.querySelector(".cfx-re").onclick = () => { msg.textContent = "영상 불러오는 중…"; msg.style.display = "flex"; cctvPlay(c, vid, msg); };
+  const rot = ov.querySelector(".cfx-rot");
+  rot.onclick = () => { rot.lastChild.textContent = ov.classList.toggle("rot") ? "세로로 보기" : "가로로 보기"; };
+  try {
+    const p = ov.requestFullscreen && ov.requestFullscreen({ navigationUI: "hide" });
+    if (p) p.then(() => matchMedia("(pointer:coarse)").matches && screen.orientation && screen.orientation.lock && screen.orientation.lock("landscape")).catch(() => {});
+  } catch {}
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .nv-cpop-v{touch-action:manipulation;}
+  .nv-cpop-acts{display:flex;gap:8px;padding:8px 10px 0;}
+  .nv-cpop-acts button{flex:1;min-height:48px;display:flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;border:1.5px solid #ced4da;background:#fff;color:#212529;font:inherit;font-size:15px;font-weight:800;cursor:pointer;touch-action:manipulation;white-space:nowrap;}
+  .nv-cpop-acts .cctv-big{background:#1b64da;border-color:#1b64da;color:#fff;}
+  .nv-cpop-acts button:active,.cfx button:active{filter:brightness(.88);}
+  .nv-cpop-acts button:focus-visible,.cfx button:focus-visible{outline:3px solid #ffd43b;outline-offset:2px;}
+  .cctv-grp{width:40px;height:40px;box-sizing:border-box;border-radius:50%;background:#7048e8;color:#fff;border:3px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:800;}
+  .cfx{position:fixed;inset:0;z-index:2147483000;background:#000;overflow:hidden;}
+  .cfx-in{position:absolute;inset:0;}
+  .cfx .nv-cpop-v{position:absolute;inset:0;aspect-ratio:auto;}
+  .cfx .nv-cpop-v video{object-fit:contain;}
+  .cfx .nv-live{display:none;}
+  .cfx-top,.cfx-bot{position:absolute;left:0;right:0;z-index:2;display:flex;align-items:center;gap:10px;pointer-events:none;
+    padding:12px calc(12px + env(safe-area-inset-right)) 12px calc(12px + env(safe-area-inset-left));}
+  .cfx-top{top:env(safe-area-inset-top);justify-content:space-between;}
+  .cfx-bot{bottom:env(safe-area-inset-bottom);justify-content:center;}
+  .cfx-top b{color:#fff;font-size:16px;text-shadow:0 1px 4px #000,0 0 2px #000;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .cfx button{pointer-events:auto;flex:none;min-height:52px;padding:0 18px;display:flex;align-items:center;gap:7px;border-radius:26px;border:2px solid rgba(255,255,255,.9);background:rgba(0,0,0,.72);color:#fff;font:inherit;font-size:16px;font-weight:800;cursor:pointer;touch-action:manipulation;white-space:nowrap;}
+  @media (orientation:portrait){.cfx.rot .cfx-in{inset:auto;left:50%;top:50%;width:100vh;width:100dvh;height:100vw;transform:translate(-50%,-50%) rotate(90deg);}}
+  @media (orientation:landscape){.cfx-rot{display:none !important;}}
+  `;
+  document.head.appendChild(st);
+})();
