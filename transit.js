@@ -12823,3 +12823,109 @@ function exCardRender() {
     if (!sec.classList.contains("hidden")) open();
   }
 })();
+
+// 🚗 한국도로공사 톨게이트 입·출구 교통량 (trafficIc, 1시간 자료)
+//  - 광주 주변 요금소 12곳: 들어간 차(입구)·나온 차(출구)·하이패스 비율
+//  - 「🚦 교통·주차」 고속도로 카드 아래 막대그래프 · 모든 지도 「교통」을 켜면 요금소 위치에 교통량 표시
+const EX_GJ_UNITS = [["167", "광주"], ["261", "동광주"], ["569", "북광주"], ["552", "서광산"], ["553", "동광산"], ["718", "남광산"], ["166", "장성"], ["719", "남장성"], ["568", "장성물류"], ["551", "나주"], ["249", "담양"], ["262", "창평"]];
+const TOLL = { at: 0, p: null, list: [] };
+async function tollFetch(force) {
+  if (!force && TOLL.p && Date.now() - TOLL.at < 600000) return TOLL.p;
+  TOLL.at = Date.now();
+  TOLL.p = (async () => {
+    const k = await exKey(), units = await exUnits();
+    const list = await Promise.all(EX_GJ_UNITS.map(async ([code, name]) => {
+      try {
+        const j = await (await fetch(`https://data.ex.co.kr/openapi/trafficapi/trafficIc?key=${k}&type=json&tmType=1&unitCode=${code}&numOfRows=99&pageNo=1`)).json();
+        const rows = Array.isArray(j.trafficIc) ? j.trafficIc : [];
+        const o = { code, name, in: 0, out: 0, hp: 0, tm: "", date: "" };
+        rows.forEach(r => { const v = +r.trafficAmout || 0; if (r.inoutType === "0") o.in += v; else o.out += v; if (r.tcsType === "2") o.hp += v; o.tm = r.sumTm || o.tm; o.date = r.sumDate || o.date; });
+        const u = units.find(x => x[0] === exNorm(name) && x[1] > 34.9 && x[1] < 35.4 && x[2] > 126.5 && x[2] < 127.2);
+        if (u) { o.lat = u[1]; o.lng = u[2]; }
+        o.total = o.in + o.out;
+        return o;
+      } catch { return null; }
+    }));
+    TOLL.list = list.filter(x => x && x.total > 0).sort((a, b) => b.total - a.total);
+    return TOLL.list;
+  })().catch(() => { TOLL.at = 0; return []; });
+  return TOLL.p;
+}
+const tollHour = x => x && x.tm ? `${+String(x.tm).slice(0, 2)}시` : "";
+function tollPopup(x) {
+  return `<div style="min-width:190px"><div style="font-weight:800;font-size:14px;">🚗 ${esc(x.name)} 요금소</div>
+    <div style="margin:4px 0;font-size:13px;">들어감 <b>${x.in.toLocaleString()}대</b> · 나옴 <b>${x.out.toLocaleString()}대</b></div>
+    <div class="muted" style="font-size:12px;">하이패스 ${x.total ? Math.round(x.hp / x.total * 100) : 0}% · ${tollHour(x)}~${(+String(x.tm).slice(0, 2) + 1) % 24}시 1시간 동안 · 제공: 한국도로공사</div></div>`;
+}
+function tollDraw(m, list) {
+  if (!m._tollg) m._tollg = L.layerGroup().addTo(m); else if (!m.hasLayer(m._tollg)) m._tollg.addTo(m);
+  m._tollg.clearLayers();
+  if (m.getZoom() < 10) return;
+  const max = Math.max(1, ...list.map(x => x.total));
+  list.filter(x => x.lat).forEach(x => {
+    const hot = x.total / max > 0.6;
+    L.marker([x.lat, x.lng], { icon: L.divIcon({ className: "", iconSize: null, iconAnchor: [0, 0], html: `<div class="toll-badge${hot ? " hot" : ""}">🚗 ${esc(x.name)} ${x.total.toLocaleString()}대</div>` }), zIndexOffset: 700 })
+      .bindPopup(() => tollPopup(x)).addTo(m._tollg);
+  });
+}
+(() => {
+  const r0 = trRefresh;
+  trRefresh = function (m) {
+    const out = r0.apply(this, arguments);
+    try { if (m && m._tr && m._tr.on) tollFetch().then(list => { if (m._tr && m._tr.on) tollDraw(m, list); }); } catch {}
+    return out;
+  };
+  const t0 = trToggle;
+  trToggle = function (m) {
+    const out = t0.apply(this, arguments);
+    try { if (m && m._tr && !m._tr.on && m._tollg) m._tollg.clearLayers(); } catch {}
+    return out;
+  };
+})();
+function tollCardRender() {
+  const box = document.getElementById("tollBox"); if (!box) return;
+  box.innerHTML = `<p class="muted">톨게이트 교통량을 불러오는 중…</p>`;
+  tollFetch(true).then(list => {
+    if (!list.length) { box.innerHTML = `<p class="muted">톨게이트 교통량 자료를 불러오지 못했어요.</p>`; return; }
+    const max = Math.max(...list.map(x => Math.max(x.in, x.out)));
+    const sumIn = list.reduce((s, x) => s + x.in, 0), sumOut = list.reduce((s, x) => s + x.out, 0);
+    box.innerHTML = `<div class="toll-sum">${tollHour(list[0])}~${(+String(list[0].tm).slice(0, 2) + 1) % 24}시 1시간 동안 광주 주변 요금소 <b>들어감 ${sumIn.toLocaleString()}대</b> · <b class="o">나옴 ${sumOut.toLocaleString()}대</b></div>
+      <div class="toll-lg"><span class="i"></span>들어감(고속도로로) <span class="o"></span>나옴(시내로)</div>
+      <ol class="toll-list">${list.map(x => `<li data-toll="${x.code}"><div class="toll-n"><b>${esc(x.name)}</b><small>${x.total.toLocaleString()}대 · 하이패스 ${x.total ? Math.round(x.hp / x.total * 100) : 0}%</small></div>
+        <div class="toll-bars"><div class="toll-bar i" style="width:${Math.max(2, x.in / max * 82)}%"><span>${x.in.toLocaleString()}</span></div><div class="toll-bar o" style="width:${Math.max(2, x.out / max * 82)}%"><span>${x.out.toLocaleString()}</span></div></div></li>`).join("")}</ol>
+      <p class="muted" style="font-size:12px;margin-top:6px;">한국도로공사 1시간 집계라 1~2시간 늦게 나와요 · 이름을 누르면 지도에서 보여 줘요</p>`;
+    box.querySelectorAll("[data-toll]").forEach(li => li.onclick = () => {
+      const x = list.find(y => y.code === li.dataset.toll), m = typeof citsState !== "undefined" && citsState.map;
+      if (!x || !x.lat || !m) return;
+      tollDraw(m, list); m.setView([x.lat, x.lng], 14);
+      m.getContainer().scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => L.popup().setLatLng([x.lat, x.lng]).setContent(tollPopup(x)).openOn(m), 400);
+    });
+  });
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .toll-badge{display:inline-block;transform:translate(-50%,-50%);background:#fff;color:#343a40;border:1.5px solid #495057;font-size:11.5px;font-weight:800;border-radius:10px;padding:2px 7px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.3);}
+  .toll-badge.hot{background:#fff4e6;border-color:#e8590c;color:#d9480f;}
+  .toll-sum{font-size:14px;margin:4px 0;} .toll-sum b{color:#2b8a3e;} .toll-sum b.o{color:#1b64da;}
+  .toll-lg{font-size:12px;color:#6b7684;margin-bottom:4px;} .toll-lg span{display:inline-block;width:12px;height:8px;border-radius:3px;margin:0 3px 0 8px;vertical-align:middle;} .toll-lg .i{background:#40c057;margin-left:0;} .toll-lg .o{background:#4dabf7;}
+  .toll-list{list-style:none;margin:0;padding:0;}
+  .toll-list li{display:flex;gap:10px;align-items:center;padding:7px 2px;border-bottom:1px solid var(--border);cursor:pointer;}
+  .toll-n{flex:0 0 92px;} .toll-n b{display:block;font-size:14px;} .toll-n small{font-size:11px;color:#6b7684;}
+  .toll-bars{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;}
+  .toll-bar{height:14px;border-radius:4px;position:relative;min-width:2px;} .toll-bar.i{background:#40c057;} .toll-bar.o{background:#4dabf7;}
+  .toll-bar span{position:absolute;left:calc(100% + 4px);top:-1px;font-size:11px;font-weight:700;color:#495057;white-space:nowrap;}
+  `;
+  document.head.appendChild(st);
+  const card = document.getElementById("exCard");
+  if (card && !document.getElementById("tollBox")) {
+    card.insertAdjacentHTML("beforeend", `<h3 style="font-size:16px;margin:16px 0 4px;">🚗 광주 주변 톨게이트 교통량 <span class="muted" style="font-size:12px;font-weight:600;">한국도로공사</span></h3><div id="tollBox"></div>`);
+    let done = false;
+    const open = () => { if (!done) { done = true; tollCardRender(); } };
+    document.querySelectorAll('.tab-btn[data-tab="tab-cits"]').forEach(b => b.addEventListener("click", open));
+    const sec = document.getElementById("tab-cits");
+    if (sec && !sec.classList.contains("hidden")) open();
+    const re = document.getElementById("exRe"); if (re) re.addEventListener("click", tollCardRender);
+  }
+})();
