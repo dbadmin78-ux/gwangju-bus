@@ -12929,3 +12929,56 @@ function tollCardRender() {
     const re = document.getElementById("exRe"); if (re) re.addEventListener("click", tollCardRender);
   }
 })();
+
+// ⚡ 도로공사 자료 빨리: 요금소 위치 목록은 여러 쪽을 한꺼번에 받고(전체 602곳), 톨게이트 교통량은 위치를 기다리지 않고 먼저 보여 줘요
+(() => {
+  exUnits = async function () {
+    if (EXC.units && EXC.units.length > 500) return EXC.units;
+    if (EXC.unitsP) return EXC.unitsP;
+    EXC.unitsP = (async () => {
+      let list = null;
+      try { list = await gjStore.get("ex:units2", 7 * 864e5); } catch {}
+      if (!Array.isArray(list) || list.length < 500) {
+        const k = await exKey();
+        const pages = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(p =>
+          fetch(`https://data.ex.co.kr/openapi/locationinfo/locationinfoUnit?numOfRows=99&pageNo=${p}&key=${k}&type=json`).then(r => r.json()).then(j => j.list || []).catch(() => [])));
+        const seen = new Set(); list = [];
+        pages.flat().forEach(x => { const id = (x.unitCode || "").trim() + x.unitName; if (seen.has(id) || !(+x.yValue && +x.xValue)) return; seen.add(id); list.push([exNorm(x.unitName), +(+x.yValue).toFixed(6), +(+x.xValue).toFixed(6), String(x.routeName || "")]); });
+        if (list.length) try { gjStore.set("ex:units2", list); } catch {}
+      }
+      EXC.units = list;
+      return list;
+    })().catch(() => { EXC.unitsP = null; return EXC.units || []; }).finally(() => { setTimeout(() => { EXC.unitsP = null; }, 0); });
+    return EXC.unitsP;
+  };
+  tollFetch = function (force) {
+    if (!force && TOLL.p && Date.now() - TOLL.at < 600000) return TOLL.p;
+    TOLL.at = Date.now();
+    const place = (o, units) => { const u = (units || []).find(y => y[0] === exNorm(o.name) && y[1] > 34.9 && y[1] < 35.4 && y[2] > 126.5 && y[2] < 127.2); if (u) { o.lat = u[1]; o.lng = u[2]; } };
+    TOLL.p = (async () => {
+      const k = await exKey();
+      const up = exUnits();
+      const list = await Promise.all(EX_GJ_UNITS.map(async ([code, name]) => {
+        try {
+          const j = await (await fetch(`https://data.ex.co.kr/openapi/trafficapi/trafficIc?key=${k}&type=json&tmType=1&unitCode=${code}&numOfRows=99&pageNo=1`)).json();
+          const rows = Array.isArray(j.trafficIc) ? j.trafficIc : [];
+          const o = { code, name, in: 0, out: 0, hp: 0, tm: "", date: "" };
+          rows.forEach(r => { const v = +r.trafficAmout || 0; if (r.inoutType === "0") o.in += v; else o.out += v; if (r.tcsType === "2") o.hp += v; o.tm = r.sumTm || o.tm; o.date = r.sumDate || o.date; });
+          o.total = o.in + o.out;
+          return o;
+        } catch { return null; }
+      }));
+      TOLL.list = list.filter(x => x && x.total > 0).sort((a, b) => b.total - a.total);
+      if (EXC.units) TOLL.list.forEach(o => place(o, EXC.units));
+      // 위치 목록은 기다리지 않아요: 오면 지도 표시를 다시 해요
+      up.then(units => {
+        TOLL.list.forEach(o => { if (!o.lat) place(o, units); });
+        (window.__gjMaps || []).forEach(m => { try { if (m._tr && m._tr.on) tollDraw(m, TOLL.list); } catch {} });
+      });
+      return TOLL.list;
+    })().catch(() => { TOLL.at = 0; return []; });
+    return TOLL.p;
+  };
+  // 첫 방문 때 미리 받아 두기 (로그인 상태에서 한가할 때)
+  setTimeout(() => { try { if (getEncodedServiceKey()) exUnits(); } catch {} }, 6000);
+})();
