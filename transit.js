@@ -12289,3 +12289,206 @@ function oilAttach(m) {
   const sweep = () => (window.__gjMaps || []).forEach(m => { try { oilAttach(m); } catch {} });
   sweep(); setTimeout(sweep, 2500);
 })();
+
+// 🔎 지도 검색: 길찾기처럼 「출발지」·「도착지」 칸 + 🎯 지도에서 찍기
+//  - 칸에 장소·주소를 쓰면 추천 목록이 뜨고, 고르면 바로 지정
+//  - 🎯 찍기를 누르고 지도를 한 번 누르면 그 자리가 출발지(도착지)가 돼요 (주소 자동 표시)
+//  - 고른 곳은 지도 검색 지도에도 초록(출발)·빨강(도착) 깃발로 표시
+const SRB = { pick: null, until: 0, mk: { start: null, end: null }, t: null, seq: 0 };
+function srbMap() { return window.srchState && window.srchState.map; }
+function srbFlag(w) {
+  const c = w === "start" ? "#16a34a" : "#dc2626", t = w === "start" ? "출발" : "도착";
+  return L.divIcon({ className: "", iconSize: [44, 50], iconAnchor: [22, 48],
+    html: `<div class="srb-flag" style="background:${c}">${t}</div><div class="srb-flag-t" style="border-top-color:${c}"></div>` });
+}
+function srbMarks() {
+  const m = srbMap(); if (!m) return;
+  ["start", "end"].forEach(w => {
+    const p = planState[w];
+    if (SRB.mk[w]) { m.removeLayer(SRB.mk[w]); SRB.mk[w] = null; }
+    if (p && p.lat) SRB.mk[w] = L.marker([p.lat, p.lng], { icon: srbFlag(w), zIndexOffset: 2000, interactive: false }).addTo(m);
+  });
+}
+function srbSet(w, lat, lng, name) {
+  planEnsureMap();
+  planSetPoint(w, { lat: +lat, lng: +lng }, name || "지도에서 고른 곳");
+  srchRouteBar();
+  const m = srbMap();
+  if (m) {
+    const o = planState[w === "start" ? "end" : "start"];
+    if (o && o.lat) m.fitBounds([[+lat, +lng], [o.lat, o.lng]], { padding: [60, 60], maxZoom: 16 });
+    else m.setView([+lat, +lng], Math.max(m.getZoom(), 15));
+  }
+}
+function srbPickStart(w) {
+  const m = srbMap(); if (!m) return;
+  SRB.pick = w;
+  const c = m.getContainer();
+  c.classList.add("srb-picking");
+  let tip = c.querySelector(".srb-pick-tip");
+  if (!tip) { tip = document.createElement("div"); tip.className = "srb-pick-tip"; c.appendChild(tip); }
+  tip.innerHTML = `🎯 지도에서 <b>${w === "start" ? "출발지" : "도착지"}</b>를 눌러 주세요 <button type="button">취소</button>`;
+  tip.style.display = "flex";
+  tip.querySelector("button").onclick = e => { e.stopPropagation(); srbPickEnd(); };
+  m.closePopup();
+  srchRouteBar();
+  c.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function srbPickEnd() {
+  const m = srbMap();
+  SRB.pick = null;
+  if (m) { const c = m.getContainer(); c.classList.remove("srb-picking"); const tip = c.querySelector(".srb-pick-tip"); if (tip) tip.style.display = "none"; }
+  srchRouteBar();
+}
+async function srbPickAt(ll) {
+  const w = SRB.pick; if (!w) return;
+  SRB.until = Date.now() + 1500;
+  srbPickEnd();
+  srbSet(w, ll.lat, ll.lng, "지도에서 고른 곳 (주소 찾는 중…)");
+  let name = "지도에서 고른 곳";
+  try {
+    const ar = await vwAddrJsonp(ll.lat, ll.lng);
+    const res = (ar && ar.status === "OK" && ar.result) || [];
+    const road = (res.find(r => r.type === "road") || {}).text || "", parcel = (res.find(r => r.type === "parcel") || {}).text || "";
+    const a = (road || parcel).replace(/^전남광주통합특별시\s*|^광주광역시\s*/, "").trim();
+    if (a) name = a;
+  } catch {}
+  const p = planState[w];
+  if (p && Math.abs(p.lat - ll.lat) < 1e-7 && Math.abs(p.lng - ll.lng) < 1e-7) planSetPoint(w, { lat: ll.lat, lng: ll.lng }, name);
+  srchRouteBar();
+}
+// 찍기 중에는 지도를 눌러도 「이 자리」 창이 뜨지 않게
+(() => {
+  const t0 = mapTapInfo;
+  mapTapInfo = function (m, ll) {
+    if (m && m === srbMap() && (SRB.pick || Date.now() < SRB.until)) { if (SRB.pick) srbPickAt(ll); return; }
+    return t0.apply(this, arguments);
+  };
+})();
+function srchRouteBar() {
+  const sec = document.getElementById("tab-msearch");
+  const mapEl = document.getElementById("srchMap");
+  if (!sec || !mapEl) return;
+  let bar = document.getElementById("srchRoute");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "srchRoute";
+    mapEl.parentElement.insertBefore(bar, mapEl);
+    bar.addEventListener("click", e => {
+      const it = e.target.closest("[data-dd]");
+      if (it) { const w = it.closest("[data-w]").dataset.w, x = SRB.dd && SRB.dd[+it.dataset.dd]; if (x) srbSet(w, x.lat, x.lng, x.name); return; }
+      const b = e.target.closest("[data-sr]");
+      if (!b) return;
+      const k = b.dataset.sr;
+      if (k === "go") { srbPickEnd(); srchGoPlan(); return; }
+      if (k === "swap") { if (typeof planSwap === "function") planSwap(); srchRouteBar(); return; }
+      if (k === "ps" || k === "pe") { const w = k === "ps" ? "start" : "end"; if (SRB.pick === w) srbPickEnd(); else srbPickStart(w); return; }
+      if (k === "me") {
+        if (!navigator.geolocation) return;
+        b.textContent = "찾는 중…";
+        navigator.geolocation.getCurrentPosition(p => srbSet("start", p.coords.latitude, p.coords.longitude, "내 위치"),
+          () => { b.textContent = "위치 권한 필요"; }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
+        return;
+      }
+      if (k === "xs" || k === "xe") {
+        const w = k === "xs" ? "start" : "end", mk = w === "start" ? "mStart" : "mEnd";
+        planState[w] = null;
+        const inp = document.getElementById(w === "start" ? "planStartText" : "planEndText"); if (inp) inp.value = "";
+        if (planState[mk] && planState.map) { planState.map.removeLayer(planState[mk]); planState[mk] = null; }
+        srchRouteBar();
+      }
+    });
+    bar.addEventListener("input", e => {
+      const inp = e.target.closest("input[data-q]"); if (!inp) return;
+      const w = inp.dataset.q, q = inp.value.trim(), dd = bar.querySelector(`[data-w="${w}"] .srb-dd`);
+      clearTimeout(SRB.t);
+      if (q.length < 2) { dd.innerHTML = ""; dd.style.display = "none"; return; }
+      const my = ++SRB.seq;
+      SRB.t = setTimeout(async () => {
+        const m = srbMap(), c = m ? m.getCenter() : { lat: 35.1595, lng: 126.8526 };
+        let list = [];
+        try { list = (await vwSearch(q, { lat: c.lat, lng: c.lng })).slice(0, 7); } catch {}
+        if (my !== SRB.seq) return;
+        SRB.dd = list;
+        dd.innerHTML = list.length ? list.map((x, i) => `<button type="button" data-dd="${i}"><b>📍 ${esc(x.name)}</b><small>${esc((x.addr && x.addr !== x.name ? x.addr : (x.cat || "").split(" > ").slice(-1)[0]) || "")}</small></button>`).join("")
+          : `<div class="srb-none">「${esc(q)}」 찾는 결과가 없어요. 🎯 찍기로 지도에서 골라 보세요.</div>`;
+        dd.style.display = "block";
+      }, 280);
+    });
+    bar.addEventListener("keydown", e => {
+      const inp = e.target.closest("input[data-q]"); if (!inp || e.key !== "Enter") return;
+      e.preventDefault();
+      setTimeout(() => { const f = bar.querySelector(`[data-w="${inp.dataset.q}"] [data-dd="0"]`); if (f) f.click(); }, 400);
+    });
+    document.addEventListener("click", e => { if (!e.target.closest("#srchRoute")) bar.querySelectorAll(".srb-dd").forEach(d => d.style.display = "none"); });
+  }
+  const row = w => {
+    const p = planState[w], on = SRB.pick === w, S = w === "start";
+    return `<div class="srb-r" data-w="${w}"><span class="srb-dot ${S ? "s" : "e"}"></span><span class="srb-l">${S ? "출발" : "도착"}</span>
+      <div class="srb-in"><input data-q="${w}" type="search" autocomplete="off" placeholder="${S ? "출발지" : "도착지"} 검색 (장소·주소)" value="${p ? esc(p.name || "") : ""}" /><div class="srb-dd"></div></div>
+      ${p ? `<button type="button" class="srb-x" data-sr="${S ? "xs" : "xe"}" title="지우기">✕</button>` : ""}
+      <button type="button" class="srb-pk${on ? " on" : ""}" data-sr="${S ? "ps" : "pe"}" title="지도에서 찍기">🎯 ${on ? "찍는 중" : "찍기"}</button>
+      ${S && !p ? `<button type="button" class="srb-me" data-sr="me">📍 내 위치</button>` : ""}</div>`;
+  };
+  const s = planState.start, en = planState.end;
+  bar.innerHTML = row("start") + row("end") +
+    `<div class="srb-btns"><button type="button" class="srb-sw" data-sr="swap" title="출발·도착 바꾸기">⇅</button>
+     <button type="button" class="srb-go" data-sr="go" ${s && en ? "" : "disabled"}>🧭 ${s && en ? "길찾기 (경로 보기)" : "출발지·도착지를 고르면 길찾기"}</button></div>
+     <div class="srb-hint">칸에 장소를 쓰거나, 🎯 찍기를 누른 뒤 지도를 누르세요. 지도의 가게·장소를 눌러 「출발」·「도착」을 골라도 돼요.</div>`;
+  srbMarks();
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  #srchRoute .srb-r{flex-wrap:nowrap;}
+  .srb-in{flex:1;min-width:0;position:relative;}
+  .srb-in input{width:100%;min-height:38px;border:1px solid #e5e8eb;border-radius:10px;padding:0 10px;font-size:14.5px;font-weight:700;color:#191f28;background:#f9fafb;font-family:inherit;box-sizing:border-box;}
+  .srb-in input:focus{outline:none;border-color:var(--primary,#2068e3);background:#fff;}
+  .srb-dd{display:none;position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:1500;background:#fff;border:1px solid #e5e8eb;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.16);max-height:300px;overflow-y:auto;}
+  .srb-dd button{display:block;width:100%;text-align:left;border:none;background:#fff;padding:9px 12px;border-bottom:1px solid #f2f4f6;cursor:pointer;font-family:inherit;}
+  .srb-dd button:hover{background:#f2f8ff;} .srb-dd b{display:block;font-size:14px;color:#191f28;} .srb-dd small{display:block;font-size:12px;color:#6b7684;margin-top:1px;}
+  .srb-none{padding:10px 12px;font-size:13px;color:#6b7684;}
+  .srb-pk{flex:0 0 auto;min-height:36px;border:none;border-radius:10px;background:#fff4e6;color:#d9480f;font-size:12.5px;font-weight:800;padding:0 9px;cursor:pointer;font-family:inherit;white-space:nowrap;}
+  .srb-pk.on{background:#d9480f;color:#fff;}
+  .srb-hint{font-size:11.5px;color:#6b7684;margin-top:6px;}
+  .srb-picking, .srb-picking .leaflet-interactive{cursor:crosshair !important;}
+  .srb-pick-tip{display:none;position:absolute;left:50%;top:10px;transform:translateX(-50%);z-index:1200;align-items:center;gap:8px;background:#d9480f;color:#fff;font-size:13.5px;font-weight:700;padding:7px 8px 7px 14px;border-radius:20px;box-shadow:0 2px 10px rgba(0,0,0,.3);white-space:nowrap;}
+  .srb-pick-tip button{border:none;background:rgba(255,255,255,.25);color:#fff;border-radius:14px;padding:4px 10px;font-weight:800;cursor:pointer;font-family:inherit;}
+  .srb-flag{color:#fff;font-size:12px;font-weight:800;border-radius:10px;padding:4px 0;text-align:center;width:44px;box-shadow:0 2px 6px rgba(0,0,0,.35);}
+  .srb-flag-t{width:0;height:0;margin:0 auto;border:7px solid transparent;border-bottom:0;}
+  @media (max-width:420px){ .srb-l{display:none;} .srb-pk{padding:0 7px;} .srb-me{padding:0 7px;font-size:12px;} }
+  `;
+  document.head.appendChild(st);
+  // 지도 검색 지도가 만들어지면 표시 다시 그리기
+  setTimeout(() => { if (document.querySelector('.tab-btn.active[data-tab="tab-msearch"]')) srchRouteBar(); }, 300);
+  // 길찾기 화면에서 바뀐 출발·도착도 따라가기
+  const ps0 = planSetPoint;
+  planSetPoint = function () { const r = ps0.apply(this, arguments); try { if (document.getElementById("srchRoute")) setTimeout(srchRouteBar, 0); } catch {} return r; };
+})();
+
+// ⛽ 길찾기 관련 지도(길찾기 · 지도 검색 · 지도·내 위치)는 주유소 가격표를 처음부터 켜 둬요
+//  - 지도 왼쪽 「유가」로 끄면 그 지도는 다음에도 꺼진 채로 기억해요
+(() => {
+  const AUTO = ["planMap", "srchMap", "map"];
+  const offKey = id => "gjbis_oil_off_" + id;
+  const isOff = id => { try { return localStorage.getItem(offKey(id)) === "1"; } catch { return false; } };
+  document.addEventListener("click", e => {
+    const b = e.target.closest && e.target.closest(".mt-oil");
+    if (!b || !e.isTrusted) return;
+    const c = b.closest(".leaflet-container"); if (!c || !AUTO.includes(c.id)) return;
+    setTimeout(() => { try { localStorage.setItem(offKey(c.id), b.classList.contains("on") ? "0" : "1"); } catch {} }, 0);
+  }, true);
+  const auto = m => {
+    try {
+      const c = m && m.getContainer(); if (!c || !AUTO.includes(c.id) || m.__oilAuto) return;
+      if (!m.__oil) return;
+      m.__oilAuto = true;
+      if (isOff(c.id) || m.__oil.on) return;
+      const b = c.querySelector(".mt-oil"); if (b) b.click();
+    } catch {}
+  };
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); setTimeout(() => auto(m), 300); setTimeout(() => auto(m), 1500); return out; };
+  const sweep = () => (window.__gjMaps || []).forEach(auto);
+  setTimeout(sweep, 3000); setTimeout(sweep, 6000);
+})();
