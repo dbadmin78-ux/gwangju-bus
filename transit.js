@@ -12982,3 +12982,175 @@ function tollCardRender() {
   // 첫 방문 때 미리 받아 두기 (로그인 상태에서 한가할 때)
   setTimeout(() => { try { if (getEncodedServiceKey()) exUnits(); } catch {} }, 6000);
 })();
+
+// 🚧 경찰청 TCS 도로 공사 정보 (UTIC 개방데이터 · 하루 3번 07·10·13시 30분 갱신)
+//  - 광주 5개 경찰서(동부·서부·남부·북부·광산)에 신고된 공사 중 오늘 진행 중인 것만
+//  - 「🚦 교통·주차」에 목록(구별·검색·짧은 공사 먼저) · 모든 지도 「교통」을 켜면 🚧 표시 (도로 이름으로 찾은 대략 위치)
+//  - UTIC 인증키는 암호화해서 넣었고 로그인해야 풀려요
+const UTIC_ENC = { salt: "dIz6rWKJ8BivYm73/o8CBQ==", iv: "Xnt9GwH1kfjtk9cC", ct: "kkh/C434WAfPXiEqzaUBUI8We3phEipeTc3Q1dgqihSqya6Sxf2dRc1v9sLZ6JiLHfOHllBqq9R8vw==", iter: 100000 };
+let uticKeyCache = "";
+async function uticKey() {
+  if (uticKeyCache) return uticKeyCache;
+  const pass = getEncodedServiceKey();
+  if (!pass) throw new Error("로그인한 뒤에 볼 수 있어요");
+  const enc = new TextEncoder(), b = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const base = await crypto.subtle.importKey("raw", enc.encode(pass), "PBKDF2", false, ["deriveKey"]);
+  const k = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b(UTIC_ENC.salt), iterations: UTIC_ENC.iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  uticKeyCache = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b(UTIC_ENC.iv) }, k, b(UTIC_ENC.ct)));
+  return uticKeyCache;
+}
+const TCS_POLI = { "2402": "동구", "2403": "서구", "2404": "남구", "2405": "북구", "2406": "광산구" };
+const TCS = { p: null, at: 0, list: [], area: "all", q: "", geoP: null };
+function tcsCsv(line) {
+  const out = []; let cur = "", q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if (ch === '"') q = true; else if (ch === ",") { out.push(cur); cur = ""; } else cur += ch;
+  }
+  out.push(cur); return out.map(s => s.trim());
+}
+const tcsYmd = d => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+const tcsDate = s => s && s.length === 8 ? `${+s.slice(4, 6)}/${+s.slice(6, 8)}` : "";
+const tcsYmdFull = s => s && s.length === 8 ? `${s.slice(2, 4)}.${s.slice(4, 6)}.${s.slice(6, 8)}` : "";
+const tcsTime = s => s && /^\d{4}$/.test(s) ? (s === "0000" || s === "2400" ? "" : `${s.slice(0, 2)}:${s.slice(2)}`) : "";
+async function tcsFetch(force) {
+  if (!force && TCS.p && Date.now() - TCS.at < 30 * 60000) return TCS.p;
+  TCS.at = Date.now();
+  TCS.p = (async () => {
+    let rows = null;
+    if (!force) try { rows = await gjStore.get("tcs:gj", 3 * 3600000); } catch {}
+    if (!Array.isArray(rows)) {
+      const k = await uticKey();
+      const t = await (await fetch(`https://www.utic.go.kr/guide/tcsOpenData.do?key=${k}`)).text();
+      rows = t.split(/\r?\n/).filter(l => /^240[2-6]-/.test(l)).map(tcsCsv);
+      try { gjStore.set("tcs:gj", rows); } catch {}
+    }
+    const today = tcsYmd(new Date()), max = String(new Date().getFullYear() + 6);
+    const days = (a, b) => (new Date(+b.slice(0, 4), +b.slice(4, 6) - 1, +b.slice(6, 8)) - new Date(+a.slice(0, 4), +a.slice(4, 6) - 1, +a.slice(6, 8))) / 864e5;
+    TCS.list = rows.map(c => ({ id: c[0], poli: c[1], poliName: c[4], from: c[5], to: c[6], tFrom: c[7], tTo: c[8], road: c[9] || "", ctrl: c[10] || "", name: c[11] || "", builder: c[12] || "", gu: TCS_POLI[c[1]] || "" }))
+      .filter(x => x.from && x.to && x.from <= today && x.to >= today && x.to.slice(0, 4) <= max)
+      .map(x => ({ ...x, len: days(x.from, x.to), newToday: x.from === today, endSoon: days(today, x.to) <= 7 }))
+      .sort((a, b) => (b.newToday - a.newToday) || (a.len > 365) - (b.len > 365) || a.to.localeCompare(b.to));
+    return TCS.list;
+  })().catch(e => { TCS.at = 0; TCS.err = String(e.message || e); return []; });
+  return TCS.p;
+}
+// 도로 이름으로 대략 위치 찾기 (한 번 찾은 곳은 30일 보관)
+async function tcsGeo(x) {
+  if (x.pt !== undefined) return x.pt;
+  const road = x.road.replace(/\(.*$/, "").split(/[,.·\/]|->|→/)[0].replace(/^(광주광역시|광주|동|서|남|북|광산)\s*/, "").trim();
+  if (!road || road.length < 2 || /일반도로|일대|관내/.test(road)) { x.pt = null; return null; }
+  const key = "tcs:geo:" + x.gu + road;
+  try { const c = await gjStore.get(key, 30 * 864e5); if (c !== null && c !== undefined) { x.pt = c.lat ? c : null; return x.pt; } } catch {}
+  let pt = null;
+  try {
+    const r = (await vwSearch(`광주 ${x.gu} ${road}`, { lat: 35.16, lng: 126.85 })) || [];
+    const f = r.find(y => y.lat > 35.0 && y.lat < 35.3 && y.lng > 126.6 && y.lng < 127.05);
+    if (f) pt = { lat: f.lat, lng: f.lng };
+  } catch {}
+  try { gjStore.set(key, pt || {}); } catch {}
+  x.pt = pt; return pt;
+}
+async function tcsGeoAll(list, limit = 60) {
+  const todo = list.filter(x => x.pt === undefined).slice(0, limit);
+  for (let i = 0; i < todo.length; i += 6) await Promise.all(todo.slice(i, i + 6).map(tcsGeo));
+  return list;
+}
+function tcsPopup(x) {
+  const tm = [tcsTime(x.tFrom), tcsTime(x.tTo)].filter(Boolean).join("~");
+  return `<div style="min-width:210px;max-width:280px"><div style="font-weight:800;font-size:14px;">🚧 ${esc(x.name || "도로 공사")}</div>
+    <div style="font-size:13px;margin:3px 0;">📍 ${esc(x.road)}${x.gu ? ` (${x.gu})` : ""}</div>
+    ${x.ctrl ? `<div style="font-size:13px;color:#e8590c;font-weight:700;">⛔ ${esc(x.ctrl)}</div>` : ""}
+    <div class="muted" style="font-size:12px;margin-top:3px;">${tcsYmdFull(x.from)} ~ ${tcsYmdFull(x.to)}${tm ? ` · 매일 ${tm}` : ""}${x.builder ? `<br>시공: ${esc(x.builder)}` : ""}<br>제공: 경찰청(UTIC) · 위치는 도로 이름으로 찾은 대략 위치</div></div>`;
+}
+function tcsDraw(m, list) {
+  if (!m._tcsg) m._tcsg = L.layerGroup().addTo(m); else if (!m.hasLayer(m._tcsg)) m._tcsg.addTo(m);
+  m._tcsg.clearLayers();
+  if (m.getZoom() < 11) return;
+  list.filter(x => x.pt).forEach(x => L.marker([x.pt.lat, x.pt.lng], { icon: L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13], html: `<div class="tcs-ic${x.ctrl ? " ctl" : ""}">🚧</div>` }), zIndexOffset: 600 })
+    .bindTooltip(esc(x.name.slice(0, 24)), { direction: "top", offset: [0, -12] }).bindPopup(() => tcsPopup(x)).addTo(m._tcsg));
+}
+(() => {
+  const r0 = trRefresh;
+  trRefresh = function (m) {
+    const out = r0.apply(this, arguments);
+    try { if (m && m._tr && m._tr.on) tcsFetch().then(list => tcsGeoAll(list)).then(list => { if (m._tr && m._tr.on) tcsDraw(m, list); }); } catch {}
+    return out;
+  };
+  const t0 = trToggle;
+  trToggle = function (m) { const out = t0.apply(this, arguments); try { if (m && m._tr && !m._tr.on && m._tcsg) m._tcsg.clearLayers(); } catch {} return out; };
+})();
+function tcsRender() {
+  const box = document.getElementById("tcsBox"); if (!box) return;
+  const all = TCS.list;
+  if (!all.length) { box.innerHTML = TCS.err ? `<p class="error">불러오지 못했어요: ${esc(TCS.err)}</p>` : `<p class="muted">오늘 진행 중인 공사 정보가 없어요.</p>`; return; }
+  const q = TCS.q.trim();
+  const list = all.filter(x => (TCS.area === "all" || x.poli === TCS.area) && (!q || `${x.road} ${x.name} ${x.ctrl}`.includes(q)));
+  const shortL = list.filter(x => x.len <= 365), longL = list.filter(x => x.len > 365);
+  const item = x => {
+    const tm = [tcsTime(x.tFrom), tcsTime(x.tTo)].filter(Boolean).join("~");
+    return `<li data-tcs="${esc(x.id)}"><div class="tcs-top">${x.newToday ? `<span class="tcs-tag new">오늘 시작</span>` : ""}${x.endSoon ? `<span class="tcs-tag end">곧 끝남</span>` : ""}${x.ctrl ? `<span class="tcs-tag ctl">${esc(x.ctrl.slice(0, 14))}</span>` : ""}<span class="tcs-gu">${x.gu}</span></div>
+      <b>${esc(x.road)}</b><span>${esc(x.name)}</span><small>${tcsDate(x.from)}~${tcsDate(x.to)}${tm ? ` · ${tm}` : ""}</small></li>`;
+  };
+  box.innerHTML = `<div class="tcs-sum">오늘 광주에서 진행 중인 도로 공사 <b>${all.length}건</b>${all.filter(x => x.newToday).length ? ` · 오늘 시작 ${all.filter(x => x.newToday).length}건` : ""}${all.filter(x => x.ctrl).length ? ` · 차로 통제 ${all.filter(x => x.ctrl).length}건` : ""}</div>
+    ${shortL.length ? `<ol class="tcs-list">${shortL.slice(0, 60).map(item).join("")}</ol>` : `<p class="muted">조건에 맞는 단기 공사가 없어요.</p>`}
+    ${longL.length ? `<details><summary class="ex-h">🏗 1년 넘는 장기 공사 (${longL.length}건 · 도시철도 2호선 등)</summary><ol class="tcs-list">${longL.slice(0, 80).map(item).join("")}</ol></details>` : ""}
+    <p class="muted" style="font-size:12px;margin-top:6px;">경찰청 TCS 신고 공사 · 하루 3번(07·10·13시 30분) 갱신 · 누르면 지도에서 대략 위치를 보여 줘요</p>`;
+  box.querySelectorAll("[data-tcs]").forEach(li => li.onclick = async () => {
+    const x = all.find(y => y.id === li.dataset.tcs), m = typeof citsState !== "undefined" && citsState.map;
+    if (!x || !m) return;
+    const pt = await tcsGeo(x);
+    if (!pt) { li.insertAdjacentHTML("beforeend", `<small style="color:#e03131;display:block;">지도에서 위치를 찾지 못했어요 (도로 이름이 정확하지 않아요)</small>`); return; }
+    tcsDraw(m, all); m.setView([pt.lat, pt.lng], 15);
+    m.getContainer().scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => L.popup().setLatLng([pt.lat, pt.lng]).setContent(tcsPopup(x)).openOn(m), 400);
+  });
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .tcs-ic{width:26px;height:26px;border-radius:50%;background:#fff;border:2px solid #f59f00;display:flex;align-items:center;justify-content:center;font-size:14px;box-shadow:0 1px 4px rgba(0,0,0,.35);}
+  .tcs-ic.ctl{border-color:#e8590c;background:#fff4e6;}
+  .tcs-chips{display:flex;gap:5px;flex-wrap:wrap;margin:6px 0;}
+  .tcs-chips button{border:1px solid var(--border);background:transparent;border-radius:16px;padding:5px 11px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;color:inherit;}
+  .tcs-chips button.on{background:#f59f00;border-color:#f59f00;color:#fff;}
+  .tcs-sum{font-size:14px;margin:4px 0 6px;} .tcs-sum b{color:#e8590c;}
+  .tcs-list{list-style:none;margin:0;padding:0;}
+  .tcs-list li{padding:8px 4px;border-bottom:1px solid var(--border);cursor:pointer;}
+  .tcs-list li:hover{background:rgba(245,159,0,.06);}
+  .tcs-list li b{display:block;font-size:14px;} .tcs-list li>span{display:block;font-size:12.5px;color:#4e5968;} .tcs-list li small{font-size:12px;color:#6b7684;}
+  .tcs-top{display:flex;gap:4px;align-items:center;margin-bottom:2px;}
+  .tcs-tag{font-size:11px;font-weight:800;border-radius:6px;padding:1px 6px;} .tcs-tag.new{background:#e03131;color:#fff;} .tcs-tag.end{background:#e7f5ff;color:#1971c2;} .tcs-tag.ctl{background:#fff4e6;color:#d9480f;}
+  .tcs-gu{margin-left:auto;font-size:11.5px;color:#868e96;}
+  `;
+  document.head.appendChild(st);
+  const exCard = document.getElementById("exCard"), sec = document.getElementById("tab-cits");
+  if (sec && !document.getElementById("tcsCard")) {
+    const card = document.createElement("div");
+    card.className = "card"; card.id = "tcsCard";
+    card.innerHTML = `<h2 style="margin-top:0;font-size:18px;">🚧 광주 도로 공사 정보 <span class="muted" style="font-size:12px;font-weight:600;">경찰청 TCS</span></h2>
+      <div class="tcs-chips"><button type="button" data-ta="all" class="on">전체</button>${Object.entries(TCS_POLI).map(([k, v]) => `<button type="button" data-ta="${k}">${v}</button>`).join("")}</div>
+      <input id="tcsQ" type="search" placeholder="도로 이름·공사 이름으로 찾기 (예: 상무대로, 하수관로)" style="width:100%;box-sizing:border-box;" />
+      <div id="tcsBox" style="margin-top:6px;"><p class="muted">공사 정보를 불러오는 중…</p></div>`;
+    if (exCard) exCard.after(card); else sec.prepend(card);
+    card.querySelectorAll("[data-ta]").forEach(b => b.onclick = () => { TCS.area = b.dataset.ta; card.querySelectorAll("[data-ta]").forEach(x => x.classList.toggle("on", x === b)); tcsRender(); });
+    let qt = null; card.querySelector("#tcsQ").addEventListener("input", e => { clearTimeout(qt); qt = setTimeout(() => { TCS.q = e.target.value; tcsRender(); }, 250); });
+    let done = false;
+    const open = () => { if (!done) { done = true; tcsFetch().then(tcsRender); } };
+    document.querySelectorAll('.tab-btn[data-tab="tab-cits"]').forEach(b => b.addEventListener("click", open));
+    if (!sec.classList.contains("hidden")) open();
+  }
+  // 톨게이트 교통량: 1시간 단위 자료라 10분 동안은 저장해 둔 것을 바로 보여 줘요 (도로공사 서버가 느려서)
+  const tf = tollFetch;
+  tollFetch = function () {
+    if (TOLL.p && Date.now() - TOLL.at < 600000) return TOLL.p;
+    TOLL.at = Date.now();
+    const p = gjStore.get("toll:gj", 600000).then(c => {
+      if (Array.isArray(c) && c.length) { TOLL.list = c; return c; }
+      return tf.call(this, true).then(l => { setTimeout(() => { if (TOLL.list.length && TOLL.list.every(x => x.lat)) gjStore.set("toll:gj", TOLL.list); }, 4000); return l; });
+    });
+    TOLL.p = p;
+    return p;
+  };
+})();
