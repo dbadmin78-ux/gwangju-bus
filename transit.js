@@ -13470,3 +13470,32 @@ function tcsRender() {
   document.head.appendChild(st);
   setTimeout(() => { try { if (document.getElementById("srchRoute")) srchRouteBar(); } catch {} }, 600);
 })();
+
+// ⛽ 「오늘 광주 최저가」 띠를 버스 첫 화면이 아니라 「⛽ 주유소」 화면 맨 위로
+function oilBannerRender() {
+  const old = document.querySelector("#tab-easy #oilBanner"); if (old) old.remove();
+  const sec = document.getElementById("tab-gas"); if (!sec) return;
+  let bn = document.getElementById("oilBanner");
+  if (!bn) {
+    bn = document.createElement("button");
+    bn.type = "button"; bn.id = "oilBanner";
+    bn.onclick = () => {
+      OIL.area = "all"; OIL.prod = "B027";
+      try { oilChips(); oilRender(); } catch {}
+      const h = document.querySelector("#oilCard .oil-hero") || document.getElementById("oilCard");
+      if (h) h.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+  }
+  if (bn.parentElement !== sec || sec.firstElementChild !== bn) sec.prepend(bn);
+  oilLoad().then(() => {
+    if (!OIL.data) { bn.style.display = "none"; return; }
+    const all = [...OIL.byId.values()].filter(s => oilGuOf(s)), g = oilCheapest(all, "B027"), d = oilCheapest(all, "D047"), lp = oilCheapest(all, "K015");
+    if (!g) { bn.style.display = "none"; return; }
+    bn.style.display = "";
+    bn.innerHTML = `<span class="ob-i">⛽</span><span class="ob-t"><b>오늘 광주 최저가</b> 휘발유 <em>${g.pr.B027.toLocaleString()}원</em>${d ? ` · 경유 <em>${d.pr.D047.toLocaleString()}원</em>` : ""}${lp ? ` · LPG <em>${lp.pr.K015.toLocaleString()}원</em>` : ""}<small>휘발유 최저 ${esc(g.n)} · 기준 ${oilTime()}</small></span><span class="ob-a">›</span>`;
+  });
+}
+(() => {
+  oilBannerRender();
+  document.querySelectorAll('.tab-btn[data-tab="tab-gas"]').forEach(b => b.addEventListener("click", () => setTimeout(oilBannerRender, 50)));
+})();
