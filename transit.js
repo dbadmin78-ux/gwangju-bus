@@ -13499,3 +13499,31 @@ function oilBannerRender() {
   oilBannerRender();
   document.querySelectorAll('.tab-btn[data-tab="tab-gas"]').forEach(b => b.addEventListener("click", () => setTimeout(oilBannerRender, 50)));
 })();
+
+// 🧭 큰 메뉴를 바꾸면 아래 작은 메뉴(하위 메뉴)도 항상 그 메뉴 것으로 맞추기
+//  - 어떤 경로로 화면이 바뀌어도(버튼·링크·뒤로가기·화면 안 버튼) 지금 보이는 화면에 맞는 큰 메뉴·작은 메뉴로 다시 그려요
+(() => {
+  const nav = document.getElementById("mainNav"), sub = document.getElementById("subNav");
+  if (!nav || !sub) return;
+  const groupOfTab = id => MAIN_NAV.find(g => g.subs.some(s => s[0] === id));
+  const sync = () => {
+    const act = document.querySelector(".tab-btn.active");
+    const id = act && act.dataset.tab; if (!id) return;
+    const g = groupOfTab(id); if (!g) return;
+    nav.querySelectorAll(".mn").forEach(b => b.classList.toggle("on", b.dataset.g === g.k));
+    const want = g.subs.length > 1 ? g.subs.map(s => s[0]).join(",") : "";
+    const have = [...sub.querySelectorAll(".sn")].map(b => b.dataset.tab).join(",");
+    if (want !== have) sub.innerHTML = g.subs.length > 1 ? g.subs.map(([t, label]) => `<button type="button" class="sn${t === id ? " on" : ""}" data-tab="${t}">${label}</button>`).join("") : "";
+    else sub.querySelectorAll(".sn").forEach(b => b.classList.toggle("on", b.dataset.tab === id));
+  };
+  let t = null;
+  const later = () => { clearTimeout(t); t = setTimeout(sync, 30); };
+  // 화면(탭)이 바뀌는 모든 경우를 지켜봐요
+  const mo = new MutationObserver(later);
+  document.querySelectorAll(".tab-btn[data-tab]").forEach(b => mo.observe(b, { attributes: true, attributeFilter: ["class"] }));
+  nav.addEventListener("click", () => setTimeout(sync, 80));
+  sub.addEventListener("click", e => { const b = e.target.closest(".sn"); if (b && !b.onclick) { const tb = document.querySelector(`.tab-btn[data-tab="${b.dataset.tab}"]`); if (tb && !tb.classList.contains("active")) tb.click(); } setTimeout(sync, 80); });
+  window.addEventListener("pageshow", later);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) later(); });
+  sync();
+})();
