@@ -14862,7 +14862,7 @@ function ncAttach(m) {
     if (my !== token || !S.on) return;
     S.list = list; S.layer.clearLayers();
     list.forEach(({ v, k }) => {
-      L.marker([v.lat, v.lng], { icon: L.divIcon({ className: "nc-pin", html: `<span><b>${/공원/.test(k.name) ? "🌳" : /학교/.test(k.name) ? "🏫" : /역/.test(k.name) ? "🚉" : "📍"} ${esc(k.name)}</b><i>지도 표기 「${esc(v.name)}」 바로잡음</i></span>`, iconSize: null, iconAnchor: [0, 0] }), zIndexOffset: 800 })
+      L.marker([v.lat, v.lng], { icon: L.divIcon({ className: "nc-pin", html: `<span class="${/공원/.test(k.name) ? "pk" : /학교/.test(k.name) ? "sc" : "etc"}">${/공원/.test(k.name) ? "🌳" : /학교/.test(k.name) ? "🏫" : /역/.test(k.name) ? "🚉" : ""}${esc(k.name)}</span>`, iconSize: null, iconAnchor: [0, 0] }), zIndexOffset: 800 })
         .bindPopup(`<div class="tap"><div class="tap-h">🏷 이름이 서로 달라요</div>
           <table style="font-size:13px;border-collapse:collapse"><tr><td style="color:#868e96;padding:2px 10px 2px 0">브이월드 지도</td><td><s>${esc(v.name)}</s></td></tr>
           <tr><td style="color:#868e96;padding:2px 10px 2px 0">카카오맵</td><td><b style="color:#1864ab">${esc(k.name)}</b></td></tr></table>
@@ -14883,8 +14883,9 @@ function ncAttach(m) {
   .nc-btn{position:relative;width:44px;height:44px;border:none;border-radius:12px;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.25);cursor:pointer;font-size:19px;filter:grayscale(1);opacity:.75;}
   .nc-btn.on{filter:none;opacity:1;}
   .nc-n{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;border-radius:9px;background:#e8590c;color:#fff;font-size:11px;font-weight:800;line-height:18px;padding:0 4px;box-sizing:border-box;}
-  .nc-pin span{display:inline-flex;flex-direction:column;align-items:center;white-space:nowrap;background:#fff;border:2px solid #2f9e44;border-radius:10px;padding:3px 10px 2px;box-shadow:0 1px 5px rgba(0,0,0,.25);transform:translate(-50%,-6px);min-width:96px;}
-  .nc-pin b{font-size:13.5px;color:#2b8a3e;font-weight:800;line-height:1.25;} .nc-pin i{font-style:normal;font-size:10px;color:#868e96;line-height:1.2;}
+  .nc-pin span{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;transform:translate(-50%,6px);padding:2px 7px;border-radius:9px;background:rgba(255,255,255,.94);box-shadow:0 0 6px 5px rgba(255,255,255,.9);font-size:12.5px;font-weight:700;letter-spacing:-.2px;color:#3b4148;text-shadow:0 0 2px #fff,0 0 2px #fff;cursor:pointer;}
+  .nc-pin span.pk{color:#2f7d32;} .nc-pin span.sc{color:#8a5a00;}
+  .nc-pin span .gi{width:13px;height:13px;color:inherit;}
   @media (max-width:560px){.nc-btn{width:40px;height:40px;}}
   `;
   document.head.appendChild(st);
@@ -14941,7 +14942,7 @@ const GI_ICONS = {"📍":"<path d=\"M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1
   @media (max-width:560px){#mainNav .mn .i .gi{width:24px;height:24px;}}
   #subNav .sn .gi{margin-right:2px;opacity:.9;}
   h2 .gi,h3 .gi{color:#1971c2;margin-right:2px;}
-  .wc-pin .gi{color:#0c8599;} .wf-pin .gi{color:#1971c2;} .np-pin .gi{color:#1971c2;} .nc-pin .gi{color:#2b8a3e;}
+  .wc-pin .gi{color:#0c8599;} .wf-pin .gi{color:#1971c2;} .np-pin .gi{color:#1971c2;}
   .tap-h .gi{color:#1971c2;}
   .leaflet-marker-icon .gi{vertical-align:-0.12em;}
   `;
