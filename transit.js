@@ -14838,6 +14838,46 @@ async function ncFetch(b) {
   NC_MEM.set(key, { t: Date.now(), v: out }); if (NC_MEM.size > 60) NC_MEM.delete(NC_MEM.keys().next().value);
   return out;
 }
+// 바로잡은 이름표 바탕을 그 자리 지도 바탕색으로 (브이월드 지도 그림에서 주변 색을 읽어요)
+const NC_TILE = new Map();
+function ncTileImg(url) {
+  let p = NC_TILE.get(url);
+  if (!p) {
+    p = new Promise(res => { const i = new Image(); i.crossOrigin = "anonymous"; i.onload = () => { try { const c = document.createElement("canvas"); c.width = i.naturalWidth; c.height = i.naturalHeight; const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(i, 0, 0); res(x); } catch { res(null); } }; i.onerror = () => res(null); i.src = url; });
+    NC_TILE.set(url, p); if (NC_TILE.size > 80) NC_TILE.delete(NC_TILE.keys().next().value);
+  }
+  return p;
+}
+async function ncBg(m, mk) {
+  try {
+    const el = mk.getElement && mk.getElement(); const sp = el && el.querySelector("span"); if (!sp) return;
+    let base = null;
+    Object.values(m._baseTiles || {}).forEach(l => { if (m.hasLayer(l) && l instanceof L.TileLayer && /api\.vworld\.kr\/req\/wmts/.test(l._url || "")) base = l; });
+    if (!base) return; // 위성 등은 흰 바탕 그대로
+    const z = m.getZoom(), nz = Math.min(z, base.options.maxNativeZoom || 19), sc = Math.pow(2, z - nz);
+    const p = m.project(mk.getLatLng(), z);
+    const w = sp.offsetWidth || 80, h = sp.offsetHeight || 16;
+    const cx = p.x, cy = p.y + 7 + h / 2;
+    const pts = [];
+    for (let i = 0; i <= 8; i++) { const dx = -w / 2 - 3 + (w + 6) * i / 8; pts.push([cx + dx, cy - h / 2 - 3], [cx + dx, cy + h / 2 + 3]); }
+    for (let i = 0; i <= 3; i++) { const dy = -h / 2 + h * i / 3; pts.push([cx - w / 2 - 4, cy + dy], [cx + w / 2 + 4, cy + dy]); }
+    const cnt = new Map();
+    for (const [px, py] of pts) {
+      const tx = Math.floor(px / sc / 256), ty = Math.floor(py / sc / 256);
+      const url = base.getTileUrl({ x: tx, y: ty, z: nz });
+      const ctx = await ncTileImg(url); if (!ctx) continue;
+      const d = ctx.getImageData(Math.floor(px / sc - tx * 256), Math.floor(py / sc - ty * 256), 1, 1).data;
+      const lum = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
+      if (d[3] < 200 || lum < 150) continue; // 글씨·선은 빼고 바탕만
+      const key = (d[0] >> 2) + "," + (d[1] >> 2) + "," + (d[2] >> 2);
+      const e = cnt.get(key) || { n: 0, c: d }; e.n++; cnt.set(key, e); 
+    }
+    const best = [...cnt.values()].sort((a, b) => b.n - a.n)[0];
+    if (!best) return;
+    const col = `rgb(${best.c[0]},${best.c[1]},${best.c[2]})`;
+    sp.style.background = col; sp.style.boxShadow = `0 0 2px 2px ${col}`;
+  } catch {}
+}
 function ncAttach(m) {
   if (!m || m.__nc || !m._baseTiles) return;
   const c = m.getContainer(); if (!c) return;
@@ -14862,7 +14902,7 @@ function ncAttach(m) {
     if (my !== token || !S.on) return;
     S.list = list; S.layer.clearLayers();
     list.forEach(({ v, k }) => {
-      L.marker([v.lat, v.lng], { icon: L.divIcon({ className: "nc-pin", html: `<span class="${/공원/.test(k.name) ? "pk" : /학교/.test(k.name) ? "sc" : "etc"}">${esc(k.name)}</span>`, iconSize: null, iconAnchor: [0, 0] }), zIndexOffset: 800 })
+      const mk = L.marker([v.lat, v.lng], { icon: L.divIcon({ className: "nc-pin", html: `<span class="${/공원/.test(k.name) ? "pk" : /학교/.test(k.name) ? "sc" : "etc"}">${esc(k.name)}</span>`, iconSize: null, iconAnchor: [0, 0] }), zIndexOffset: 800 })
         .bindPopup(`<div class="tap"><div class="tap-h">🏷 이름이 서로 달라요</div>
           <table style="font-size:13px;border-collapse:collapse"><tr><td style="color:#868e96;padding:2px 10px 2px 0">브이월드 지도</td><td><s>${esc(v.name)}</s></td></tr>
           <tr><td style="color:#868e96;padding:2px 10px 2px 0">카카오맵</td><td><b style="color:#1864ab">${esc(k.name)}</b></td></tr></table>
@@ -14871,6 +14911,7 @@ function ncAttach(m) {
           <a href="https://www.vworld.kr" target="_blank" rel="noopener" style="flex:1;text-align:center;padding:5px;border-radius:8px;background:#e7f5ff;color:#1864ab;text-decoration:none;font-weight:600">브이월드 오류 신고</a></div>
           <div style="font-size:10.5px;color:#aaa;margin-top:4px">브이월드 「품질오류신고 및 확인」에 알리면 다음 지도 갱신 때 고쳐져요</div></div>`, { maxWidth: 300, className: "tap-pop" })
         .addTo(S.layer);
+      ncBg(m, mk);
     });
     paint();
   };
