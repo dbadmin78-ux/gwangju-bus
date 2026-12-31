@@ -14708,7 +14708,6 @@ function vwLatestFix(m) {
     if (/\/(white|midnight)\//.test(l._url)) { l.options.maxNativeZoom = 18; l.options.maxZoom = 21; }
     else { l.options.maxNativeZoom = 19; l.options.maxZoom = 21; }
     if (!/[?&]v=/.test(l._url)) l.setUrl(l._url + "?v=" + VW_LATEST, !m.hasLayer(l));
-    l.options.attribution = '&copy; <a href="https://www.vworld.kr" target="_blank">브이월드(국토교통부)</a> 최신 지도';
   };
   Object.values(m._baseTiles).forEach(fix);
 }
