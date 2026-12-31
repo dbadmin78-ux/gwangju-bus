@@ -14875,8 +14875,9 @@ async function ncBg(m, mk) {
     const best = [...cnt.values()].sort((a, b) => b.n - a.n)[0];
     if (!best) return;
     const col = `rgb(${best.c[0]},${best.c[1]},${best.c[2]})`;
-    const [r, g, b] = best.c; // 가운데만 원래 글씨를 가릴 만큼 진하고, 가장자리는 지도에 스며들게 투명해져요
-    sp.style.background = `radial-gradient(ellipse closest-side, rgba(${r},${g},${b},.97) 62%, rgba(${r},${g},${b},.7) 82%, rgba(${r},${g},${b},0) 100%)`; sp.style.boxShadow = "none";
+    const [r, g, b] = best.c, c = `rgb(${r},${g},${b})`; // 바탕은 무색, 글씨 둘레만 그 자리 지도색으로 감싸 원래 글씨가 덜 보이게
+    sp.style.background = "transparent"; sp.style.boxShadow = "none";
+    sp.style.textShadow = `0 0 1px ${c},0 0 2px ${c},0 0 3px ${c},0 0 4px ${c},0 0 5px ${c},0 0 6px ${c}`;
   } catch {}
 }
 function ncAttach(m) {
@@ -14925,7 +14926,7 @@ function ncAttach(m) {
   .nc-btn{position:relative;width:44px;height:44px;border:none;border-radius:12px;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.25);cursor:pointer;font-size:19px;filter:grayscale(1);opacity:.75;}
   .nc-btn.on{filter:none;opacity:1;}
   .nc-n{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;border-radius:9px;background:#e8590c;color:#fff;font-size:11px;font-weight:800;line-height:18px;padding:0 4px;box-sizing:border-box;}
-  .nc-pin span{display:inline-block;white-space:nowrap;transform:translate(-50%,6px);padding:2px 12px;border-radius:0;background:radial-gradient(ellipse closest-side,rgba(255,255,255,.95) 62%,rgba(255,255,255,.7) 82%,rgba(255,255,255,0) 100%);box-shadow:none;text-shadow:0 0 2px rgba(255,255,255,.9);font:700 12px/1.35 "Malgun Gothic","Apple SD Gothic Neo",sans-serif;letter-spacing:-.3px;color:#444;cursor:pointer;}
+  .nc-pin span{display:inline-block;white-space:nowrap;transform:translate(-50%,6px);padding:2px 12px;border-radius:0;background:transparent;box-shadow:none;text-shadow:0 0 1px #fff,0 0 2px #fff,0 0 3px #fff,0 0 4px #fff,0 0 5px #fff,0 0 6px #fff;font:700 12px/1.35 "Malgun Gothic","Apple SD Gothic Neo",sans-serif;letter-spacing:-.3px;color:#444;cursor:pointer;}
   .nc-pin span.pk{color:#3d6b45;} .nc-pin span.sc{color:#6b5a2e;}
   @media (max-width:560px){.nc-btn{width:40px;height:40px;}}
   `;
