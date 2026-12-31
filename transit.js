@@ -15226,3 +15226,68 @@ try { cadAttach = function () {}; } catch {}
     sweep(); setTimeout(sweep, 1500); setTimeout(sweep, 5000);
   });
 })();
+
+// 🗺 카카오맵 전환 (2): 화면에 보이는 장소·주소 찾기를 모두 카카오로
+//  - 자동완성·지역 찾기·주변 주유소 찾기·누른 곳 주소 등 브이월드 검색을 쓰던 곳이 카카오 장소·주소 검색을 쓰게 해요 (보여 주기만, 저장 안 함)
+//  - 맛집 위치처럼 기기에 저장해 두는 주소 → 좌표 변환만은 저장해도 되는 공공 주소 검색(브이월드)을 그대로 써요
+const VW_ORIG = vwJsonp;
+vwJsonp = async function (params, ms) {
+  const p = params || {}, q = String(p.query || "").trim();
+  if (!window.GJ_KAKAO || !q || !(await kakaoReady()) || !kakao.maps.services) return VW_ORIG.apply(this, arguments);
+  const S = kakao.maps.services, OK = S.Status.OK;
+  const wrap = items => ({ status: items.length ? "OK" : "NOT_FOUND", result: { items } });
+  const to = (fn) => new Promise(res => { const t = setTimeout(() => res([]), ms || 6000); fn(v => { clearTimeout(t); res(v); }); });
+  if (p.type === "place") {
+    const opt = { size: Math.min(15, p.size || 15), page: Math.min(3, p.page || 1) };
+    if (p.bbox) { const [x1, y1, x2, y2] = String(p.bbox).split(",").map(Number); opt.bounds = new kakao.maps.LatLngBounds(new kakao.maps.LatLng(y1, x1), new kakao.maps.LatLng(y2, x2)); }
+    const d = await to(cb => new S.Places().keywordSearch(q, (r, st) => cb(st === OK ? r : []), opt));
+    return wrap(d.map(x => ({ id: "kk" + x.id, title: x.place_name, category: String(x.category_name || "").replace(/\s*>\s*/g, " > "), address: { road: x.road_address_name || "", parcel: x.address_name || "" }, point: { x: x.x, y: x.y } })));
+  }
+  if (p.type === "address" || p.type === "district") {
+    const d = await to(cb => new S.Geocoder().addressSearch(q, (r, st) => cb(st === OK ? r : []), { size: Math.min(10, p.size || 10) }));
+    const list = p.type === "district" ? d.filter(a => a.address_type === "REGION") : d.filter(a => a.address_type !== "REGION");
+    return wrap(list.map(a => ({ id: "ka" + a.x + a.y, title: (p.type === "district" ? a.address_name : ((a.road_address && a.road_address.address_name) || a.address_name)), category: p.type === "district" ? "행정구역" : "주소", address: { road: (a.road_address && a.road_address.address_name) || "", parcel: (a.address && a.address.address_name) || a.address_name || "", bldnm: (a.road_address && a.road_address.building_name) || "" }, point: { x: a.x, y: a.y } })));
+  }
+  return VW_ORIG.apply(this, arguments);
+};
+vwAddrJsonp = async function (lat, lng) {
+  if (!window.GJ_KAKAO || !(await kakaoReady()) || !kakao.maps.services) return null;
+  const S = kakao.maps.services;
+  return new Promise(res => {
+    const t = setTimeout(() => res(null), 6000);
+    new S.Geocoder().coord2Address(lng, lat, (d, st) => {
+      clearTimeout(t);
+      const a = st === S.Status.OK && d[0]; if (!a) { res({ status: "NOT_FOUND" }); return; }
+      const r = [];
+      if (a.road_address) r.push({ type: "road", text: a.road_address.address_name + (a.road_address.building_name ? ` (${a.road_address.building_name})` : "") });
+      if (a.address) r.push({ type: "parcel", text: a.address.address_name });
+      res({ status: "OK", result: r });
+    });
+  });
+};
+// 자동완성: 카카오 장소 + 주소
+acSearch = async function (q, c) {
+  const qk = q.replace(/\s/g, "");
+  const [pl, ad] = await Promise.all([kakaoPlaces(q, c).catch(() => []), /\d/.test(q) || /(로|길|동|리|읍|면)$/.test(q) ? kakaoAddr(q).catch(() => []) : []]);
+  const out = [...ad.map(x => ({ ...x, kind: "addr" })), ...pl.map(x => ({ ...x, kind: "place" }))];
+  const score = x => (x.name.replace(/\s/g, "").startsWith(qk) ? 0 : x.name.replace(/\s/g, "").includes(qk) ? 1 : 2);
+  const seen = new Set();
+  return out.filter(x => x.lat && !seen.has(x.name + x.addr) && seen.add(x.name + x.addr)).sort((a, b) => score(a) - score(b)).slice(0, 10);
+};
+// 맛집 위치(기기에 저장): 공공 주소 검색 그대로
+async function foodGeocode(list, onProg) {
+  const cache = foodGeoCache();
+  const todo = list.filter(x => !cache[x.addr]);
+  let done = 0;
+  const one = async x => {
+    const q = x.addr.replace(/\s*\(.*$/, "").replace(/,.*$/, "").trim();
+    let it = vwItems(await VW_ORIG({ type: "address", category: "road", query: q, size: 1 }))[0];
+    if (!it && x.addr2) it = vwItems(await VW_ORIG({ type: "address", category: "parcel", query: x.addr2, size: 1 }))[0];
+    if (!it) it = vwItems(await VW_ORIG({ type: "place", query: `${x.name} ${foodGu(x.addr)}`, size: 1, bbox: "126.64,35.05,127.02,35.26" }))[0];
+    cache[x.addr] = it && it.point ? [Number(Number(it.point.y).toFixed(6)), Number(Number(it.point.x).toFixed(6))] : 0;
+    if (++done % 10 === 0) { onProg && onProg(done, todo.length); try { localStorage.setItem(FOOD_GEO, JSON.stringify(cache)); } catch {} }
+  };
+  for (let i = 0; i < todo.length; i += 6) await Promise.all(todo.slice(i, i + 6).map(one));
+  try { localStorage.setItem(FOOD_GEO, JSON.stringify(cache)); } catch {}
+  list.forEach(x => { const c = cache[x.addr]; if (c) { x.lat = c[0]; x.lng = c[1]; } });
+}
