@@ -15103,7 +15103,6 @@ function kkAttach(m) {
   const tame = l => {
     if (!(l instanceof L.GridLayer)) return;
     if (l.__kkTamed) return; l.__kkTamed = true;
-    try { if (l.options.attribution && m.attributionControl) m.attributionControl.removeAttribution(l.options.attribution); } catch {}
     l._update = function () {}; l._addTile = function () {};
     try { const ct = l.getContainer && l.getContainer(); if (ct) ct.style.display = "none"; } catch {}
     if (/its\.go\.kr/.test(l._url || "")) { l.__kkTraffic = true; setOv("TRAFFIC", true); l.once("remove", () => { if (!(kkPref().ov || []).includes("TRAFFIC")) setOv("TRAFFIC", false); }); }
