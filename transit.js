@@ -15291,3 +15291,19 @@ async function foodGeocode(list, onProg) {
   try { localStorage.setItem(FOOD_GEO, JSON.stringify(cache)); } catch {}
   list.forEach(x => { const c = cache[x.addr]; if (c) { x.lat = c[0]; x.lng = c[1]; } });
 }
+
+// 🗺 카카오맵 전환 (3): 지도 「교통」 버튼을 켜면 카카오맵 실시간 교통정보(도로 색)도 함께
+(() => {
+  const hook = m => {
+    if (!m || !m.__kk || m.__kkTr) return;
+    const b = [...m.getContainer().querySelectorAll(".mt-btn")].find(x => (x.textContent || "").trim() === "교통");
+    if (!b) return;
+    m.__kkTr = true;
+    b.addEventListener("click", () => setTimeout(() => {
+      const on = b.classList.contains("on");
+      m.__kk.setOv("TRAFFIC", on);
+    }, 50));
+  };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { hook(m); } catch {} });
+  setInterval(sweep, 3000); sweep();
+})();
