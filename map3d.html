@@ -21,8 +21,8 @@
   #lyBtn { position: absolute; top: 58px; right: 8px; }
   #ly { top: 100px; right: 8px; width: 260px; max-height: calc(100% - 170px); overflow: auto; background: #fff; border-radius: 14px; box-shadow: 0 4px 18px rgba(0,0,0,.35); padding: 10px; display: none; font-size: 13.5px; }
   #ly.show { display: block; }
-  #ly h3 { margin: 2px 0 8px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
-  #ly h3 small { font-weight: 500; color: #868e96; font-size: 11.5px; }
+  #ly h3 { margin: 2px 0 8px; font-size: 15px; }
+  #ly h3 small { display: block; font-weight: 500; color: #868e96; font-size: 11.5px; margin-top: 2px; }
   #ly label { display: flex; gap: 8px; align-items: center; padding: 6px 4px; border-radius: 8px; cursor: pointer; }
   #ly label:hover { background: #f8f9fa; }
   #ly .g { font-size: 11.5px; color: #868e96; margin: 8px 0 2px; }
@@ -235,6 +235,8 @@
       try { viewer = ws3d.viewer; } catch (e) { viewer = null; }
       if (!viewer || !window.Cesium || !viewer.scene) return;
       inited = true;
+      // 시작 위치로 (브이월드 시작 오류로 처음 위치가 안 잡히는 경우가 있어서 한 번 더)
+      setTimeout(() => { try { map.moveTo(cam(curView[0], curView[1])); } catch (e) {} }, 300);
       setPin(lat, lng, startName);
       // 누른 곳 정보
       const h = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
