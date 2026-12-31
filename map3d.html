@@ -5,52 +5,251 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>3D 지도 · 브이월드</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; font-family: -apple-system, "Malgun Gothic", sans-serif; background: #000; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: -apple-system, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; background: #000; }
   #vmap { position: absolute; inset: 0; }
-  #bar { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 1000; display: flex; gap: 6px; flex-wrap: wrap; }
-  #bar button { padding: 8px 12px; border: none; border-radius: 16px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); font-size: 14px; font-weight: 700; cursor: pointer; }
-  #bar button.on { background: #2563eb; color: #fff; }
-  #msg { position: absolute; bottom: 44px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.65); color: #fff; padding: 6px 12px; border-radius: 12px; font-size: 13px; z-index: 1000; text-align: center; max-width: 90%; }
+  .ui { position: absolute; z-index: 1000; }
+  #top { top: 8px; left: 8px; right: 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; pointer-events: none; }
+  #top > * { pointer-events: auto; }
+  .btn { padding: 8px 12px; border: none; border-radius: 18px; background: #fff; color: #1f2937; box-shadow: 0 1px 4px rgba(0,0,0,.4); font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+  .btn.on { background: #1971c2; color: #fff; }
+  #sbox { position: relative; flex: 1 1 220px; max-width: 360px; }
+  #q { width: 100%; box-sizing: border-box; padding: 9px 14px; border: none; border-radius: 18px; font-size: 14px; box-shadow: 0 1px 4px rgba(0,0,0,.4); outline: none; }
+  #sres { position: absolute; top: 42px; left: 0; right: 0; background: #fff; border-radius: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.3); max-height: 50vh; overflow: auto; display: none; }
+  #sres button { display: block; width: 100%; text-align: left; border: none; background: none; padding: 9px 12px; border-bottom: 1px solid #f1f3f5; cursor: pointer; font-size: 13.5px; }
+  #sres button:hover { background: #f8f9fa; } #sres small { display: block; color: #868e96; font-size: 12px; }
+  #views { display: flex; gap: 6px; flex-wrap: wrap; }
+  #lyBtn { position: absolute; top: 58px; right: 8px; }
+  #ly { top: 100px; right: 8px; width: 260px; max-height: calc(100% - 170px); overflow: auto; background: #fff; border-radius: 14px; box-shadow: 0 4px 18px rgba(0,0,0,.35); padding: 10px; display: none; font-size: 13.5px; }
+  #ly.show { display: block; }
+  #ly h3 { margin: 2px 0 8px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+  #ly h3 small { font-weight: 500; color: #868e96; font-size: 11.5px; }
+  #ly label { display: flex; gap: 8px; align-items: center; padding: 6px 4px; border-radius: 8px; cursor: pointer; }
+  #ly label:hover { background: #f8f9fa; }
+  #ly .g { font-size: 11.5px; color: #868e96; margin: 8px 0 2px; }
+  #ly .op { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #495057; margin-top: 8px; } #ly .op input { flex: 1; }
+  #card { left: 8px; bottom: 40px; width: 320px; max-width: calc(100% - 16px); background: #fff; border-radius: 14px; box-shadow: 0 4px 18px rgba(0,0,0,.35); padding: 12px; font-size: 13px; display: none; }
+  #card.show { display: block; }
+  #card .h { font-weight: 800; font-size: 15px; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
+  #card .x { border: none; background: #f1f3f5; border-radius: 50%; width: 26px; height: 26px; cursor: pointer; flex: none; }
+  #card table { border-collapse: collapse; width: 100%; } #card td { padding: 2px 0; vertical-align: top; } #card td:first-child { color: #868e96; white-space: nowrap; padding-right: 10px; }
+  #card .src { font-size: 10.5px; color: #adb5bd; margin-top: 6px; }
+  #msg { left: 50%; bottom: 44px; transform: translateX(-50%); background: rgba(0,0,0,.7); color: #fff; padding: 7px 14px; border-radius: 12px; font-size: 13px; text-align: center; max-width: 90%; }
+  @media (max-width: 560px) {
+    .btn { padding: 7px 10px; font-size: 13px; }
+    #views .btn { padding: 6px 9px; font-size: 12px; }
+    #ly { left: 8px; right: 8px; width: auto; top: auto; bottom: 8px; max-height: 55%; }
+    #card { bottom: 8px; }
+    #lyBtn { top: 100px; }
+  }
 </style>
 <script type="text/javascript" src="https://map.vworld.kr/js/webglMapInit.js.do?version=3.0&apiKey=5732D765-07C7-4CB0-A35B-905028E5D6DC"></script>
 </head>
 <body>
 <div id="vmap"></div>
-<div id="bar">
-  <button id="back">← 돌아가기</button>
-  <button onclick="view(-35, 700, this)" class="on">🏙 비스듬히</button>
-  <button onclick="view(-12, 250, this)">👀 낮게 보기</button>
-  <button onclick="view(-89, 1500, this)">⬇ 위에서</button>
-  <button onclick="view(-45, 6000, this)">🗺 넓게</button>
+<div id="top" class="ui">
+  <button class="btn" id="back">← 돌아가기</button>
+  <div id="sbox"><input id="q" type="search" placeholder="장소·주소 찾기 (예: 광주송정역)" autocomplete="off"><div id="sres"></div></div>
+  <div id="views">
+    <button class="btn on" data-v="-35,700">🏙 비스듬히</button>
+    <button class="btn" data-v="-12,250">👀 낮게</button>
+    <button class="btn" data-v="-89,1500">⬇ 위에서</button>
+    <button class="btn" data-v="-45,6000">🗺 넓게</button>
+  </div>
 </div>
-<div id="msg">불러오는 중... 건물이 다 보이기까지 몇 초 걸려요.<br>한 손가락(왼쪽 마우스)으로 옮기고, 두 손가락(오른쪽 마우스·휠)으로 돌리고 기울여요.</div>
+<button class="btn ui" id="lyBtn">🗂 주제도</button>
+<div id="ly" class="ui"></div>
+<div id="card" class="ui"></div>
+<div id="msg" class="ui">불러오는 중... 건물이 다 보이기까지 몇 초 걸려요.<br>한 손가락(왼쪽 마우스)으로 옮기고, 두 손가락(오른쪽 마우스·휠)으로 돌리고 기울여요. 건물·땅을 누르면 정보가 나와요.</div>
 <script>
+  // 브이월드 웹지엘 3D 지도 API 3.0 (Cesium 기반)
+  const KEY = "5732D765-07C7-4CB0-A35B-905028E5D6DC";
   const q = new URLSearchParams(location.search);
-  const lat = Number(q.get("lat")) || 35.1478, lng = Number(q.get("lng")) || 126.9165;
-  let map = null;
+  let lat = Number(q.get("lat")) || 35.1478, lng = Number(q.get("lng")) || 126.9165;
+  const startName = q.get("name") || "";
+  let map = null, viewer = null, pin = null, hl = null;
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const $ = id => document.getElementById(id);
+  const msg = (t, ms) => { let m = $("msg"); if (!m) { m = document.createElement("div"); m.id = "msg"; m.className = "ui"; document.body.appendChild(m); } m.innerHTML = t; clearTimeout(msg.t); if (ms) msg.t = setTimeout(() => m.remove(), ms); };
+
   // 바라볼 곳이 화면 가운데 오도록 카메라를 남쪽(뒤)으로 물려요
-  function cam(tilt, alt) {
+  function cam(tilt, alt, la = lat, ln = lng) {
     const t = Math.abs(tilt);
     const back = t > 80 ? 0 : alt / Math.tan(t * Math.PI / 180);
-    return new vw.CameraPosition(new vw.CoordZ(lng, lat - back / 111320, alt), new vw.Direction(0, tilt, 0));
+    return new vw.CameraPosition(new vw.CoordZ(ln, la - back / 111320, alt), new vw.Direction(0, tilt, 0));
   }
+  let curView = [-35, 700];
   function view(t, a, btn) {
     if (!map) return;
+    curView = [t, a];
     try { map.moveTo(cam(t, a)); } catch (e) {}
-    document.querySelectorAll("#bar button").forEach(b => b.classList.toggle("on", b === btn));
+    if (btn) document.querySelectorAll("#views .btn").forEach(b => b.classList.toggle("on", b === btn));
   }
+  document.querySelectorAll("#views .btn").forEach(b => b.onclick = () => { const [t, a] = b.dataset.v.split(",").map(Number); view(t, a, b); });
+
+  // 브이월드 JSONP (검색·자료)
+  function jsonp(url, params, ms = 8000) {
+    return new Promise(res => {
+      const cb = "__v" + Math.random().toString(36).slice(2);
+      const s = document.createElement("script");
+      const done = v => { clearTimeout(tm); try { delete window[cb]; } catch (e) {} s.remove(); res(v); };
+      const tm = setTimeout(() => done(null), ms);
+      window[cb] = d => done(d && d.response);
+      s.onerror = () => done(null);
+      s.src = url + "?" + new URLSearchParams(Object.assign({ key: KEY, domain: location.hostname, format: "json", errorformat: "json", callback: cb }, params));
+      document.head.appendChild(s);
+    });
+  }
+  const feature = (data, la, ln, geom) => jsonp("https://api.vworld.kr/req/data", { service: "data", request: "GetFeature", data, geomFilter: `POINT(${ln} ${la})`, crs: "EPSG:4326", geometry: geom ? "true" : "false", attribute: "true", size: "1" })
+    .then(r => r && r.status === "OK" ? ((r.result.featureCollection.features || [])[0] || null) : null);
+
+  // 장소 찾기
+  let st = null;
+  $("q").addEventListener("input", e => { clearTimeout(st); const v = e.target.value.trim(); if (v.length < 2) { $("sres").style.display = "none"; return; } st = setTimeout(() => search(v), 300); });
+  $("q").addEventListener("keydown", e => { if (e.key === "Enter") { const b = $("sres").querySelector("button"); if (b) b.click(); } });
+  async function search(v) {
+    const bbox = `${(lng - 0.4).toFixed(3)},${(lat - 0.4).toFixed(3)},${(lng + 0.4).toFixed(3)},${(lat + 0.4).toFixed(3)}`;
+    const isAddr = /\d/.test(v) && /(로|길|동|리|가)\s*\d/.test(v);
+    const jobs = [jsonp("https://api.vworld.kr/req/search", { service: "search", request: "search", version: "2.0", crs: "EPSG:4326", query: v, type: "place", size: 10, bbox })];
+    if (isAddr) jobs.push(jsonp("https://api.vworld.kr/req/search", { service: "search", request: "search", version: "2.0", crs: "EPSG:4326", query: v, type: "address", category: "road", size: 5 }));
+    const rs = await Promise.all(jobs);
+    let items = [];
+    rs.forEach(r => { const it = r && r.status === "OK" && r.result && r.result.items; if (it) items = items.concat(it); });
+    if (!items.length) { const r = await jsonp("https://api.vworld.kr/req/search", { service: "search", request: "search", version: "2.0", crs: "EPSG:4326", query: v, type: "place", size: 10 }); items = (r && r.status === "OK" && r.result && r.result.items) || []; }
+    const box = $("sres");
+    box.innerHTML = items.length ? items.slice(0, 10).map(i => { const nm = i.title || (i.address && (i.address.road || i.address.parcel)) || ""; const ad = (i.address && (i.address.road || i.address.parcel)) || ""; return `<button data-x="${i.point.x}" data-y="${i.point.y}" data-n="${esc(nm)}">${esc(nm)}<small>${esc(ad)}</small></button>`; }).join("") : `<button disabled>찾지 못했어요</button>`;
+    box.style.display = "block";
+    box.querySelectorAll("button[data-x]").forEach(b => b.onclick = () => { box.style.display = "none"; $("q").value = b.dataset.n; goTo(Number(b.dataset.y), Number(b.dataset.x), b.dataset.n); });
+  }
+  function goTo(la, ln, name) {
+    lat = la; lng = ln;
+    view(curView[0], curView[1]);
+    setPin(la, ln, name);
+    setTimeout(() => info(la, ln), 1200);
+  }
+
+  // 표시(핀) · 강조
+  function setPin(la, ln, name) {
+    if (!viewer || !window.Cesium) return;
+    try {
+      if (pin) viewer.entities.remove(pin);
+      pin = viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(ln, la),
+        point: { pixelSize: 14, color: Cesium.Color.fromCssColorString("#e11d48"), outlineColor: Cesium.Color.WHITE, outlineWidth: 3, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+        label: name ? { text: name, font: "bold 15px sans-serif", fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 4, style: Cesium.LabelStyle.FILL_AND_OUTLINE, pixelOffset: new Cesium.Cartesian2(0, -22), heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY } : undefined
+      });
+    } catch (e) {}
+  }
+  function highlight(geom) {
+    if (!viewer || !window.Cesium) return;
+    try {
+      if (hl) { viewer.entities.remove(hl); hl = null; }
+      if (!geom) return;
+      const polys = geom.type === "MultiPolygon" ? geom.coordinates : [geom.coordinates];
+      const ring = polys[0][0];
+      hl = viewer.entities.add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(ring.flat()), material: Cesium.Color.fromCssColorString("#e11d48").withAlpha(0.25), outline: false, classificationType: Cesium.ClassificationType.TERRAIN }, polyline: { positions: Cesium.Cartesian3.fromDegreesArray(ring.flat()), width: 3, material: Cesium.Color.fromCssColorString("#e11d48"), clampToGround: true } });
+    } catch (e) {}
+  }
+
+  // 누른 곳 정보: 땅(연속지적도·LX맵) + 건축물 정보
+  const JIMOK = { 전: "전(밭)", 답: "답(논)", 과: "과수원", 목: "목장용지", 임: "임야", 대: "대(대지)", 장: "공장용지", 학: "학교용지", 차: "주차장", 주: "주유소용지", 창: "창고용지", 도: "도로", 철: "철도용지", 천: "하천", 구: "구거", 유: "유지", 공: "공원", 체: "체육용지", 원: "유원지", 종: "종교용지", 사: "사적지", 묘: "묘지", 잡: "잡종지" };
+  async function info(la, ln) {
+    const card = $("card");
+    card.innerHTML = `<div class="h">📍 찾는 중…<button class="x">✕</button></div>`; card.classList.add("show");
+    card.querySelector(".x").onclick = () => { card.classList.remove("show"); highlight(null); };
+    const [p, b, s] = await Promise.all([feature("LP_PA_CBND_BUBUN", la, ln, true), feature("LT_C_BLDGINFO", la, ln, false), feature("LT_C_SPBD", la, ln, false)]);
+    highlight(p && p.geometry);
+    const rows = [], n = v => Number(v || 0);
+    if (b) {
+      const a = b.properties, d = String(a.useapr_day || "");
+      if (a.bld_nm) rows.push(["건물", esc(a.bld_nm) + (a.dong_nm ? " " + esc(a.dong_nm) : "")]);
+      if (n(a.grnd_flr)) rows.push(["층수", `지상 ${n(a.grnd_flr)}층${n(a.ugrnd_flr) ? " · 지하 " + n(a.ugrnd_flr) + "층" : ""}`]);
+      if (n(a.height)) rows.push(["높이", n(a.height).toFixed(1) + "m"]);
+      if (n(a.totalarea)) rows.push(["연면적", Math.round(n(a.totalarea)).toLocaleString() + "㎡"]);
+      if (d.length === 8) rows.push(["사용승인", `${d.slice(0, 4)}.${d.slice(4, 6)}.${d.slice(6, 8)}`]);
+    }
+    if (s) { const a = s.properties; if (!rows.length && a.buld_nm) rows.push(["건물", esc(a.buld_nm)]); if (a.rd_nm) rows.push(["도로명", esc([a.sigungu, a.rd_nm, a.buld_no].filter(Boolean).join(" "))]); }
+    if (p) {
+      const a = p.properties, jm = String(a.jibun || "").replace(/^[\d\-\s산]+/, "").trim();
+      rows.push(["지번", esc(a.addr || "")]);
+      if (jm) rows.push(["지목", esc(JIMOK[jm] || jm)]);
+      if (n(a.jiga)) rows.push(["공시지가", `${n(a.jiga).toLocaleString()}원/㎡`]);
+    }
+    const title = (b && b.properties.bld_nm) || (s && s.properties.buld_nm) || (p && String(p.properties.addr || "").split(" ").slice(-2).join(" ")) || "선택한 곳";
+    card.innerHTML = `<div class="h"><span>📍 ${esc(title)}</span><button class="x">✕</button></div>
+      ${rows.length ? `<table>${rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</table>` : `<div style="color:#868e96">이 자리의 건물·땅 정보를 찾지 못했어요</div>`}
+      <div class="src">자료: 브이월드 연속지적도·건축물정보·도로명주소 · 참고용</div>`;
+    card.querySelector(".x").onclick = () => { card.classList.remove("show"); highlight(null); };
+  }
+
+  // 3D 위에 겹쳐 볼 주제도 (브이월드 WMS · 공식 예제처럼 브이월드 프록시로 불러와요)
+  const LAYERS = [
+    ["땅·건물", [["lp_pa_cbnd_bubun,lp_pa_cbnd_bonbun", "연속지적도 (땅 경계·지번)"], ["lt_c_spbd", "도로명주소 건물"], ["lt_l_sprd", "도로명"]]],
+    ["경계", [["lt_c_ademd", "읍면동 경계"], ["lt_c_adsigg", "시군구 경계"]]],
+    ["도시계획", [["lt_c_uq111", "도시지역"], ["lt_c_ud801", "개발제한구역"], ["lt_c_upisuq161", "지구단위계획"], ["lt_c_upisuq153", "공원·녹지 (공간시설)"]]],
+    ["자연·여가", [["lt_l_frstclimb,lt_p_climball", "등산로"], ["lt_c_wgisnpgug", "국립자연공원"], ["lt_c_wkmstrm", "하천망"]]],
+    ["학교·안전", [["lt_c_desch", "초등학교 학교군"], ["lt_c_usfsffb", "소방서 관할구역"], ["lt_c_up201", "재해위험지구"]]],
+    ["드론·항공", [["lt_c_aisprhc", "비행금지구역"], ["lt_c_aisresc", "비행제한구역"], ["lt_c_aisctrc", "관제권"]]]
+  ];
+  const on = new Map();
+  let opacity = 0.75;
+  function wmsLayer(id) {
+    const prov = new Cesium.WebMapServiceImageryProvider({
+      url: new Cesium.Resource({ url: `https://api.vworld.kr/req/wms?key=${KEY}&domain=${location.hostname}`, proxy: new Cesium.DefaultProxy("https://map.vworld.kr/proxy.do?url=") }),
+      layers: id,
+      parameters: { service: "WMS", request: "GetMap", format: "image/png", transparent: true, version: "1.3.0", styles: id, CRS: "EPSG:4326" },
+      tileWidth: 256, tileHeight: 256
+    });
+    const l = viewer.imageryLayers.addImageryProvider(prov);
+    l.alpha = opacity;
+    return l;
+  }
+  function toggleLayer(id, v) {
+    if (!viewer || !window.Cesium) return;
+    if (v && !on.has(id)) { try { on.set(id, wmsLayer(id)); } catch (e) { msg("이 주제도를 3D에 올리지 못했어요", 3000); } }
+    if (!v && on.has(id)) { try { viewer.imageryLayers.remove(on.get(id), true); } catch (e) {} on.delete(id); }
+    try { localStorage.setItem("gjbis_3d_ly", JSON.stringify([...on.keys()])); } catch (e) {}
+    $("lyBtn").textContent = on.size ? `🗂 주제도 ${on.size}` : "🗂 주제도";
+  }
+  function renderLy() {
+    $("ly").innerHTML = `<h3>🗂 주제도 <small>브이월드 · 땅 위에 겹쳐 보여요</small></h3>` +
+      LAYERS.map(([g, arr]) => `<div class="g">${g}</div>` + arr.map(([id, t]) => `<label><input type="checkbox" data-id="${id}" ${on.has(id) ? "checked" : ""}> ${t}</label>`).join("")).join("") +
+      `<label class="op">진하기 <input type="range" min="30" max="100" value="${Math.round(opacity * 100)}" id="op"></label>`;
+    $("ly").querySelectorAll("input[data-id]").forEach(c => c.onchange = () => toggleLayer(c.dataset.id, c.checked));
+    $("op").oninput = e => { opacity = e.target.value / 100; on.forEach(l => l.alpha = opacity); };
+  }
+  $("lyBtn").onclick = () => { const s = $("ly").classList.toggle("show"); if (s) renderLy(); };
+
   window.addEventListener("load", () => {
     try {
       map = new vw.Map();
       map.setOption({ mapId: "vmap", initPosition: cam(-35, 700), logo: true, navigation: true });
       map.start();
     } catch (e) {
-      document.getElementById("msg").textContent = "3D 지도를 열지 못했어요. 잠시 후 다시 해 보세요.";
+      msg("3D 지도를 열지 못했어요. 잠시 후 다시 해 보세요.");
       return;
     }
-    setTimeout(() => { const m = document.getElementById("msg"); if (m) m.remove(); }, 7000);
+    vw.ws3dInitCallBack = function () {
+      try { viewer = ws3d.viewer; } catch (e) { viewer = null; }
+      if (!viewer || !window.Cesium) return;
+      setPin(lat, lng, startName);
+      // 누른 곳 정보
+      const h = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+      h.setInputAction(ev => {
+        let c = null;
+        try { if (viewer.scene.pickPositionSupported) c = viewer.scene.pickPosition(ev.position); } catch (e) {}
+        if (!c) { try { c = viewer.camera.pickEllipsoid(ev.position, viewer.scene.globe.ellipsoid); } catch (e) {} }
+        if (!c) return;
+        const g = Cesium.Cartographic.fromCartesian(c);
+        info(Cesium.Math.toDegrees(g.latitude), Cesium.Math.toDegrees(g.longitude));
+      }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+      // 저장해 둔 주제도 다시 켜기
+      try { JSON.parse(localStorage.getItem("gjbis_3d_ly") || "[]").forEach(id => toggleLayer(id, true)); } catch (e) {}
+      if (startName) setTimeout(() => info(lat, lng), 1500);
+    };
+    setTimeout(() => { const m = $("msg"); if (m) m.remove(); }, 8000);
   });
-  document.getElementById("back").onclick = () => {
+  document.addEventListener("click", e => { if (!e.target.closest("#sbox")) $("sres").style.display = "none"; });
+  $("back").onclick = () => {
     if (window.parent !== window) window.parent.postMessage("close3d", "*");
     else if (history.length > 1) history.back();
     else window.close();
