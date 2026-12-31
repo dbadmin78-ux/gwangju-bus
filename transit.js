@@ -13734,3 +13734,125 @@ async function ngiiReverse(lat, lng) {
     };
   }
 })();
+
+// 📐 지적(땅 경계·번지) 버튼 + 건물까지 크게 확대
+//  - 모든 지도 왼쪽 도구 막대 「지적」: 켜면 지적도(필지 경계·지번)와 건물 윤곽을 겹치고, 누른 땅의 지번·지목·면적·공시지가·건물을 보여줘요 (브이월드)
+//  - 모든 지도를 21단계까지 확대 (바탕 지도는 19단계 그림을 키워 보여주고, 지적·건물 선은 끝까지 선명)
+const CAD_JIMOK = { 전: "전(밭)", 답: "답(논)", 과: "과수원", 목: "목장용지", 임: "임야", 광: "광천지", 염: "염전", 대: "대(대지)", 장: "공장용지", 학: "학교용지", 차: "주차장", 주: "주유소용지", 창: "창고용지", 도: "도로", 철: "철도용지", 제: "제방", 천: "하천", 구: "구거(도랑)", 유: "유지(저수지)", 양: "양어장", 수: "수도용지", 공: "공원", 체: "체육용지", 원: "유원지", 종: "종교용지", 사: "사적지", 묘: "묘지", 잡: "잡종지" };
+function cadData(data, ll, geometry) {
+  const k = vworldKey();
+  if (!k) return Promise.resolve(null);
+  return new Promise(res => {
+    const cb = "__cad" + Math.random().toString(36).slice(2);
+    const s = document.createElement("script");
+    const done = v => { clearTimeout(tm); try { delete window[cb]; } catch {} s.remove(); res(v); };
+    const tm = setTimeout(() => done(null), 8000);
+    window[cb] = d => { const r = d && d.response; done(r && r.status === "OK" ? ((r.result && r.result.featureCollection && r.result.featureCollection.features) || [])[0] || null : null); };
+    s.onerror = () => done(null);
+    s.src = "https://api.vworld.kr/req/data?" + new URLSearchParams({ service: "data", request: "GetFeature", data, key: k, domain: location.hostname, geomFilter: `POINT(${ll.lng.toFixed(7)} ${ll.lat.toFixed(7)})`, crs: "EPSG:4326", format: "json", errorformat: "json", geometry: geometry ? "true" : "false", attribute: "true", size: "1", callback: cb });
+    document.head.appendChild(s);
+  });
+}
+function cadArea(geom) {
+  // 면적(㎡): 필지 가운데 기준 평면 좌표로 바꿔 계산
+  try {
+    const polys = geom.type === "MultiPolygon" ? geom.coordinates : [geom.coordinates];
+    const lat0 = polys[0][0][0][1] * Math.PI / 180, mx = 111320 * Math.cos(lat0), my = 110574;
+    const ring = r => { let s = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) s += (r[j][0] * mx) * (r[i][1] * my) - (r[i][0] * mx) * (r[j][1] * my); return Math.abs(s) / 2; };
+    return polys.reduce((t, p) => t + ring(p[0]) - p.slice(1).reduce((h, r) => h + ring(r), 0), 0);
+  } catch { return 0; }
+}
+async function cadInfo(m, ll) {
+  const S = m.__cad;
+  const pop = L.popup({ maxWidth: 300, minWidth: 230, autoPanPadding: [20, 20], className: "tap-pop" }).setLatLng(ll)
+    .setContent(`<div class="tap"><div class="tap-h">📐 이 땅 찾는 중...</div></div>`).openOn(m);
+  const [p, b] = await Promise.all([cadData("LP_PA_CBND_BUBUN", ll, true), cadData("LT_C_SPBD", ll, false)]);
+  S.hl.clearLayers();
+  if (!p && !b) { pop.setContent(`<div class="tap"><div class="tap-h">📐 지적 정보를 찾지 못했어요</div><div style="font-size:12px;color:#666">브이월드 키·주소 등록을 확인하거나, 땅 위를 다시 눌러 주세요.</div></div>`); return; }
+  const rows = [];
+  if (p) {
+    const a = p.properties || {};
+    const jm = String(a.jibun || "").replace(/^[\d\-\s산]+/, "").trim();
+    const area = p.geometry ? cadArea(p.geometry) : 0;
+    if (p.geometry) L.geoJSON(p.geometry, { style: { color: "#e11d48", weight: 3, fillColor: "#e11d48", fillOpacity: 0.12 }, interactive: false }).addTo(S.hl);
+    rows.push(["지번", esc(a.addr || "")]);
+    if (jm) rows.push(["지목", esc(CAD_JIMOK[jm] || jm)]);
+    if (area) rows.push(["면적", `약 ${Math.round(area).toLocaleString()}㎡ (${(area / 3.305785).toFixed(1)}평)`]);
+    if (Number(a.jiga)) rows.push(["공시지가", `${Number(a.jiga).toLocaleString()}원/㎡${a.gosi_year ? ` <span style="color:#888">(${esc(a.gosi_year)}.${esc(a.gosi_month || "01")})</span>` : ""}`]);
+    if (Number(a.jiga) && area) rows.push(["땅값 합계", `약 ${Math.round(Number(a.jiga) * area / 1e4).toLocaleString()}만원 <span style="color:#888">(공시지가×면적)</span>`]);
+    if (a.pnu) rows.push(["PNU", `<span style="font-size:11px;color:#666">${esc(a.pnu)}</span>`]);
+  }
+  if (b) {
+    const a = b.properties || {};
+    if (a.buld_nm) rows.push(["건물", esc(a.buld_nm) + (a.buld_nm_dc ? " " + esc(a.buld_nm_dc) : "")]);
+    if (a.rd_nm) rows.push(["도로명", esc([a.sigungu, a.rd_nm, a.buld_no].filter(Boolean).join(" "))]);
+    if (Number(a.gro_flo_co)) rows.push(["지상층", a.gro_flo_co + "층"]);
+  }
+  const enc = encodeURIComponent((p && p.properties && p.properties.addr) || (b && b.properties && b.properties.buld_nm) || "선택한 곳").replace(/'/g, "%27");
+  pop.setContent(`<div class="tap"><div class="tap-h">📐 땅·건물 정보</div>
+    <table style="font-size:12.5px;border-collapse:collapse;width:100%">${rows.map(([k, v]) => `<tr><td style="color:#666;padding:2px 8px 2px 0;white-space:nowrap;vertical-align:top">${k}</td><td style="padding:2px 0">${v}</td></tr>`).join("")}</table>
+    ${typeof poiSetPlan === "function" ? `<div style="display:flex;gap:6px;margin-top:8px"><button type="button" class="s" style="flex:1;padding:6px;border-radius:8px;border:1px solid #2563eb;background:#eff6ff;color:#1d4ed8;cursor:pointer" onclick="poiSetPlan('start', ${ll.lat}, ${ll.lng}, decodeURIComponent('${enc}'))">출발</button><button type="button" class="e" style="flex:1;padding:6px;border-radius:8px;border:1px solid #dc2626;background:#fef2f2;color:#b91c1c;cursor:pointer" onclick="poiSetPlan('end', ${ll.lat}, ${ll.lng}, decodeURIComponent('${enc}'))">도착</button></div>` : ""}
+    <div style="font-size:11px;color:#999;margin-top:6px">자료: 브이월드 연속지적도·도로명주소 건물 · 참고용(법적 효력 없음)</div></div>`);
+}
+function cadAttach(m) {
+  if (!m || m.__cad) return;
+  const c = m.getContainer(); if (!c) return;
+  const bar = c.querySelector(".mt-bar"); if (!bar) return;
+  const S = m.__cad = { on: false, hl: L.layerGroup().addTo(m), ov: null };
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "mt-btn mt-cad"; b.title = "지적도(땅 경계·번지)·건물 보기/끄기";
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h7v6H3zM10 4h11v9H10zM3 10h7v10H3zM10 13h6v7h-6zM16 13h5v7h-5z"/></svg><span>지적</span>`;
+  const after = bar.querySelector(".mt-oil") || bar.querySelector(".mt-cctv");
+  if (after && after.nextSibling) bar.insertBefore(b, after.nextSibling); else bar.appendChild(b);
+  ["click", "pointerdown", "touchstart", "dblclick"].forEach(ev => b.addEventListener(ev, e => e.stopPropagation()));
+  const set = on => {
+    S.on = on; b.classList.toggle("on", on);
+    b.style.background = on ? "#fff1f2" : ""; b.style.color = on ? "#e11d48" : "";
+    if (on) {
+      const k = vworldKey();
+      if (!k) { S.on = false; b.classList.remove("on"); b.style.background = b.style.color = ""; if (typeof vworldAskKey === "function") vworldAskKey(); return; }
+      if (!S.ov) {
+        const wms = (layers, minZoom, op) => L.tileLayer.wms("https://api.vworld.kr/req/wms", { layers, styles: layers, format: "image/png", transparent: true, version: "1.3.0", uppercase: true, key: k, domain: location.hostname, minZoom, maxZoom: 21, opacity: op, attribution: '&copy; <a href="https://www.vworld.kr" target="_blank">브이월드</a>' });
+        S.ov = L.layerGroup([wms("lt_c_spbd", 15, 0.7), wms("lp_pa_cbnd_bubun,lp_pa_cbnd_bonbun", 15, 0.95)]);
+      }
+      S.ov.addTo(m);
+      if (m.getZoom() < 17) m.setZoom(18);
+      try { if (typeof showToast === "function") showToast("📐 땅을 누르면 지번·지목·면적·공시지가가 나와요"); } catch {}
+    } else {
+      if (S.ov) m.removeLayer(S.ov);
+      S.hl.clearLayers(); m.closePopup();
+    }
+    try { localStorage.setItem("gjbis_cad_" + (c.id || "map"), on ? "1" : ""); } catch {}
+  };
+  b.addEventListener("click", () => set(!S.on));
+  try { if (localStorage.getItem("gjbis_cad_" + (c.id || "map")) === "1") setTimeout(() => set(true), 300); } catch {}
+}
+// 건물까지 크게: 모든 바탕 지도를 21단계까지 (그림이 없는 단계는 가까운 단계 그림을 키워서)
+function zoomDeep(m) {
+  try {
+    const fix = l => {
+      if (!l) return;
+      if (l.eachLayer && !l.options.tileSize) { l.eachLayer(fix); return; }
+      if (l.options && (l.options.maxZoom || 18) < 21) {
+        if (!l.options.maxNativeZoom) l.options.maxNativeZoom = l.options.maxZoom || 18;
+        l.options.maxZoom = 21;
+      }
+    };
+    Object.values(m._baseTiles || {}).forEach(fix);
+    m.eachLayer(fix);
+    m.setMaxZoom(21);
+  } catch {}
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.mt-cad.on span{font-weight:700}`;
+  document.head.appendChild(st);
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); zoomDeep(m); setTimeout(() => { try { cadAttach(m); } catch {} }, 60); return out; };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { if (m && m._baseTiles) zoomDeep(m); cadAttach(m); } catch {} });
+  sweep(); setTimeout(sweep, 1500); setTimeout(sweep, 5000);
+  if (typeof mapTapInfo === "function") {
+    const t0 = mapTapInfo;
+    mapTapInfo = function (m, ll) { if (m && m.__cad && m.__cad.on) return cadInfo(m, ll); return t0.apply(this, arguments); };
+  }
+})();
