@@ -14800,7 +14800,7 @@ async function npGeo(x) {
 
 // ---- 이름 바로잡기 ----
 const NC_WORDS = ["공원", "학교", "역", "행정복지센터", "시장", "도서관"];
-const NC_MEM = new Map();
+const NC_MEM = new Map(), NC_KNOWN = new Map();
 const ncCore = s => String(s || "").replace(/\(.*?\)|\[.*?\]/g, "").replace(/\s+/g, "").replace(/(근린공원|어린이공원|소공원|체육공원|공원|초등학교|중학교|고등학교|학교|광역시청|시청|구청|행정복지센터|주민센터|역|시장|도서관|정류장|입구|정문|후문)$/g, "");
 const ncBig = s => { const a = new Set(); for (let i = 0; i < s.length - 1; i++) a.add(s.slice(i, i + 2)); return a; };
 function ncSame(a, b) {
@@ -14849,35 +14849,48 @@ function ncTileImg(url) {
   return p;
 }
 async function ncBg(m, mk) {
+  // 지도 그림(브이월드)에서 원래 잘못된 글씨가 있는 자리를 찾아, 그 자리를 지도 바탕색으로 덮고 바른 이름을 같은 크기로 써요
   try {
     const el = mk.getElement && mk.getElement(); const sp = el && el.querySelector("span"); if (!sp) return;
     let base = null;
     Object.values(m._baseTiles || {}).forEach(l => { if (m.hasLayer(l) && l instanceof L.TileLayer && /api\.vworld\.kr\/req\/wmts/.test(l._url || "")) base = l; });
-    if (!base) return; // 위성 등은 흰 바탕 그대로
+    if (!base) return;
     const z = m.getZoom(), nz = Math.min(z, base.options.maxNativeZoom || 19), sc = Math.pow(2, z - nz);
-    const p = m.project(mk.getLatLng(), z);
-    const w = sp.offsetWidth || 80, h = sp.offsetHeight || 16;
-    const cx = p.x, cy = p.y + 7 + h / 2;
-    const pts = [];
-    for (let i = 0; i <= 8; i++) { const dx = -w / 2 - 3 + (w + 6) * i / 8; pts.push([cx + dx, cy - h / 2 - 3], [cx + dx, cy + h / 2 + 3]); }
-    for (let i = 0; i <= 3; i++) { const dy = -h / 2 + h * i / 3; pts.push([cx - w / 2 - 4, cy + dy], [cx + w / 2 + 4, cy + dy]); }
-    const cnt = new Map();
-    for (const [px, py] of pts) {
-      const tx = Math.floor(px / sc / 256), ty = Math.floor(py / sc / 256);
-      const url = base.getTileUrl({ x: tx, y: ty, z: nz });
-      const ctx = await ncTileImg(url); if (!ctx) continue;
-      const d = ctx.getImageData(Math.floor(px / sc - tx * 256), Math.floor(py / sc - ty * 256), 1, 1).data;
-      const lum = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
-      if (d[3] < 200 || lum < 150) continue; // 글씨·선은 빼고 바탕만
-      const key = (d[0] >> 2) + "," + (d[1] >> 2) + "," + (d[2] >> 2);
-      const e = cnt.get(key) || { n: 0, c: d }; e.n++; cnt.set(key, e); 
+    const P = m.project(mk.getLatLng(), z);
+    const px = async (x, y) => { // z 좌표 → 지도 그림 색
+      const nx = x / sc, ny = y / sc, tx = Math.floor(nx / 256), ty = Math.floor(ny / 256);
+      const ctx = await ncTileImg(base.getTileUrl({ x: tx, y: ty, z: nz })); if (!ctx) return null;
+      return ctx.getImageData(Math.floor(nx - tx * 256), Math.floor(ny - ty * 256), 1, 1).data;
+    };
+    const lum = d => 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
+    // 아이콘 아래 글씨 줄 찾기 (지도 그림 1픽셀 간격으로)
+    const x0 = Math.round(P.x - 120 * sc), x1 = Math.round(P.x + 120 * sc), y0 = Math.round(P.y + 8 * sc), y1 = Math.round(P.y + 60 * sc), st = sc;
+    const rows = new Map();
+    for (let y = y0; y <= y1; y += st) {
+      const xs = [];
+      for (let x = x0; x <= x1; x += st) { const d = await px(x, y); if (d && d[3] > 200 && lum(d) < 140) xs.push(x); }
+      if (xs.length) rows.set(y, xs);
     }
+    const ys = [...rows.keys()].sort((a, b) => a - b);
+    let band = [];
+    for (const y of ys) { if (!band.length || y - band[band.length - 1] <= 3 * st) band.push(y); else if (band.length >= 4 * 1) break; else band = [y]; }
+    if (band.length < 3) return;
+    // 가운데(아이콘 아래)에 붙은 글씨 덩어리만
+    const allx = [...new Set(band.flatMap(y => rows.get(y)))].sort((a, b) => a - b);
+    let groups = [], g = [];
+    allx.forEach(x => { if (!g.length || x - g[g.length - 1] <= 9 * st) g.push(x); else { groups.push(g); g = [x]; } });
+    if (g.length) groups.push(g);
+    const grp = groups.sort((a, b) => Math.abs((a[0] + a[a.length - 1]) / 2 - P.x) - Math.abs((b[0] + b[b.length - 1]) / 2 - P.x))[0];
+    if (!grp || grp[grp.length - 1] - grp[0] < 10 * st) return;
+    const L0 = grp[0] - 3 * st, R0 = grp[grp.length - 1] + 3 * st, T0 = band[0] - 3 * st, B0 = band[band.length - 1] + 3 * st;
+    // 둘레 바탕색
+    const cnt = new Map();
+    for (let i = 0; i <= 10; i++) { const x = L0 + (R0 - L0) * i / 10; for (const y of [T0 - 2 * st, B0 + 2 * st]) { const d = await px(x, y); if (d && lum(d) >= 150) { const k = (d[0] >> 2) + "," + (d[1] >> 2) + "," + (d[2] >> 2); const e = cnt.get(k) || { n: 0, c: d }; e.n++; cnt.set(k, e); } } }
     const best = [...cnt.values()].sort((a, b) => b.n - a.n)[0];
-    if (!best) return;
-    const col = `rgb(${best.c[0]},${best.c[1]},${best.c[2]})`;
-    const [r, g, b] = best.c, c = `rgb(${r},${g},${b})`; // 바탕은 무색, 글씨 둘레만 그 자리 지도색으로 감싸 원래 글씨가 덜 보이게
-    sp.style.background = "transparent"; sp.style.boxShadow = "none";
-    sp.style.textShadow = `0 0 1px ${c},0 0 2px ${c},0 0 3px ${c},0 0 4px ${c},0 0 5px ${c},0 0 6px ${c}`;
+    const col = best ? `rgb(${best.c[0]},${best.c[1]},${best.c[2]})` : "#f4f2ed";
+    const w = R0 - L0, h = B0 - T0, cx = (L0 + R0) / 2 - P.x, cy = (T0 + B0) / 2 - P.y;
+    const fs = Math.max(11, Math.min(26, Math.round((band[band.length - 1] - band[0] + st) / 0.78)));
+    Object.assign(sp.style, { position: "absolute", left: "0", top: "0", transform: `translate(calc(-50% + ${cx}px), calc(-50% + ${cy}px))`, minWidth: w + "px", height: h + "px", lineHeight: h + "px", fontSize: fs + "px", padding: "0 2px", textAlign: "center", background: col, boxShadow: `0 0 2px 2px ${col}`, textShadow: "none", borderRadius: "2px" });
   } catch {}
 }
 function ncAttach(m) {
@@ -14900,7 +14913,15 @@ function ncAttach(m) {
     if (z < 14) { S.layer.clearLayers(); S.list = []; paint(); return; }
     const my = ++token;
     let list = [];
-    try { list = await ncFetch(m.getBounds()); } catch {}
+    try {
+      let bb = m.getBounds(); const c0 = bb.getCenter();
+      if (bb.getNorth() - bb.getSouth() < 0.008) bb = L.latLngBounds([c0.lat - 0.004, c0.lng - 0.005], [c0.lat + 0.004, c0.lng + 0.005]); // 크게 확대해도 주변까지 비교
+      list = await ncFetch(bb);
+    } catch {}
+    // 한 번 찾은 바로잡기는 확대·이동해도 계속 (이 화면을 보는 동안 메모리에만)
+    list.forEach(x => NC_KNOWN.set(x.v.name + "|" + x.v.lat.toFixed(5) + "," + x.v.lng.toFixed(5), x));
+    const vb = m.getBounds().pad(0.2);
+    list = [...NC_KNOWN.values()].filter(x => vb.contains([x.v.lat, x.v.lng]));
     if (my !== token || !S.on) return;
     S.list = list; S.layer.clearLayers();
     list.forEach(({ v, k }) => {
@@ -14913,7 +14934,7 @@ function ncAttach(m) {
           <a href="https://www.vworld.kr" target="_blank" rel="noopener" style="flex:1;text-align:center;padding:5px;border-radius:8px;background:#e7f5ff;color:#1864ab;text-decoration:none;font-weight:600">브이월드 오류 신고</a></div>
           <div style="font-size:10.5px;color:#aaa;margin-top:4px">브이월드 「품질오류신고 및 확인」에 알리면 다음 지도 갱신 때 고쳐져요</div></div>`, { maxWidth: 300, className: "tap-pop" })
         .addTo(S.layer);
-      ncBg(m, mk);
+      ncBg(m, mk).finally(() => { const e = mk.getElement && mk.getElement(); const sp = e && e.querySelector("span"); if (sp) sp.style.opacity = "1"; });
     });
     paint();
   };
@@ -14926,7 +14947,7 @@ function ncAttach(m) {
   .nc-btn{position:relative;width:44px;height:44px;border:none;border-radius:12px;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.25);cursor:pointer;font-size:19px;filter:grayscale(1);opacity:.75;}
   .nc-btn.on{filter:none;opacity:1;}
   .nc-n{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;border-radius:9px;background:#e8590c;color:#fff;font-size:11px;font-weight:800;line-height:18px;padding:0 4px;box-sizing:border-box;}
-  .nc-pin span{display:inline-block;white-space:nowrap;transform:translate(-50%,6px);padding:2px 12px;border-radius:0;background:transparent;box-shadow:none;text-shadow:0 0 1px #fff,0 0 2px #fff,0 0 3px #fff,0 0 4px #fff,0 0 5px #fff,0 0 6px #fff;font:700 12px/1.35 "Malgun Gothic","Apple SD Gothic Neo",sans-serif;letter-spacing:-.3px;color:#444;cursor:pointer;}
+  .nc-pin span{opacity:0;transition:opacity .15s;display:inline-block;white-space:nowrap;transform:translate(-50%,6px);padding:2px 12px;border-radius:0;background:transparent;box-shadow:none;text-shadow:0 0 1px #fff,0 0 2px #fff,0 0 3px #fff,0 0 4px #fff,0 0 5px #fff,0 0 6px #fff;font:700 12px/1.35 "Malgun Gothic","Apple SD Gothic Neo",sans-serif;letter-spacing:-.3px;color:#444;cursor:pointer;}
   .nc-pin span.pk{color:#3d6b45;} .nc-pin span.sc{color:#6b5a2e;}
   @media (max-width:560px){.nc-btn{width:40px;height:40px;}}
   `;
