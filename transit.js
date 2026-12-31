@@ -14151,11 +14151,11 @@ async function npRender() {
 
 // 🚻 개방·공중화장실 (행정안전부 공중화장실정보 · 광주와 나주·담양·화순·장성 1,999곳)
 //  - 모든 지도 왼쪽 도구 「화장실」: 보고 있는 곳의 화장실을 지도에 표시 + 가까운 순 목록(지금 열림·장애인·기저귀 거르기)
-//  - 원자료에 좌표가 없어서 주소를 카카오 주소 검색으로 바꿔 넣었어요 (toilets.json)
+//  - 원자료에 좌표가 없어서 주소를 브이월드 주소 검색으로 바꿔 넣었어요 (toilets.json)
 const WC = { d: null, p: null };
 function wcLoad() {
   if (WC.p) return WC.p;
-  WC.p = fetch("toilets.json?v=20261231", { cache: "force-cache" }).then(r => r.json()).then(j => {
+  WC.p = fetch("toilets.json?v=20270101", { cache: "force-cache" }).then(r => r.json()).then(j => {
     WC.asOf = j.asOf;
     WC.d = j.d.map((x, i) => ({ i, n: x[0], t: x[1], a: x[2], j: x[3], h: x[4], c: String(x[5]).split(",").map(Number), f: x[6], p: x[7], o: x[8], ow: x[9], lat: x[10] / 1e5, lng: x[11] / 1e5, ap: x[12] }));
     return WC.d;
