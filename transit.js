@@ -14905,7 +14905,7 @@ function ncAttach(m) {
   const Ctl = L.Control.extend({ options: { position: "topright" }, onAdd() {
     const b = L.DomUtil.create("button", "nc-btn"); b.type = "button"; b.title = "지도 이름 바로잡기 (브이월드 ↔ 카카오 비교)";
     b.innerHTML = `🏷<span class="nc-n"></span>`; L.DomEvent.disableClickPropagation(b);
-    b.onclick = () => { S.on = !S.on; try { localStorage.setItem("gjbis_namechk", S.on ? "1" : "0"); } catch {} paint(); if (S.on) run(); else S.layer.clearLayers(); toast(S.on ? "🏷 이름 바로잡기를 켰어요 (확대 14 이상에서 비교)" : "🏷 이름 바로잡기를 껐어요"); };
+    b.onclick = () => { S.on = !S.on; try { localStorage.setItem("gjbis_namechk", S.on ? "1" : "0"); } catch {} paint(); if (S.on) run(); else S.layer.clearLayers(); toast(S.on ? "🏷 이름 바로잡기를 켰어요 (확대 16 이상에서 비교)" : "🏷 이름 바로잡기를 껐어요"); };
     S.btn = b; return b; } });
   new Ctl().addTo(m);
   const toast = t => { try { if (typeof showToast === "function") showToast(t); } catch {} };
@@ -14914,7 +14914,7 @@ function ncAttach(m) {
   const run = async () => {
     if (!S.on) return;
     const z = m.getZoom();
-    if (z < 14) { S.layer.clearLayers(); S.list = []; paint(); return; }
+    if (z < 16) { S.layer.clearLayers(); S.list = []; paint(); return; } // 지도에 공원·학교 이름이 나오는 16단계부터
     const my = ++token;
     let list = [];
     try {
@@ -14942,7 +14942,10 @@ function ncAttach(m) {
     });
     paint();
   };
-  m.on("moveend", () => { clearTimeout(tmr); tmr = setTimeout(run, 700); });
+  // 확대·축소하는 동안에는 바로잡은 이름을 숨겼다가, 멈추면 그 단계의 지도 글씨 자리에 맞춰 다시 보여요
+  m.on("zoomstart", () => { clearTimeout(tmr); token++; S.layer.clearLayers(); });
+  m.on("zoomend", () => { clearTimeout(tmr); tmr = setTimeout(run, 250); });
+  m.on("moveend", () => { clearTimeout(tmr); tmr = setTimeout(run, 500); });
   paint(); setTimeout(run, 1200);
 }
 (() => {
