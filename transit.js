@@ -14730,7 +14730,7 @@ function vwLatestFix(m) {
 })();
 
 // 🏷 지도 이름 바로잡기 + 카카오 이용정책 맞추기
-//  - 모든 지도(확대 15 이상): 지금 보는 곳의 공원·학교·역·주민센터·시장·도서관 이름을 브이월드와 카카오에서 함께 찾아,
+//  - 모든 지도(확대 14 이상): 지금 보는 곳의 공원·학교·역·주민센터·시장·도서관 이름을 브이월드와 카카오에서 함께 찾아,
 //    같은 자리(약 70m 안)인데 이름이 다르면 지도 위에 「⚠ 실제 이름」 표를 띄워요 (오른쪽 위 🏷 로 켜고 끄기)
 //  - 카카오 장소 결과는 그때그때 화면에만 쓰고 저장하지 않아요 (카카오 정책: 실시간 표시만 가능·저장 불가)
 //  - 그래서 카카오 결과를 저장하던 곳(장소 찾기 1일 저장, 국립공원 주차장 위치 30일 저장)을 고치고, 저장돼 있던 것도 지워요
@@ -14846,7 +14846,7 @@ function ncAttach(m) {
   const Ctl = L.Control.extend({ options: { position: "topright" }, onAdd() {
     const b = L.DomUtil.create("button", "nc-btn"); b.type = "button"; b.title = "지도 이름 바로잡기 (브이월드 ↔ 카카오 비교)";
     b.innerHTML = `🏷<span class="nc-n"></span>`; L.DomEvent.disableClickPropagation(b);
-    b.onclick = () => { S.on = !S.on; try { localStorage.setItem("gjbis_namechk", S.on ? "1" : "0"); } catch {} paint(); if (S.on) run(); else S.layer.clearLayers(); toast(S.on ? "🏷 이름 바로잡기를 켰어요 (확대 15 이상에서 비교)" : "🏷 이름 바로잡기를 껐어요"); };
+    b.onclick = () => { S.on = !S.on; try { localStorage.setItem("gjbis_namechk", S.on ? "1" : "0"); } catch {} paint(); if (S.on) run(); else S.layer.clearLayers(); toast(S.on ? "🏷 이름 바로잡기를 켰어요 (확대 14 이상에서 비교)" : "🏷 이름 바로잡기를 껐어요"); };
     S.btn = b; return b; } });
   new Ctl().addTo(m);
   const toast = t => { try { if (typeof showToast === "function") showToast(t); } catch {} };
@@ -14855,14 +14855,14 @@ function ncAttach(m) {
   const run = async () => {
     if (!S.on) return;
     const z = m.getZoom();
-    if (z < 15) { S.layer.clearLayers(); S.list = []; paint(); return; }
+    if (z < 14) { S.layer.clearLayers(); S.list = []; paint(); return; }
     const my = ++token;
     let list = [];
     try { list = await ncFetch(m.getBounds()); } catch {}
     if (my !== token || !S.on) return;
     S.list = list; S.layer.clearLayers();
     list.forEach(({ v, k }) => {
-      L.marker([v.lat, v.lng], { icon: L.divIcon({ className: "nc-pin", html: `<span>⚠ ${esc(k.name)}</span>`, iconSize: null, iconAnchor: [10, 30] }), zIndexOffset: 800 })
+      L.marker([v.lat, v.lng], { icon: L.divIcon({ className: "nc-pin", html: `<span><b>${/공원/.test(k.name) ? "🌳" : /학교/.test(k.name) ? "🏫" : /역/.test(k.name) ? "🚉" : "📍"} ${esc(k.name)}</b><i>지도 표기 「${esc(v.name)}」 바로잡음</i></span>`, iconSize: null, iconAnchor: [0, 0] }), zIndexOffset: 800 })
         .bindPopup(`<div class="tap"><div class="tap-h">🏷 이름이 서로 달라요</div>
           <table style="font-size:13px;border-collapse:collapse"><tr><td style="color:#868e96;padding:2px 10px 2px 0">브이월드 지도</td><td><s>${esc(v.name)}</s></td></tr>
           <tr><td style="color:#868e96;padding:2px 10px 2px 0">카카오맵</td><td><b style="color:#1864ab">${esc(k.name)}</b></td></tr></table>
@@ -14883,7 +14883,8 @@ function ncAttach(m) {
   .nc-btn{position:relative;width:44px;height:44px;border:none;border-radius:12px;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.25);cursor:pointer;font-size:19px;filter:grayscale(1);opacity:.75;}
   .nc-btn.on{filter:none;opacity:1;}
   .nc-n{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;border-radius:9px;background:#e8590c;color:#fff;font-size:11px;font-weight:800;line-height:18px;padding:0 4px;box-sizing:border-box;}
-  .nc-pin span{display:inline-block;white-space:nowrap;background:#fff4e6;border:1.5px solid #e8590c;color:#d9480f;border-radius:12px;padding:2px 8px;font-size:12px;font-weight:800;box-shadow:0 1px 4px rgba(0,0,0,.25);transform:translate(-10%,-100%);}
+  .nc-pin span{display:inline-flex;flex-direction:column;align-items:center;white-space:nowrap;background:#fff;border:2px solid #2f9e44;border-radius:10px;padding:3px 10px 2px;box-shadow:0 1px 5px rgba(0,0,0,.25);transform:translate(-50%,-6px);min-width:96px;}
+  .nc-pin b{font-size:13.5px;color:#2b8a3e;font-weight:800;line-height:1.25;} .nc-pin i{font-style:normal;font-size:10px;color:#868e96;line-height:1.2;}
   @media (max-width:560px){.nc-btn{width:40px;height:40px;}}
   `;
   document.head.appendChild(st);
