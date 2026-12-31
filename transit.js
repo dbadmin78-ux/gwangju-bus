@@ -14827,7 +14827,7 @@ async function ncFetch(b) {
   const out = [];
   const bad = /경로당|노인정|화장실|주차장|매점|관리사무소|정류장|출입구|입구|정문|후문|쪽문|출구|매표소|놀이터|분수|광장$/;
   vw.forEach(v => {
-    if (bad.test(v.name) || !/공원|학교|역$/.test(v.name + " " + v.cat)) return; // 지도에 이름이 크게 나오는 공원·학교·역만
+    if (bad.test(v.name) || !(/(공원|학교|역)$/.test(v.name) || /^(공원|교육|학교|철도|도시철도|지하철)/.test(v.cat))) return; // 지도에 이름이 크게 나오는 공원·학교·역만
     const near = kk.filter(k => ncNear(v, k, 40) && !bad.test(k.name));
     if (kk.some(k => ncNear(v, k, 120) && ncSame(v.name, k.name))) return; // 조금 떨어져서라도 같은 이름이 있으면 맞는 것
     if (!near.length || near.some(k => ncSame(v.name, k.name))) return;
