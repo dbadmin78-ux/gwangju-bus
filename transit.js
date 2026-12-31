@@ -14825,9 +14825,11 @@ async function ncFetch(b) {
   }
   const [vw, kk] = await Promise.all([Promise.all(vwJobs), Promise.all(kkJobs)]).then(([a, c]) => [a.flat(), c.flat()]);
   const out = [];
+  const bad = /경로당|노인정|화장실|주차장|매점|관리사무소|정류장|출입구|입구|정문|후문|쪽문|출구|매표소|놀이터|분수|광장$/;
   vw.forEach(v => {
-    if (/경로당|노인정|화장실|주차장|매점|관리사무소|정류장|출입구|입구$/.test(v.name)) return;
-    const near = kk.filter(k => ncNear(v, k));
+    if (bad.test(v.name) || !/공원|학교|역$/.test(v.name + " " + v.cat)) return; // 지도에 이름이 크게 나오는 공원·학교·역만
+    const near = kk.filter(k => ncNear(v, k, 40) && !bad.test(k.name));
+    if (kk.some(k => ncNear(v, k, 120) && ncSame(v.name, k.name))) return; // 조금 떨어져서라도 같은 이름이 있으면 맞는 것
     if (!near.length || near.some(k => ncSame(v.name, k.name))) return;
     // 카카오에서 같은 종류(공원↔공원 등)인 가장 가까운 이름
     const kind = /공원/.test(v.name + v.cat) ? /공원/ : /학교/.test(v.name + v.cat) ? /학교/ : /역/.test(v.name) ? /역/ : null;
@@ -14889,8 +14891,10 @@ async function ncBg(m, mk) {
     const best = [...cnt.values()].sort((a, b) => b.n - a.n)[0];
     const col = best ? `rgb(${best.c[0]},${best.c[1]},${best.c[2]})` : "#f4f2ed";
     const w = R0 - L0, h = B0 - T0, cx = (L0 + R0) / 2 - P.x, cy = (T0 + B0) / 2 - P.y;
-    const fs = Math.max(11, Math.min(26, Math.round((band[band.length - 1] - band[0] + st) / 0.78)));
-    Object.assign(sp.style, { position: "absolute", left: "0", top: "0", transform: `translate(calc(-50% + ${cx}px), calc(-50% + ${cy}px))`, minWidth: w + "px", height: h + "px", lineHeight: h + "px", fontSize: fs + "px", padding: "0 2px", textAlign: "center", background: col, boxShadow: `0 0 2px 2px ${col}`, textShadow: "none", borderRadius: "2px" });
+    const fs = Math.round((band[band.length - 1] - band[0] + st) / sc / 0.78) * 1;
+    if (fs < 9 || fs > 17 || w / sc > 200) return; // 지도 글씨가 아닌 것(길·건물)을 잡았으면 쓰지 않아요
+    sp.dataset.fit = "1";
+    Object.assign(sp.style, { position: "absolute", left: "0", top: "0", transform: `translate(calc(-50% + ${cx}px), calc(-50% + ${cy}px))`, minWidth: w + "px", height: h + "px", lineHeight: h + "px", fontSize: Math.round(fs * sc) + "px", padding: "0 2px", textAlign: "center", background: col, boxShadow: `0 0 2px 2px ${col}`, textShadow: "none", borderRadius: "2px" });
   } catch {}
 }
 function ncAttach(m) {
@@ -14934,7 +14938,7 @@ function ncAttach(m) {
           <a href="https://www.vworld.kr" target="_blank" rel="noopener" style="flex:1;text-align:center;padding:5px;border-radius:8px;background:#e7f5ff;color:#1864ab;text-decoration:none;font-weight:600">브이월드 오류 신고</a></div>
           <div style="font-size:10.5px;color:#aaa;margin-top:4px">브이월드 「품질오류신고 및 확인」에 알리면 다음 지도 갱신 때 고쳐져요</div></div>`, { maxWidth: 300, className: "tap-pop" })
         .addTo(S.layer);
-      ncBg(m, mk).finally(() => { const e = mk.getElement && mk.getElement(); const sp = e && e.querySelector("span"); if (sp) sp.style.opacity = "1"; });
+      ncBg(m, mk).finally(() => { const e = mk.getElement && mk.getElement(); const sp = e && e.querySelector("span"); if (sp && sp.dataset.fit === "1") sp.style.opacity = "1"; else if (e) e.style.display = "none"; });
     });
     paint();
   };
