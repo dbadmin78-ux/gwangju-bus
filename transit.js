@@ -14292,3 +14292,152 @@ function wcAttach(m) {
   const sweep = () => (window.__gjMaps || []).forEach(m => { try { wcAttach(m); } catch {} });
   sweep(); setTimeout(sweep, 1500); setTimeout(sweep, 5000);
 })();
+
+// 📶 무료 와이파이 (행정안전부 무료와이파이정보 · 매일 갱신, 2일 전 기준)
+//  - 모든 지도 왼쪽 도구 「와이파이」: 광주 5개 구와 나주·담양·화순·장성의 공공 와이파이를 지도에 표시 + 가까운 순 목록
+//  - 같은 자리의 여러 AP는 한 표시로 묶어요 (예: AP 6개) · 자료는 하루 동안 저장해 두고 바로 보여 줘요
+const WF = { d: null, g: null, p: null, at: "" };
+const WF_AREA = ["동구", "서구", "남구", "북구", "광산구", "나주시", "담양군", "화순군", "장성군"];
+function wfLoad() {
+  if (WF.p) return WF.p;
+  WF.p = (async () => {
+    let raw = null;
+    try { raw = typeof gjStore !== "undefined" && await gjStore.get("wifi:gj2", 864e5); } catch {}
+    if (!raw) {
+      const k = getEncodedServiceKey();
+      if (!k) throw new Error("로그인한 뒤에 볼 수 있어요");
+      const e = encodeURIComponent;
+      const url = (sgg, page) => `https://apis.data.go.kr/1741000/free_wifi_info/info?serviceKey=${k}&pageNo=${page}&numOfRows=100&returnType=json&${e("cond[INSTL_CTPV_NM::EQ]")}=${e("전남광주통합특별시")}&${e("cond[INSTL_SGG_NM::EQ]")}=${e(sgg)}`;
+      const get = async (sgg, page) => { for (let t = 0; t < 2; t++) { try { const j = await (await fetch(url(sgg, page))).json(); const b = j.response && j.response.body; if (b) return b; } catch {} } return null; };
+      const firsts = await Promise.all(WF_AREA.map(s => get(s, 1)));
+      const jobs = [];
+      firsts.forEach((b, i) => { if (b) for (let p = 2; p <= Math.ceil((+b.totalCount || 0) / 100); p++) jobs.push([WF_AREA[i], p]); });
+      const rest = [];
+      let idx = 0;
+      await Promise.all(Array.from({ length: 6 }, async () => { while (idx < jobs.length) { const [s, p] = jobs[idx++]; rest.push(await get(s, p)); } }));
+      raw = [];
+      [...firsts, ...rest].forEach(b => { let it = b && b.items && b.items.item; if (!it) return; if (!Array.isArray(it)) it = [it]; it.forEach(x => { if (+x.WGS84_LAT && +x.WGS84_LOT) raw.push([x.INSTL_PLC_NM || "", x.INSTL_PLC_DTL || "", x.INSTL_FCLT_SE_NM || "", x.LCTN_ROAD_NM_ADDR || x.LCTN_LOTNO_ADDR || "", x.WIFI_SSID || "", x.SRVC_PROV_NM || "", x.MNG_INST_NM || "", x.MNG_INST_TELNO || "", +x.WGS84_LAT, +x.WGS84_LOT, x.INSTL_YM || "", x.DAT_CRTR_YMD || "", x.INSTL_SGG_NM || ""]); }); });
+      if (!raw.length) throw new Error("와이파이 자료를 받지 못했어요");
+      try { if (typeof gjStore !== "undefined") gjStore.set("wifi:gj2", raw); } catch {}
+    }
+    WF.d = raw.map(x => ({ n: x[0], dt: x[1], k: x[2], a: String(x[3]).replace(/^전남광주통합특별시\s*/, ""), s: x[4], pv: x[5], o: x[6], tel: x[7], lat: x[8], lng: x[9], ym: x[10], asOf: x[11], sgg: x[12] }));
+    WF.at = WF.d.reduce((m, x) => x.asOf > m ? x.asOf : m, "");
+    // 같은 자리(약 15m 안) AP 묶기
+    const map = new Map();
+    WF.d.forEach(x => { const key = Math.round(x.lat * 7000) + ":" + Math.round(x.lng * 6000); let g = map.get(key); if (!g) { g = { i: map.size, lat: x.lat, lng: x.lng, list: [] }; map.set(key, g); } g.list.push(x); });
+    WF.g = [...map.values()];
+    WF.g.forEach(g => {
+      const f = g.list[0];
+      g.n = String(f.n).replace(/[_\s-]*(ap|AP|Ap)?\s*\d+$|\s*\((옥내|옥외|실내|실외)\d*\)$/g, "").replace(/[_\s]+$/, "") || f.n;
+      g.ssids = [...new Set(g.list.map(x => x.s).filter(Boolean))];
+      g.pvs = [...new Set(g.list.map(x => x.pv).filter(Boolean))];
+    });
+    return WF.g;
+  })();
+  WF.p.catch(() => { WF.p = null; });
+  return WF.p;
+}
+function wfPopup(g, from) {
+  const f = g.list[0];
+  const dts = [...new Set(g.list.map(x => x.dt).filter(x => x && x !== f.n))].slice(0, 6);
+  const nm = encodeURIComponent(g.n).replace(/'/g, "%27");
+  return `<div class="tap"><div class="tap-h">📶 ${esc(g.n)}</div>
+    <div style="font-size:12px;color:#666;margin-bottom:4px">무료 와이파이${g.list.length > 1 ? ` · AP ${g.list.length}개` : ""}${f.k && f.k !== "기타" ? " · " + esc(f.k) : ""}${from && typeof wcDist === "function" ? " · 여기서 " + wcDistTxt(wcDist(from, g)) : ""}</div>
+    <div style="font-size:13px;margin:4px 0"><b>와이파이 이름</b> ${g.ssids.length ? g.ssids.map(s => `<code style="background:#e7f5ff;color:#1864ab;padding:1px 6px;border-radius:6px">${esc(s)}</code>`).join(" ") : `<span style="color:#868e96">등록 안 됨 (보통 <code>Public WiFi Free</code> 또는 <code>Public WiFi@…</code>)</span>`}</div>
+    <div style="font-size:12.5px">통신사: ${esc(g.pvs.join("·") || "-")}</div>
+    ${dts.length ? `<div style="font-size:12px;color:#555">위치: ${dts.map(esc).join(", ")}</div>` : ""}
+    <div style="font-size:12.5px;color:#333;margin-top:2px">${esc(f.a)}</div>
+    ${f.o || f.tel ? `<div style="font-size:12px;color:#666;margin-top:4px">관리: ${esc(f.o)}${f.tel ? ` · <a href="tel:${esc(f.tel)}">${esc(f.tel)}</a>` : ""}${f.ym ? ` · ${esc(f.ym)} 설치` : ""}</div>` : ""}
+    ${typeof poiSetPlan === "function" ? `<div style="display:flex;gap:6px;margin-top:8px"><button type="button" class="wf-go" onclick="poiSetPlan('end', ${g.lat}, ${g.lng}, '${nm}')">🚶 여기로 길찾기</button></div>` : ""}
+    ${typeof verifyLinks === "function" ? verifyLinks(g.lat, g.lng, g.n) : ""}
+    <div style="font-size:10.5px;color:#aaa;margin-top:4px">자료: 행정안전부 무료와이파이정보 (${esc(WF.at || "")} 기준)</div></div>`;
+}
+function wfAttach(m) {
+  if (!m || m.__wf) return;
+  const c = m.getContainer(); if (!c) return;
+  const bar = c.querySelector(".mt-bar"); if (!bar) return;
+  const S = m.__wf = { on: false, layer: L.layerGroup(), panel: null, mk: new Map() };
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "mt-btn mt-wf"; b.title = "무료 와이파이 보기/끄기";
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.6 16a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19.3" r="1.2" fill="currentColor"/></svg><span>와이파이</span>`;
+  const after = bar.querySelector(".mt-wc") || bar.querySelector(".mt-cad") || bar.querySelector(".mt-oil");
+  if (after && after.nextSibling) bar.insertBefore(b, after.nextSibling); else bar.appendChild(b);
+  ["click", "pointerdown", "touchstart", "dblclick", "mousedown"].forEach(ev => b.addEventListener(ev, e => e.stopPropagation()));
+  const icon = g => L.divIcon({ className: "wf-pin", html: `<span>📶${g.list.length > 1 ? `<i>${g.list.length}</i>` : ""}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] });
+  const draw = async () => {
+    if (!S.on) return;
+    if (S.panel && !WF.g) S.panel.querySelector(".wf-list").innerHTML = `<p class="muted" style="margin:6px">와이파이 자료를 불러오는 중… (처음 한 번만 몇 초)</p>`;
+    try { await wfLoad(); } catch (e) { if (S.panel) S.panel.querySelector(".wf-list").innerHTML = `<p class="error" style="margin:6px">${esc(e.message)}</p>`; return; }
+    if (!S.on) return;
+    const z = m.getZoom(), bb = m.getBounds().pad(0.15), ctr = m.__wfFrom || m.getCenter();
+    S.layer.clearLayers(); S.mk.clear();
+    const vis = z >= 13 ? WF.g.filter(g => bb.contains([g.lat, g.lng])) : [];
+    vis.slice(0, 400).forEach(g => { const mk = L.marker([g.lat, g.lng], { icon: icon(g), zIndexOffset: 400 }).bindPopup(() => wfPopup(g, m.__wfFrom || m.getCenter()), { maxWidth: 300, minWidth: 230, className: "tap-pop" }); mk.addTo(S.layer); S.mk.set(g.i, mk); });
+    const near = WF.g.map(g => [g, wcDist(ctr, g)]).sort((a, b2) => a[1] - b2[1]).slice(0, 6);
+    if (S.panel) {
+      S.panel.querySelector(".wf-list").innerHTML = near.map(([g, d]) => `<button type="button" class="wf-it" data-i="${g.i}"><b>${esc(g.n)}</b><span class="dd">${wcDistTxt(d)}</span><span class="hh">${esc(g.ssids[0] || "와이파이 이름 미등록")}${g.list.length > 1 ? ` · AP ${g.list.length}` : ""} · ${esc(g.pvs.join("·"))}</span></button>`).join("");
+      S.panel.querySelector(".wf-cnt").textContent = z >= 13 ? `지도에 ${vis.length}곳` : "확대하면 지도에 표시돼요";
+    }
+  };
+  const mkPanel = () => {
+    const p = S.panel = L.DomUtil.create("div", "wf-panel", c);
+    p.innerHTML = `<div class="wf-hd"><b>📶 가까운 무료 와이파이</b><span class="wf-cnt"></span><button type="button" class="wf-x" title="닫기">✕</button></div>
+      <div class="wf-f"><button type="button" data-f="me">📍 내 위치 기준</button></div><div class="wf-list"></div>`;
+    L.DomEvent.disableClickPropagation(p); L.DomEvent.disableScrollPropagation(p);
+    p.querySelector(".wf-x").onclick = () => set(false);
+    p.querySelector('[data-f="me"]').onclick = e => {
+      const x = e.currentTarget; if (!navigator.geolocation) return;
+      x.textContent = "📍 찾는 중…";
+      navigator.geolocation.getCurrentPosition(pos => { x.textContent = "📍 내 위치 기준"; x.classList.add("on"); const ll = L.latLng(pos.coords.latitude, pos.coords.longitude); m.__wfFrom = ll; m.setView(ll, Math.max(m.getZoom(), 16)); }, () => { x.textContent = "📍 내 위치 기준"; alert("내 위치를 찾지 못했어요"); }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+    };
+    p.querySelector(".wf-list").addEventListener("click", e => {
+      const it = e.target.closest(".wf-it"); if (!it) return;
+      const g = WF.g[+it.dataset.i];
+      m.setView([g.lat, g.lng], Math.max(m.getZoom(), 17));
+      setTimeout(() => { const mk = S.mk.get(g.i); if (mk) mk.openPopup(); else L.popup({ maxWidth: 300, className: "tap-pop" }).setLatLng([g.lat, g.lng]).setContent(wfPopup(g, m.__wfFrom)).openOn(m); }, 350);
+    });
+  };
+  let tmr = null;
+  const onMove = () => { clearTimeout(tmr); tmr = setTimeout(draw, 250); };
+  const set = on => {
+    S.on = on; b.classList.toggle("on", on);
+    b.style.background = on ? "#e7f5ff" : ""; b.style.color = on ? "#1971c2" : "";
+    if (on) {
+      // 화장실 목록 창과 겹치지 않게 화장실은 끄기
+      if (m.__wc && m.__wc.on) { const wb = c.querySelector(".mt-wc"); if (wb) wb.click(); }
+      S.layer.addTo(m); if (!S.panel) mkPanel(); S.panel.style.display = "";
+      if (m.getZoom() < 14) m.setZoom(15);
+      m.on("moveend", onMove); draw();
+    } else {
+      m.off("moveend", onMove); m.removeLayer(S.layer); if (S.panel) S.panel.style.display = "none";
+    }
+    try { localStorage.setItem("gjbis_wf_" + (c.id || "map"), on ? "1" : ""); } catch {}
+  };
+  b.addEventListener("click", () => set(!S.on));
+  try { if (localStorage.getItem("gjbis_wf_" + (c.id || "map")) === "1") setTimeout(() => set(true), 500); } catch {}
+  // 와이파이를 켠 채로 화장실을 켜면 와이파이 목록은 끄기
+  const wcb = c.querySelector(".mt-wc");
+  if (wcb) wcb.addEventListener("click", () => { setTimeout(() => { if (m.__wc && m.__wc.on && S.on) set(false); }, 0); });
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .wf-pin span{position:relative;display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:#fff;border:2.5px solid #1971c2;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.35);}
+  .wf-pin i{position:absolute;right:-7px;top:-6px;background:#1971c2;color:#fff;font-style:normal;font-size:10px;font-weight:800;border-radius:8px;padding:0 4px;line-height:15px;}
+  .wf-go{flex:1;padding:7px;border-radius:8px;border:1px solid #1971c2;background:#e7f5ff;color:#1864ab;font-weight:700;cursor:pointer;}
+  .wf-panel{position:absolute;right:10px;bottom:28px;z-index:800;width:280px;max-width:calc(100% - 90px);background:#fff;border-radius:14px;box-shadow:0 2px 12px rgba(0,0,0,.25);padding:8px;font-size:13px;}
+  .wf-hd{display:flex;align-items:center;gap:6px;margin-bottom:6px;} .wf-hd b{font-size:14px;white-space:nowrap;} .wf-cnt{flex:1;font-size:11.5px;color:#868e96;}
+  .wf-x{border:none;background:#f1f3f5;border-radius:50%;width:24px;height:24px;cursor:pointer;}
+  .wf-f{display:flex;gap:4px;margin-bottom:6px;} .wf-f button{border:1px solid #dee2e6;background:#fff;border-radius:14px;padding:3px 8px;font-size:12px;cursor:pointer;} .wf-f button.on{background:#1971c2;border-color:#1971c2;color:#fff;}
+  .wf-list{max-height:210px;overflow:auto;}
+  .wf-it{display:grid;grid-template-columns:1fr auto;gap:2px 6px;align-items:center;width:100%;text-align:left;border:none;background:none;border-bottom:1px solid #f1f3f5;padding:6px 2px;cursor:pointer;}
+  .wf-it:hover{background:#f8f9fa;} .wf-it b{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .wf-it .dd{font-size:12px;color:#1864ab;font-weight:700;}
+  .wf-it .hh{grid-column:1/3;font-size:11.5px;color:#868e96;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  @media (max-width:560px){.wf-panel{left:66px;right:8px;width:auto;max-width:none;bottom:22px;} .wf-list{max-height:150px;}}
+  `;
+  document.head.appendChild(st);
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); setTimeout(() => { try { wfAttach(m); } catch {} }, 120); return out; };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { wfAttach(m); } catch {} });
+  sweep(); setTimeout(sweep, 1600); setTimeout(sweep, 5200);
+})();
