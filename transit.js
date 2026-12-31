@@ -15020,3 +15020,19 @@ const GI_ICONS = {"📍":"<path d=\"M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1
   const start = () => { scan(document.body); mo.observe(document.body, { childList: true, subtree: true, characterData: true }); };
   if (document.body) start(); else document.addEventListener("DOMContentLoaded", start);
 })();
+
+// ↩ 브이월드 지도로 복구: 카카오맵 시험 중 바뀌었을 수 있는 바탕 지도 선택을 한 번 「🗺 정밀 지도」로 되돌려요
+(() => {
+  try {
+    if (localStorage.getItem("gjbis_vw_restore1") === "1") return;
+    localStorage.setItem("gjbis_vw_restore1", "1");
+    localStorage.removeItem("gjbis_kk_pref");
+    if (typeof vworldKey === "function" && vworldKey()) localStorage.setItem("gjbis_basemap2", "🗺 정밀 지도");
+    const fix = () => (window.__gjMaps || []).forEach(m => {
+      const t = m && m._baseTiles, want = "🗺 정밀 지도"; if (!t || !t[want] || m.hasLayer(t[want])) return;
+      Object.entries(t).forEach(([n, l]) => { if (n !== want && m.hasLayer(l)) m.removeLayer(l); });
+      t[want].addTo(m);
+    });
+    fix(); setTimeout(fix, 1500);
+  } catch {}
+})();
