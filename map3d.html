@@ -225,8 +225,9 @@
       map.setOption({ mapId: "vmap", initPosition: cam(-35, 700), logo: true, navigation: true });
       map.start();
     } catch (e) {
-      msg("3D 지도를 열지 못했어요. 잠시 후 다시 해 보세요.");
-      return;
+      // 브이월드 스크립트가 시작하면서 오류를 내도 지도는 뜨는 경우가 많아서, 지도가 안 생겼을 때만 알려요
+      window.__start3dErr = String(e && e.message || e);
+      setTimeout(() => { if (!(window.ws3d && ws3d.viewer)) msg("3D 지도를 열지 못했어요. 잠시 후 다시 해 보세요."); }, 15000);
     }
     let inited = false;
     const init = function () {
