@@ -13941,3 +13941,27 @@ const verifyLinks = (lat, lng, name) => {
     };
   }
 })();
+
+// ✅ 위치 확인 링크가 정보 창이 다시 그려질 때 사라지지 않게 (내용 자체에 붙이기)
+(() => {
+  const addLinks = (m, ll, name) => {
+    try {
+      const pop = m && m._popup;
+      if (!pop || !pop.getContent) return;
+      const c = pop.getContent();
+      if (typeof c !== "string" || c.includes("vf-links")) return;
+      let nm = name;
+      if (!nm) { const t = /class="tap-h">([^<]*)</.exec(c); nm = t ? t[1].replace(/^[^\w가-힣]+/, "").slice(0, 30) : ""; }
+      pop.setContent(c + verifyLinks(ll.lat, ll.lng, nm));
+    } catch {}
+  };
+  if (typeof mapTapInfo === "function") {
+    const t0 = mapTapInfo;
+    mapTapInfo = async function (m, ll) {
+      const r = await t0.apply(this, arguments);
+      const cad = m && m.__cad && m.__cad.on;
+      addLinks(m, ll, cad ? "선택한 땅" : "");
+      return r;
+    };
+  }
+})();
