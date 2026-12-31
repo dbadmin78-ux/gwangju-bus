@@ -13527,3 +13527,210 @@ function oilBannerRender() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) later(); });
   sync();
 })();
+
+// 🏛 국토지리정보원 바로e맵 (배경지도·영상지도) + 장소·주소 찾기 보탬
+//  - 모든 지도 오른쪽 위 ▤ 에서 「🏛 바로e맵 …」 고르기 (일반·HD·영상·영상+지명·야간·백지도·큰글씨·영문·색각)
+//  - 바로e맵 타일은 EPSG:5179 좌표라서, 브라우저에서 지도 좌표(웹 메르카토르)에 맞게 바꿔 그려요
+//  - 국토지리정보원 인증키는 암호화해서 넣었고 로그인해야 풀려요 (이 주소에서만 쓰이는 키)
+const NGII_ENC = {"salt":"lhDEtyuIUP9d4h4S5G86Aw==","iv":"B4u7Ff8cyi1h0EPA","ct":"ArxnijBH78xJ6XGQpPtGLihnh6dMyHc32JTEvpScjJuQQt0WxM99VBpN5ilZaUarxaL1eFux3RloRw==","iter":100000};
+let ngiiKeyCache = "", ngiiKeyP = null;
+function ngiiKey() {
+  if (ngiiKeyCache) return Promise.resolve(ngiiKeyCache);
+  if (ngiiKeyP) return ngiiKeyP;
+  ngiiKeyP = (async () => {
+    const pass = getEncodedServiceKey();
+    if (!pass) throw new Error("로그인한 뒤에 볼 수 있어요");
+    const enc = new TextEncoder(), b = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+    const base = await crypto.subtle.importKey("raw", enc.encode(pass), "PBKDF2", false, ["deriveKey"]);
+    const k = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b(NGII_ENC.salt), iterations: NGII_ENC.iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    ngiiKeyCache = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b(NGII_ENC.iv) }, k, b(NGII_ENC.ct)));
+    return ngiiKeyCache;
+  })();
+  ngiiKeyP.catch(() => { ngiiKeyP = null; });
+  return ngiiKeyP;
+}
+// GRS80 TM (EPSG:5179 · UTM-K) ↔ 위경도
+const NGTM = (() => {
+  const A = 6378137, F = 1 / 298.257222101, E2 = 2 * F - F * F, EP2 = E2 / (1 - E2), K0 = 0.9996, LA0 = 38 * Math.PI / 180, LO0 = 127.5 * Math.PI / 180, X0 = 1e6, Y0 = 2e6;
+  const e4 = E2 * E2, e6 = e4 * E2, R = Math.PI / 180;
+  const Mf = p => A * ((1 - E2 / 4 - 3 * e4 / 64 - 5 * e6 / 256) * p - (3 * E2 / 8 + 3 * e4 / 32 + 45 * e6 / 1024) * Math.sin(2 * p) + (15 * e4 / 256 + 45 * e6 / 1024) * Math.sin(4 * p) - (35 * e6 / 3072) * Math.sin(6 * p));
+  const M0 = Mf(LA0);
+  const fwd = (lat, lng) => {
+    const p = lat * R, s = Math.sin(p), c = Math.cos(p), t = Math.tan(p);
+    const N = A / Math.sqrt(1 - E2 * s * s), T = t * t, C = EP2 * c * c, a = (lng * R - LO0) * c;
+    return [X0 + K0 * N * (a + (1 - T + C) * a ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * EP2) * a ** 5 / 120),
+      Y0 + K0 * (Mf(p) - M0 + N * t * (a * a / 2 + (5 - T + 9 * C + 4 * C * C) * a ** 4 / 24 + (61 - 58 * T + T * T + 600 * C - 330 * EP2) * a ** 6 / 720))];
+  };
+  const inv = (X, Y) => {
+    const M = M0 + (Y - Y0) / K0, mu = M / (A * (1 - E2 / 4 - 3 * e4 / 64 - 5 * e6 / 256)), e1 = (1 - Math.sqrt(1 - E2)) / (1 + Math.sqrt(1 - E2));
+    const p1 = mu + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * Math.sin(2 * mu) + (21 * e1 * e1 / 16 - 55 * e1 ** 4 / 32) * Math.sin(4 * mu) + (151 * e1 ** 3 / 96) * Math.sin(6 * mu) + (1097 * e1 ** 4 / 512) * Math.sin(8 * mu);
+    const s = Math.sin(p1), c = Math.cos(p1), t = Math.tan(p1), C1 = EP2 * c * c, T1 = t * t, N1 = A / Math.sqrt(1 - E2 * s * s), R1 = A * (1 - E2) / Math.pow(1 - E2 * s * s, 1.5), D = (X - X0) / (N1 * K0);
+    const lat = p1 - (N1 * t / R1) * (D * D / 2 - (5 + 3 * T1 + 10 * C1 - 4 * C1 * C1 - 9 * EP2) * D ** 4 / 24 + (61 + 90 * T1 + 298 * C1 + 45 * T1 * T1 - 252 * EP2 - 3 * C1 * C1) * D ** 6 / 720);
+    const lng = LO0 + (D - (1 + 2 * T1 + C1) * D ** 3 / 6 + (5 - 2 * C1 + 28 * T1 - 3 * C1 * C1 + 8 * EP2 + 24 * T1 * T1) * D ** 5 / 120) / c;
+    return { lat: lat / R, lng: lng / R };
+  };
+  return { fwd, inv };
+})();
+(() => {
+  if (typeof L === "undefined" || !L.GridLayer) return;
+  const RES = [2088.96, 1044.48, 522.24, 261.12, 130.56, 65.28, 32.64, 16.32, 8.16, 4.08, 2.04, 1.02, 0.51, 0.255]; // L05 ~ L18
+  const OX = -200000, OY = 4000000;
+  const img = new Map();
+  const load = url => {
+    let p = img.get(url);
+    if (p) { img.delete(url); img.set(url, p); return p; }
+    p = new Promise(res => { const i = new Image(); i.decoding = "async"; i.onload = () => res(i); i.onerror = () => res(null); i.src = url; });
+    img.set(url, p);
+    if (img.size > 500) img.delete(img.keys().next().value);
+    return p;
+  };
+  const url = (key, layer, lv, col, row) => `https://map.ngii.go.kr/openapi/Gettile.do?apikey=${key}&layer=${layer}&style=korean&tilematrixset=EPSG%3A5179&Service=WMTS&Request=GetTile&Version=1.0.0&Format=image%2Fpng&TileMatrix=L${String(lv + 5).padStart(2, "0")}&TileCol=${col}&TileRow=${row}`;
+  const NgLayer = L.GridLayer.extend({
+    createTile(coords, done) {
+      const ts = this.getTileSize(), r = Math.min(2, window.devicePixelRatio || 1);
+      const cv = L.DomUtil.create("canvas", "leaflet-tile");
+      cv.width = ts.x * r; cv.height = ts.y * r;
+      const m = this._map, nw = coords.scaleBy(ts), z = coords.z;
+      const P = (dx, dy) => { const ll = m.unproject(L.point(nw.x + dx, nw.y + dy), z); return NGTM.fwd(ll.lat, ll.lng); };
+      const p0 = P(0, 0), p1 = P(ts.x, 0), p2 = P(0, ts.y), p3 = P(ts.x, ts.y);
+      const a = (p1[0] - p0[0]) / ts.x, c = (p1[1] - p0[1]) / ts.x, b = (p2[0] - p0[0]) / ts.y, d = (p2[1] - p0[1]) / ts.y, det = a * d - b * c;
+      const want = Math.hypot(a, c) / r;
+      const maxLv = this.options.maxLv;
+      let lv = RES.findIndex(x => x <= want * 1.25);
+      if (lv < 0 || lv > maxLv) lv = maxLv;
+      const S = 256 * RES[lv];
+      const xs = [p0[0], p1[0], p2[0], p3[0]], ys = [p0[1], p1[1], p2[1], p3[1]];
+      const c0 = Math.floor((Math.min(...xs) - OX) / S), c1 = Math.floor((Math.max(...xs) - OX) / S);
+      const r0 = Math.floor((OY - Math.max(...ys)) / S), r1 = Math.floor((OY - Math.min(...ys)) / S);
+      if ((c1 - c0 + 1) * (r1 - r0 + 1) > 16 || r0 < 0 || c0 < 0) { setTimeout(() => done(null, cv), 0); return cv; }
+      ngiiKey().then(key => {
+        const jobs = [];
+        this.options.layers.forEach(layer => { for (let row = r0; row <= r1; row++) for (let col = c0; col <= c1; col++) jobs.push(load(url(key, layer, lv, col, row)).then(im => ({ im, col, row }))); });
+        return Promise.all(jobs);
+      }).then(list => {
+        const ctx = cv.getContext("2d");
+        ctx.imageSmoothingQuality = "high";
+        list.forEach(({ im, col, row }) => {
+          if (!im) return;
+          const q = S / im.naturalWidth, Xl = OX + col * S, Yt = OY - row * S;
+          const e = (d * (Xl - p0[0]) - b * (Yt - p0[1])) / det, f = (-c * (Xl - p0[0]) + a * (Yt - p0[1])) / det;
+          ctx.setTransform(r * d * q / det, r * -c * q / det, r * b * q / det, r * -a * q / det, r * e, r * f);
+          ctx.drawImage(im, 0, 0, im.naturalWidth + 0.6, im.naturalHeight + 0.6); // 이음새 안 보이게 살짝 겹치기
+        });
+        done(null, cv);
+      }).catch(err => done(null, cv));
+      return cv;
+    }
+  });
+  const ATT = '&copy; <a href="https://map.ngii.go.kr" target="_blank">국토지리정보원</a>';
+  const mk = (layers, maxLv) => new NgLayer({ layers, maxLv, tileSize: 256, minZoom: 6, maxZoom: 21, maxNativeZoom: 21, attribution: ATT, updateWhenIdle: false, keepBuffer: 3 });
+  window.NG_BASES = () => ({
+    "🏛 바로e맵 일반": mk(["korean_map"], 13),
+    "🏛 바로e맵 HD(선명)": mk(["base_hd"], 13),
+    "🏛 바로e맵 영상": mk(["satellite_map"], 11),
+    "🏛 바로e맵 영상+지명": mk(["satellite_map", "hybrid_map"], 11),
+    "🏛 바로e맵 야간": mk(["night_map"], 13),
+    "🏛 바로e맵 백지도": mk(["white_map"], 13),
+    "🏛 바로e맵 큰글씨": mk(["lowV_map"], 13),
+    "🏛 바로e맵 색각": mk(["color_map"], 13),
+    "🏛 바로e맵 영문": mk(["english_map"], 13)
+  });
+  // 모든 지도의 ▤ 바탕 지도 목록에 넣기
+  const a0 = addBaseLayers;
+  addBaseLayers = function (m) {
+    const lc0 = L.control.layers;
+    let ctl = null;
+    L.control.layers = function () { const x = lc0.apply(this, arguments); if (!ctl) ctl = x; return x; };
+    let out;
+    try { out = a0.apply(this, arguments); } finally { L.control.layers = lc0; }
+    try {
+      const ng = NG_BASES(), t = m._baseTiles || (m._baseTiles = {});
+      Object.entries(ng).forEach(([nm, l]) => { t[nm] = l; if (ctl) ctl.addBaseLayer(l, nm); });
+      let saved = ""; try { saved = localStorage.getItem("gjbis_basemap2") || ""; } catch {}
+      if (ng[saved]) {
+        Object.entries(t).forEach(([nm, l]) => { if (nm !== saved && m.hasLayer(l)) m.removeLayer(l); });
+        ng[saved].addTo(m);
+      }
+    } catch (e) { console.warn("바로e맵", e); }
+    return out;
+  };
+})();
+
+// 국토정보플랫폼 검색 (관심지점 · 주소 · 좌표→주소)
+function ngiiSearchApi(params, ms = 4000) {
+  return ngiiKey().then(key => new Promise(res => {
+    const cb = "__ngs" + Math.random().toString(36).slice(2);
+    const s = document.createElement("script");
+    const done = v => { clearTimeout(tm); try { delete window[cb]; } catch {} s.remove(); res(v); };
+    const tm = setTimeout(() => done(null), ms);
+    window[cb] = d => { const h = d && d.search && d.search.header; done(h && (h.responseCode == 0 || h.responseCode == 100) ? d.search : null); };
+    s.onerror = () => done(null);
+    s.src = "https://map.ngii.go.kr/openapi/search.json?" + new URLSearchParams({ ...params, apikey: key, callback: cb });
+    document.head.appendChild(s);
+  })).catch(() => null);
+}
+async function ngiiPoi(q, rows = 15) {
+  const k = "ng:poi:" + q;
+  try { const c = typeof gjStore !== "undefined" && await gjStore.get(k, 864e5); if (c) return c; } catch {}
+  const r = await ngiiSearchApi({ target: "poi", keyword: q, onePageRows: rows, currentPage: 1 });
+  const list = ((r && r.contents && r.contents.poi) || []).filter(p => p.name && Number(p.x) && !/진출입시설/.test(p.typeName || "")).map(p => {
+    const ll = NGTM.inv(Number(p.x), Number(p.y));
+    return { id: "ng" + p.x + p.y, name: p.name, cat: String(p.typeName || "").split(">").pop().trim(), addr: p.roadAdres || String(p.jibunAdres || "").replace(/\s+/g, " ").trim(), lat: ll.lat, lng: ll.lng, src: "ngii" };
+  });
+  try { if (list.length && typeof gjStore !== "undefined") gjStore.set(k, list); } catch {}
+  return list;
+}
+async function ngiiGeo(juso) {
+  const r = await ngiiSearchApi({ target: "geo", juso });
+  const g = r && r.contents && r.contents.geo;
+  if (!g || !Number(g.x)) return null;
+  const ll = NGTM.inv(Number(g.x), Number(g.y));
+  return { id: "nga" + g.x + g.y, name: g.adres, cat: "주소", addr: g.adres, lat: ll.lat, lng: ll.lng, src: "ngii" };
+}
+async function ngiiReverse(lat, lng) {
+  const [x, y] = NGTM.fwd(lat, lng);
+  const r = await ngiiSearchApi({ target: "reverseGeo", x: x.toFixed(2), y: y.toFixed(2) });
+  const c = (r && r.contents) || {};
+  return { road: (c.road && c.road.roadAdres) || "", jibun: (c.jibun && c.jibun.jibunAdres) || "" };
+}
+(() => {
+  // 장소 찾기: 브이월드 결과에 국토정보플랫폼 관심지점·주소를 보태기 (같은 이름·가까운 곳은 하나만)
+  if (typeof vwSearch === "function") {
+    const s0 = vwSearch;
+    vwSearch = async function (query, center) {
+      const q = String(query || "").trim();
+      const isAddr = /\d/.test(q) && /(로|길|동|리|가)\s*\d/.test(q);
+      const [base, ng, ga] = await Promise.all([
+        Promise.resolve(s0.apply(this, arguments)).catch(() => []),
+        q.length >= 2 ? ngiiPoi(q).catch(() => []) : [],
+        isAddr ? ngiiGeo(q).catch(() => null) : null
+      ]);
+      const list = Array.isArray(base) ? base.slice() : [];
+      const near = (a, b) => Math.abs(a.lat - b.lat) < 0.0015 && Math.abs(a.lng - b.lng) < 0.0018;
+      const norm = s => String(s || "").replace(/\s/g, "");
+      const add = x => { if (x && x.lat && !list.some(y => near(x, y) && (norm(y.name) === norm(x.name) || norm(y.addr) === norm(x.addr)))) list.push(x); };
+      if (ga && !list.length) add(ga);
+      let extra = (ng || []).slice();
+      if (center && center.lat) extra = extra.filter(x => Math.abs(x.lat - center.lat) < 0.6 && Math.abs(x.lng - center.lng) < 0.7).concat(extra.filter(x => !(Math.abs(x.lat - center.lat) < 0.6 && Math.abs(x.lng - center.lng) < 0.7)));
+      extra.forEach(add);
+      if (ga) add(ga);
+      const qk = norm(q);
+      const exact = x => (norm(x.name) === qk || norm(x.addr).replace(/\(.*\)/g, "").endsWith(qk)) ? 0 : 1;
+      if (center && center.lat) list.sort((a, b) => exact(a) - exact(b) || ((a.lat - center.lat) ** 2 + (a.lng - center.lng) ** 2) - ((b.lat - center.lat) ** 2 + (b.lng - center.lng) ** 2));
+      return list;
+    };
+  }
+  // 지도에서 누른 곳 주소: 브이월드가 비면 국토정보플랫폼으로
+  if (typeof vwAddress === "function") {
+    const a0 = vwAddress;
+    vwAddress = async function (lat, lng) {
+      let v = "";
+      try { v = await a0.apply(this, arguments); } catch {}
+      if (v) return v;
+      try {
+        const r = await ngiiReverse(lat, lng);
+        return [r.road && `🏠 ${esc(r.road)}`, r.jibun && `📌 지번 ${esc(r.jibun.split(" ").slice(-2).join(" "))}`].filter(Boolean).join("<br>");
+      } catch { return ""; }
+    };
+  }
+})();
