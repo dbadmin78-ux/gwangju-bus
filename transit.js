@@ -14121,3 +14121,174 @@ async function npRender() {
   if (!sec.classList.contains("hidden")) open();
   try { new MutationObserver(() => { if (!sec.classList.contains("hidden")) open(); }).observe(sec, { attributes: true, attributeFilter: ["class", "style"] }); } catch {}
 })();
+
+// 🗑 「🔎 지도 검색」 메뉴 없애기 (지도·길찾기 하위 메뉴에서 빼고, 지도 검색 화면이 열려 있었으면 길찾기로)
+(() => {
+  const ID = "tab-msearch";
+  const g = typeof MAIN_NAV !== "undefined" && MAIN_NAV.find(x => x.k === "map");
+  if (g) {
+    g.subs = g.subs.filter(s => s[0] !== ID);
+    g.d = String(g.d || "").replace(/지도 검색·?/g, "").replace(/·$/, "") || "길찾기·내 위치";
+    const d = document.querySelector('#mainNav .mn[data-g="map"] .d');
+    if (d) d.textContent = g.d;
+  }
+  const st = document.createElement("style");
+  st.textContent = `.tab-btn[data-tab="${ID}"], #subNav .sn[data-tab="${ID}"]{display:none !important;}`;
+  document.head.appendChild(st);
+  try {
+    if (localStorage.getItem("gjbis_nav_tab") === ID) localStorage.setItem("gjbis_nav_tab", "tab-shortest");
+    const last = JSON.parse(localStorage.getItem("gjbis_nav_last") || "{}");
+    if (last.map === ID) { last.map = "tab-shortest"; localStorage.setItem("gjbis_nav_last", JSON.stringify(last)); }
+  } catch {}
+  const fix = () => {
+    const act = document.querySelector(".tab-btn.active");
+    if (act && act.dataset.tab === ID) { const b = document.querySelector('.tab-btn[data-tab="tab-shortest"]'); if (b) b.click(); return; }
+    const sub = document.getElementById("subNav");
+    if (sub && g && act && g.subs.some(s => s[0] === act.dataset.tab)) sub.innerHTML = g.subs.length > 1 ? g.subs.map(([id, label]) => `<button type="button" class="sn${id === act.dataset.tab ? " on" : ""}" data-tab="${id}">${label}</button>`).join("") : "";
+  };
+  fix(); setTimeout(fix, 300); setTimeout(fix, 1500);
+})();
+
+// 🚻 개방·공중화장실 (행정안전부 공중화장실정보 · 광주와 나주·담양·화순·장성 1,999곳)
+//  - 모든 지도 왼쪽 도구 「화장실」: 보고 있는 곳의 화장실을 지도에 표시 + 가까운 순 목록(지금 열림·장애인·기저귀 거르기)
+//  - 원자료에 좌표가 없어서 주소를 카카오 주소 검색으로 바꿔 넣었어요 (toilets.json)
+const WC = { d: null, p: null };
+function wcLoad() {
+  if (WC.p) return WC.p;
+  WC.p = fetch("toilets.json?v=20261231", { cache: "force-cache" }).then(r => r.json()).then(j => {
+    WC.asOf = j.asOf;
+    WC.d = j.d.map((x, i) => ({ i, n: x[0], t: x[1], a: x[2], j: x[3], h: x[4], c: String(x[5]).split(",").map(Number), f: x[6], p: x[7], o: x[8], ow: x[9], lat: x[10] / 1e5, lng: x[11] / 1e5, ap: x[12] }));
+    return WC.d;
+  });
+  WC.p.catch(() => { WC.p = null; });
+  return WC.p;
+}
+const WC_TYPE = ["공중화장실", "개방화장실", "이동화장실", "간이화장실"];
+// 지금 열려 있는지: true / false / null(알 수 없음)
+function wcOpenNow(x, now = new Date()) {
+  const h = String(x.h || "");
+  if (/24\s*시간|상시/.test(h)) return true;
+  const m = h.match(/(\d{1,2}):?(\d{2})?\s*~\s*(\d{1,2}):?(\d{2})?/);
+  if (!m) return null;
+  const wd = now.getDay();
+  if (/평일/.test(h) && !/주말|토요일|일요일|토\s*[·,~\-]\s*일/.test(h) && (wd === 0 || wd === 6)) return false;
+  if (/일요일\s*(폐쇄|휴무)/.test(h) && wd === 0) return false;
+  const a = +m[1] * 60 + +(m[2] || 0), b = +m[3] * 60 + +(m[4] || 0), t = now.getHours() * 60 + now.getMinutes();
+  return b > a ? (t >= a && t < b) : (t >= a || t < b);
+}
+const wcDist = (a, b) => { const R = 6371000, r = Math.PI / 180, dl = (b.lat - a.lat) * r, dg = (b.lng - a.lng) * r; return 2 * R * Math.asin(Math.sqrt(Math.sin(dl / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dg / 2) ** 2)); };
+const wcDistTxt = m => m < 1000 ? Math.round(m) + "m" : (m / 1000).toFixed(1) + "km";
+function wcPopup(x, from) {
+  const o = wcOpenNow(x);
+  const [md, mu, dis, fd, fdis, kid] = x.c;
+  const badge = (on, t) => on ? `<span class="wc-b">${t}</span>` : "";
+  const nm = encodeURIComponent(x.n).replace(/'/g, "%27");
+  return `<div class="tap wc-pop"><div class="tap-h">🚻 ${esc(x.n)}</div>
+    <div style="font-size:12px;color:#666;margin-bottom:4px">${WC_TYPE[x.t] || ""}${x.ow ? " · " + esc(x.ow) : ""}${from ? " · 여기서 " + wcDistTxt(wcDist(from, x)) : ""}</div>
+    <div style="font-size:13px;margin-bottom:4px"><b style="color:${o === true ? "#2b8a3e" : o === false ? "#c92a2a" : "#868e96"}">${o === true ? "● 지금 열려 있어요" : o === false ? "● 지금은 닫혀 있어요" : "● 개방 시간 확인 필요"}</b> <span style="color:#555">${esc(x.h || "시간 정보 없음")}</span></div>
+    <div style="font-size:12.5px;color:#333">${esc(x.a || x.j)}</div>
+    <div style="font-size:12.5px;margin:6px 0 2px">🚹 대변기 ${md} · 소변기 ${mu} &nbsp; 🚺 대변기 ${fd}</div>
+    <div>${badge(dis + fdis > 0, "♿ 장애인 칸 " + (dis + fdis))}${badge(kid > 0, "🧒 어린이 " + kid)}${badge(x.f & 1, "🍼 기저귀교환대")}${badge(x.f & 2, "🚨 비상벨")}${badge(x.f & 4, "📹 입구 CCTV")}</div>
+    ${x.o || x.p ? `<div style="font-size:12px;color:#666;margin-top:4px">관리: ${esc(x.o || "")}${x.p ? ` · <a href="tel:${esc(x.p)}">${esc(x.p.replace(/^(02|0\d{2})(\d{3,4})(\d{4})$/, "$1-$2-$3"))}</a>` : ""}</div>` : ""}
+    ${x.ap ? `<div style="font-size:11px;color:#e8590c;margin-top:3px">※ 주소가 자세하지 않아 동네 위치로 표시했어요</div>` : ""}
+    ${typeof poiSetPlan === "function" ? `<div style="display:flex;gap:6px;margin-top:8px"><button type="button" class="wc-go" onclick="poiSetPlan('end', ${x.lat}, ${x.lng}, '${nm}')">🚶 여기로 길찾기</button></div>` : ""}
+    ${typeof verifyLinks === "function" ? verifyLinks(x.lat, x.lng, x.n) : ""}
+    <div style="font-size:10.5px;color:#aaa;margin-top:4px">자료: 행정안전부 공중화장실정보(${esc(WC.asOf || "")})</div></div>`;
+}
+function wcAttach(m) {
+  if (!m || m.__wc) return;
+  const c = m.getContainer(); if (!c) return;
+  const bar = c.querySelector(".mt-bar"); if (!bar) return;
+  const S = m.__wc = { on: false, layer: L.layerGroup(), panel: null, filt: { open: false, dis: false, baby: false }, mk: new Map() };
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "mt-btn mt-wc"; b.title = "개방·공중화장실 보기/끄기";
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="4.5" r="1.8"/><circle cx="17" cy="4.5" r="1.8"/><path d="M5 9h4v6H8v6H6v-6H5zM15.5 9h3l2 7h-2v5h-3v-5h-2z"/><path d="M12 3v18"/></svg><span>화장실</span>`;
+  const after = bar.querySelector(".mt-cad") || bar.querySelector(".mt-oil") || bar.querySelector(".mt-cctv");
+  if (after && after.nextSibling) bar.insertBefore(b, after.nextSibling); else bar.appendChild(b);
+  ["click", "pointerdown", "touchstart", "dblclick", "mousedown"].forEach(ev => b.addEventListener(ev, e => e.stopPropagation()));
+  const pass = x => (!S.filt.open || wcOpenNow(x) === true) && (!S.filt.dis || x.c[2] + x.c[4] > 0) && (!S.filt.baby || (x.f & 1));
+  const icon = x => { const o = wcOpenNow(x); return L.divIcon({ className: "wc-pin", html: `<span class="${o === true ? "op" : o === false ? "cl" : "un"}">🚻</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }); };
+  const draw = async () => {
+    if (!S.on) return;
+    await wcLoad();
+    if (!S.on) return;
+    const z = m.getZoom(), bb = m.getBounds().pad(0.15), ctr = m.getCenter();
+    S.layer.clearLayers(); S.mk.clear();
+    const vis = z >= 13 ? WC.d.filter(x => bb.contains([x.lat, x.lng]) && pass(x)) : [];
+    vis.slice(0, 400).forEach(x => {
+      const mk = L.marker([x.lat, x.lng], { icon: icon(x), zIndexOffset: 500 }).bindPopup(() => wcPopup(x, m.__wcFrom || ctr), { maxWidth: 300, minWidth: 230, className: "tap-pop" });
+      mk.addTo(S.layer); S.mk.set(x.i, mk);
+    });
+    // 가까운 순 목록 (지도 가운데 기준)
+    const near = WC.d.filter(pass).map(x => [x, wcDist(ctr, x)]).sort((a, b2) => a[1] - b2[1]).slice(0, 6);
+    if (S.panel) {
+      S.panel.querySelector(".wc-list").innerHTML = near.length ? near.map(([x, d]) => { const o = wcOpenNow(x); return `<button type="button" class="wc-it" data-i="${x.i}"><span class="dot ${o === true ? "op" : o === false ? "cl" : "un"}"></span><b>${esc(x.n)}</b><span class="dd">${wcDistTxt(d)}</span><span class="hh">${esc(x.h || "")}${x.c[2] + x.c[4] > 0 ? " · ♿" : ""}${x.f & 1 ? " · 🍼" : ""}</span></button>`; }).join("") : `<p class="muted" style="margin:6px">조건에 맞는 화장실이 없어요</p>`;
+      S.panel.querySelector(".wc-cnt").textContent = z >= 13 ? `지도에 ${vis.length}곳` : "확대하면 지도에 표시돼요";
+    }
+  };
+  const mkPanel = () => {
+    const p = S.panel = L.DomUtil.create("div", "wc-panel", c);
+    p.innerHTML = `<div class="wc-hd"><b>🚻 가까운 화장실</b><span class="wc-cnt"></span><button type="button" class="wc-x" title="닫기">✕</button></div>
+      <div class="wc-f"><button type="button" data-f="open">지금 열림</button><button type="button" data-f="dis">♿ 장애인</button><button type="button" data-f="baby">🍼 기저귀</button><button type="button" data-f="me">📍 내 위치</button></div>
+      <div class="wc-list"></div>`;
+    L.DomEvent.disableClickPropagation(p); L.DomEvent.disableScrollPropagation(p);
+    p.querySelector(".wc-x").onclick = () => set(false);
+    p.querySelectorAll("[data-f]").forEach(x => x.onclick = () => {
+      const f = x.dataset.f;
+      if (f === "me") {
+        if (!navigator.geolocation) return;
+        x.textContent = "📍 찾는 중…";
+        navigator.geolocation.getCurrentPosition(pos => { x.textContent = "📍 내 위치"; const ll = L.latLng(pos.coords.latitude, pos.coords.longitude); m.__wcFrom = ll; m.setView(ll, Math.max(m.getZoom(), 16)); }, () => { x.textContent = "📍 내 위치"; alert("내 위치를 찾지 못했어요"); }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+        return;
+      }
+      S.filt[f] = !S.filt[f]; x.classList.toggle("on", S.filt[f]); draw();
+    });
+    p.querySelector(".wc-list").addEventListener("click", e => {
+      const it = e.target.closest(".wc-it"); if (!it) return;
+      const x = WC.d[+it.dataset.i];
+      m.setView([x.lat, x.lng], Math.max(m.getZoom(), 17));
+      setTimeout(() => { const mk = S.mk.get(x.i); if (mk) mk.openPopup(); else L.popup({ maxWidth: 300, className: "tap-pop" }).setLatLng([x.lat, x.lng]).setContent(wcPopup(x, m.__wcFrom)).openOn(m); }, 350);
+    });
+  };
+  let tmr = null;
+  const onMove = () => { clearTimeout(tmr); tmr = setTimeout(draw, 250); };
+  const set = on => {
+    S.on = on; b.classList.toggle("on", on);
+    b.style.background = on ? "#e6fcf5" : ""; b.style.color = on ? "#0c8599" : "";
+    if (on) {
+      S.layer.addTo(m); if (!S.panel) mkPanel(); S.panel.style.display = "";
+      if (m.getZoom() < 14) m.setZoom(15);
+      m.on("moveend", onMove); draw();
+    } else {
+      m.off("moveend", onMove); m.removeLayer(S.layer); if (S.panel) S.panel.style.display = "none";
+    }
+    try { localStorage.setItem("gjbis_wc_" + (c.id || "map"), on ? "1" : ""); } catch {}
+  };
+  b.addEventListener("click", () => set(!S.on));
+  try { if (localStorage.getItem("gjbis_wc_" + (c.id || "map")) === "1") setTimeout(() => set(true), 400); } catch {}
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .wc-pin span{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:#fff;border:2.5px solid #0c8599;font-size:14px;box-shadow:0 1px 4px rgba(0,0,0,.35);}
+  .wc-pin span.cl{border-color:#adb5bd;filter:grayscale(1);opacity:.75;} .wc-pin span.un{border-color:#74c0fc;}
+  .wc-b{display:inline-block;background:#f1f3f5;border-radius:10px;padding:2px 7px;margin:2px 3px 0 0;font-size:11.5px;}
+  .wc-go{flex:1;padding:7px;border-radius:8px;border:1px solid #0c8599;background:#e6fcf5;color:#0b7285;font-weight:700;cursor:pointer;}
+  .wc-panel{position:absolute;right:10px;bottom:28px;z-index:800;width:270px;max-width:calc(100% - 90px);background:#fff;border-radius:14px;box-shadow:0 2px 12px rgba(0,0,0,.25);padding:8px;font-size:13px;}
+  .wc-hd{display:flex;align-items:center;gap:6px;margin-bottom:6px;} .wc-hd b{font-size:14px;} .wc-cnt{flex:1;font-size:11.5px;color:#868e96;}
+  .wc-x{border:none;background:#f1f3f5;border-radius:50%;width:24px;height:24px;cursor:pointer;}
+  .wc-f{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;} .wc-f button{border:1px solid #dee2e6;background:#fff;border-radius:14px;padding:3px 8px;font-size:12px;cursor:pointer;}
+  .wc-f button.on{background:#0c8599;border-color:#0c8599;color:#fff;font-weight:700;}
+  .wc-list{max-height:210px;overflow:auto;}
+  .wc-it{display:grid;grid-template-columns:12px 1fr auto;gap:2px 6px;align-items:center;width:100%;text-align:left;border:none;background:none;border-bottom:1px solid #f1f3f5;padding:6px 2px;cursor:pointer;}
+  .wc-it:hover{background:#f8f9fa;} .wc-it b{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .wc-it .dd{font-size:12px;color:#0b7285;font-weight:700;}
+  .wc-it .hh{grid-column:2/4;font-size:11.5px;color:#868e96;}
+  .wc-it .dot{width:9px;height:9px;border-radius:50%;background:#74c0fc;} .wc-it .dot.op{background:#2b8a3e;} .wc-it .dot.cl{background:#adb5bd;}
+  @media (max-width:560px){.wc-panel{left:66px;right:8px;width:auto;max-width:none;bottom:22px;} .wc-list{max-height:150px;}}
+  `;
+  document.head.appendChild(st);
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); setTimeout(() => { try { wcAttach(m); } catch {} }, 80); return out; };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { wcAttach(m); } catch {} });
+  sweep(); setTimeout(sweep, 1500); setTimeout(sweep, 5000);
+})();
