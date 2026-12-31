@@ -14441,3 +14441,254 @@ function wfAttach(m) {
   const sweep = () => (window.__gjMaps || []).forEach(m => { try { wfAttach(m); } catch {} });
   sweep(); setTimeout(sweep, 1600); setTimeout(sweep, 5200);
 })();
+
+// 🗂 지도 설정(레이어) 창: 브이월드가 주는 거의 모든 정보를 깔끔하게 골라 보기
+//  - 지도 오른쪽 위 「🗂」: 바탕 지도(브이월드 최신 지도·위성·회색·야간, 바로e맵, OSM) + 브이월드 주제도 100여 개(분류별·검색·자주 쓰는 것)
+//  - 켠 주제도는 범례를 함께 보여 주고, 지도를 누르면 그 자리의 주제도 정보(건축물·용도지역·학교군·소방서 관할 등)를 정보 창에 붙여요
+//  - 기존 ▤ 목록은 이 창으로 합쳤어요
+const VWL_CATS = [
+  ["⭐", "자주 쓰는 정보", [
+    ["lp_pa_cbnd_bubun,lp_pa_cbnd_bonbun", "연속지적도 (땅 경계·지번)", 16, "LP_PA_CBND_BUBUN"],
+    ["lt_c_bldginfo", "건축물 정보 (층수·높이·용도)", 15, "LT_C_BLDGINFO"],
+    ["lt_c_spbd", "도로명주소 건물", 15, "LT_C_SPBD"],
+    ["lt_l_sprd", "도로명 (도로 이름)", 13],
+    ["lt_l_moctlink", "도로 교통 링크 (도로 등급별 색)", 11, null, "lt_l_moctlink_color"],
+    ["lt_c_ademd", "읍면동 경계", 11, "LT_C_ADEMD_INFO"],
+    ["lt_l_frstclimb,lt_p_climball", "등산로", 12],
+    ["lt_p_nsnmssitenm", "국가지명 (산·고개·마을 이름)", 12]
+  ]],
+  ["🏙", "행정 경계", [
+    ["lt_c_adsido", "광역시·도", 6, "LT_C_ADSIDO_INFO"], ["lt_c_adsigg", "시·군·구", 8, "LT_C_ADSIGG_INFO"],
+    ["lt_c_ademd", "읍·면·동", 11, "LT_C_ADEMD_INFO"], ["lt_c_adri", "리", 12, "LT_C_ADRI_INFO"], ["lt_c_cademd", "행정동 (센서스)", 11]
+  ]],
+  ["🚦", "교통", [
+    ["lt_l_moctlink", "교통 링크 (도로 등급)", 11, null, "lt_l_moctlink_color"], ["lt_p_moctnode", "교통 노드 (교차로)", 15],
+    ["lt_p_utiscctv", "교통 CCTV 위치", 12], ["lt_p_bycracks", "자전거 보관소", 14]
+  ]],
+  ["🛣", "정밀도로지도 (확대 17 이상)", [
+    ["lt_p_c1trafficlight", "신호등", 17], ["lt_c_b3surfacemark", "노면 표시 (화살표·횡단보도)", 17], ["lt_l_b2surfacelinemark", "차선·노면선", 17],
+    ["lt_c_c4speedbump", "과속방지턱", 17], ["lt_c_a5parkinglot", "주차면", 17], ["lt_p_b1safetysign", "안전표지", 17],
+    ["lt_c_a3drivewaysection", "차도 구간", 17], ["lt_c_a4subsidiarysection", "보도 구간", 17], ["lt_l_c5heightbarrier", "높이 장애물", 17], ["lt_l_c3vehicleprotectionsafety", "차량 방호 안전시설", 17]
+  ]],
+  ["🏛", "생활·문화·관광", [
+    ["lt_p_dgtouristinfo", "관광안내소", 12], ["lt_p_tradsijang", "전통시장", 12], ["lt_p_dgmuseumart", "박물관·미술관", 12],
+    ["lt_p_smalllibrary", "작은도서관", 13], ["lt_c_dgmainbiz", "주요 상권", 11], ["lt_c_uo601", "관광지", 10],
+    ["lt_c_uo301", "국가유산 지정·보호구역", 11, "LT_C_UO301"], ["lt_c_uo501", "전통사찰 보존구역", 11], ["lt_p_busiincubator", "창업보육센터", 12]
+  ]],
+  ["🧒", "복지·안전", [
+    ["lt_p_mgprtfa", "아동안전지킴이집", 14], ["lt_p_mgprtfc", "아동복지시설", 13], ["lt_p_mgprtfb", "노인복지시설", 13], ["lt_p_mgprtfd", "기타 보호시설", 13],
+    ["lt_c_usfsffb", "소방서 관할구역", 9, "LT_C_USFSFFB"]
+  ]],
+  ["🏫", "학교", [
+    ["lt_c_desch", "초등학교 학교군", 10, "LT_C_DESCH"], ["lt_c_dmsch", "중학교 학교군", 10, "LT_C_DMSCH"], ["lt_c_dhsch", "고등학교 학교군", 9, "LT_C_DHSCH"],
+    ["lt_c_eadist", "교육행정구역", 8], ["lt_c_uo101", "교육환경 보호구역", 13, "LT_C_UO101"]
+  ]],
+  ["⛰", "자연·공원·물", [
+    ["lt_c_wgisnpgug", "국립자연공원", 8], ["lt_c_wgisnpdo", "도립자연공원", 8], ["lt_c_wgisnpgun", "군립자연공원", 8],
+    ["lt_l_frstclimb,lt_p_climball", "등산로", 12], ["lt_c_wkmstrm", "하천망", 9], ["lt_c_um710", "상수원 보호구역", 9],
+    ["lt_c_um901", "습지 보호지역", 9], ["lt_c_uf151", "산림 보호구역", 10], ["lt_c_uf901", "백두대간 보호지역", 8], ["lt_c_fsdifrsts", "산림입지도", 12], ["lt_p_sgisgolf", "골프장", 10]
+  ]],
+  ["🏗", "토지·도시계획", [
+    ["lt_c_landinfobasemap", "LX맵 (지목·면적)", 16, "LT_C_LANDINFOBASEMAP"], ["lt_c_lhblpn", "토지이용계획도", 13], ["lt_c_lhzone", "사업지구 경계", 10],
+    ["lt_c_uq111", "도시지역", 9, "LT_C_UQ111"], ["lt_c_uq112", "관리지역", 9], ["lt_c_uq113", "농림지역", 9], ["lt_c_uq114", "자연환경보전지역", 9],
+    ["lt_c_ud801", "개발제한구역 (그린벨트)", 9, "LT_C_UD801"], ["lt_c_uq162", "도시자연공원구역", 9], ["lt_c_upisuq161", "지구단위계획", 11, "LT_C_UPISUQ161"],
+    ["lt_c_upisuq151", "도시계획 (도로)", 13], ["lt_c_upisuq152", "도시계획 (교통시설)", 12], ["lt_c_upisuq153", "도시계획 (공원·녹지 등 공간시설)", 12],
+    ["lt_c_upisuq155", "도시계획 (공공·문화·체육)", 12], ["lt_c_upisuq171", "개발행위허가 제한지역", 11],
+    ["lt_c_uq121", "경관지구", 11], ["lt_c_uq123", "고도지구", 11], ["lt_c_uq124", "방화지구", 11], ["lt_c_uq128", "취락지구", 11],
+    ["lt_c_agrixue101", "농업진흥지역", 10], ["lt_c_ud610", "국민임대주택 지구", 11], ["lt_c_ud601", "주거환경개선지구", 11], ["lt_c_ub901", "시장정비구역", 12]
+  ]],
+  ["🏭", "산업단지", [
+    ["lt_c_damdan", "산업단지 경계", 10], ["lt_c_damyod", "산업단지 용도지역", 12], ["lt_c_wgisiegug", "국가산업단지", 9], ["lt_c_wgisieilban", "일반산업단지", 9],
+    ["lt_c_wgisiedosi", "도시첨단산업단지", 9], ["lt_c_wgisienong", "농공단지", 9]
+  ]],
+  ["⚠", "재난·안전", [
+    ["lt_c_up201", "재해위험지구", 10], ["lt_c_up401", "급경사 재해예방지역", 11], ["lt_c_kfdrssigugrade", "산불위험 예측지도", 8]
+  ]],
+  ["🚁", "드론·항공", [
+    ["lt_c_aisprhc", "비행금지구역", 7], ["lt_c_aisresc", "비행제한구역", 7], ["lt_c_aisctrc", "관제권 (공항 주변)", 7],
+    ["lt_c_aisuac", "초경량비행장치 공역 (드론)", 7], ["lt_c_aisdronezone", "드론 시범사업구역", 7], ["lt_c_aisdngc", "위험구역", 7], ["lt_p_aishcstrip", "헬기장", 10]
+  ]],
+  ["🪨", "땅속·지질", [
+    ["lt_c_gimsscs", "토양도", 11], ["lt_l_gimsfault", "단층", 9], ["lt_l_gimslinea", "지질구조선", 9], ["lt_l_gimsdepth", "지하수 등수심선", 11]
+  ]]
+];
+const VWL = new Map(); // id → {id, t, z, data, style}
+VWL_CATS.forEach(([, , arr]) => arr.forEach(([id, t, z, data, style]) => { if (!VWL.has(id)) VWL.set(id, { id, t, z, data, style: style || id }); }));
+const VWL_QUICK = VWL_CATS[0][2].map(x => x[0]);
+const vwlLegendUrl = (id, style) => `https://api.vworld.kr/req/image?key=${vworldKey()}&domain=${location.hostname}&service=image&request=GetLegendGraphic&format=png&type=ALL&layer=${id.split(",")[0]}&style=${(style || id).split(",")[0]}`;
+// 땅·건물 외 주제도 정보 한 줄 요약
+function vwlSummary(id, p) {
+  if (!p) return "";
+  const n = v => Number(v || 0);
+  if (/BLDGINFO/.test(id)) {
+    const d = String(p.useapr_day || ""); return [p.bld_nm && `<b>${esc(p.bld_nm)}</b>${p.dong_nm ? " " + esc(p.dong_nm) : ""}`, n(p.grnd_flr) && `지상 ${n(p.grnd_flr)}층${n(p.ugrnd_flr) ? "·지하 " + n(p.ugrnd_flr) + "층" : ""}`, n(p.height) && `높이 ${n(p.height).toFixed(1)}m`, n(p.totalarea) && `연면적 ${Math.round(n(p.totalarea)).toLocaleString()}㎡`, d.length === 8 && `사용승인 ${d.slice(0, 4)}.${d.slice(4, 6)}`].filter(Boolean).join(" · ");
+  }
+  if (/LANDINFOBASEMAP/.test(id)) return [p.jibun && `${esc(p.emd_nm || "")} ${esc(p.jibun)}`, p.jimok && `지목 ${esc(p.jimok)}`, n(p.parea) && `${Math.round(n(p.parea)).toLocaleString()}㎡`].filter(Boolean).join(" · ");
+  const skip = /^(sido|sigg|sgg|sig|emd|ri)_?(name|nm|kor_nm)?$|_cd$|_sn$|^pnu$|^id$|^gid$/i;
+  const vals = [];
+  Object.entries(p).forEach(([k, v]) => { const s = String(v || "").trim(); if (s && /[가-힣]/.test(s) && !skip.test(k) && !vals.includes(s) && s.length < 60) vals.push(s); });
+  const area = n(p.dgm_ar || p.area);
+  return vals.slice(0, 3).map(esc).join(" · ") + (area > 0 ? ` · ${Math.round(area).toLocaleString()}㎡` : "");
+}
+function vwlData(id, ll) {
+  return typeof cadData === "function" ? cadData(id, ll, false) : Promise.resolve(null);
+}
+function vwlAttach(m) {
+  if (!m || m.__vwl || typeof vworldKey !== "function") return;
+  const c = m.getContainer(); if (!c || !m._baseTiles) return;
+  const key = "gjbis_vwl_" + (c.id || "map");
+  const S = m.__vwl = { on: new Map(), op: 0.85, panel: null, open: false };
+  c.classList.add("vwl-ready");
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(key) || "[]"); } catch {}
+  // 예전 ▤ 목록에서 켜 둔 브이월드 겹침 지도는 이 창으로 옮기기
+  m.eachLayer(l => {
+    if (l instanceof L.TileLayer.WMS && /vworld\.kr\/req\/wms/.test(l._url) && !l.__vwl) {
+      const id = String(l.wmsParams.layers || "").toLowerCase();
+      if (VWL.has(id) && !saved.includes(id)) saved.push(id);
+      if (!m.__cad || !m.__cad.ov || !m.__cad.ov.hasLayer || !m.__cad.ov.hasLayer(l)) m.removeLayer(l);
+    }
+  });
+  const mkLayer = d => { const l = L.tileLayer.wms("https://api.vworld.kr/req/wms", { layers: d.id, styles: d.style, format: "image/png", transparent: true, version: "1.3.0", uppercase: true, key: vworldKey(), domain: location.hostname, minZoom: Math.max(6, d.z - 1), maxZoom: 21, opacity: S.op, zIndex: 350, attribution: '&copy; <a href="https://www.vworld.kr" target="_blank">브이월드</a>' }); l.__vwl = d.id; return l; };
+  const save = () => { try { localStorage.setItem(key, JSON.stringify([...S.on.keys()])); } catch {} };
+  const toggle = (id, on) => {
+    const d = VWL.get(id); if (!d) return;
+    if (on && !S.on.has(id)) { const l = mkLayer(d).addTo(m); S.on.set(id, l); if (m.getZoom() < d.z) m.setZoom(Math.min(d.z, 18)); }
+    if (!on && S.on.has(id)) { m.removeLayer(S.on.get(id)); S.on.delete(id); }
+    save(); render();
+  };
+  S.toggle = toggle;
+  const setBase = nm => {
+    const t = m._baseTiles; if (!t[nm]) return;
+    Object.entries(t).forEach(([k, l]) => { if (k !== nm && m.hasLayer(l)) m.removeLayer(l); });
+    if (!m.hasLayer(t[nm])) t[nm].addTo(m);
+    try { localStorage.setItem("gjbis_basemap2", nm); } catch {}
+    m.fire("baselayerchange", { name: nm, layer: t[nm] });
+    render();
+  };
+  // 버튼 (오른쪽 위)
+  const Ctl = L.Control.extend({ options: { position: "topright" }, onAdd() { const b = L.DomUtil.create("button", "vwl-btn"); b.type = "button"; b.title = "지도 설정: 바탕 지도·주제도"; b.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5z"/><path d="m3 13 9 5 9-5"/></svg><span class="vwl-n"></span>`; L.DomEvent.disableClickPropagation(b); b.onclick = () => openPanel(!S.open); S.btn = b; return b; } });
+  new Ctl().addTo(m);
+  const openPanel = on => {
+    S.open = on;
+    if (on && !S.panel) mkPanel();
+    if (S.panel) S.panel.classList.toggle("show", on);
+    if (on) render();
+  };
+  let q = "", openCat = new Set(["⭐"]);
+  const mkPanel = () => {
+    const p = S.panel = L.DomUtil.create("div", "vwl-panel", c);
+    L.DomEvent.disableClickPropagation(p); L.DomEvent.disableScrollPropagation(p);
+    p.addEventListener("click", e => {
+      const t = e.target.closest("[data-a]"); if (!t) return;
+      const a = t.dataset.a;
+      if (a === "close") openPanel(false);
+      else if (a === "base") setBase(t.dataset.n);
+      else if (a === "cat") { const k = t.dataset.k; openCat.has(k) ? openCat.delete(k) : openCat.add(k); render(); }
+      else if (a === "off") { [...S.on.keys()].forEach(id => { m.removeLayer(S.on.get(id)); S.on.delete(id); }); save(); render(); }
+    });
+    p.addEventListener("change", e => {
+      const t = e.target;
+      if (t.matches("input[data-l]")) toggle(t.dataset.l, t.checked);
+      if (t.matches("input[data-op]")) { S.op = +t.value / 100; S.on.forEach(l => l.setOpacity(S.op)); }
+    });
+    p.addEventListener("input", e => { if (e.target.matches("input[data-q]")) { q = e.target.value.trim(); renderList(); } });
+  };
+  const baseGroups = () => {
+    const names = Object.keys(m._baseTiles);
+    const vw = names.filter(n => !/바로e맵|기본 지도|위성 사진/.test(n)), ng = names.filter(n => /바로e맵/.test(n)), etc = names.filter(n => /기본 지도|위성 사진/.test(n));
+    return [["브이월드 (국토교통부 최신 지도)", vw], ["바로e맵 (국토지리정보원)", ng], ["그 밖의 지도", etc]].filter(g => g[1].length);
+  };
+  const curBase = () => Object.keys(m._baseTiles).find(n => m.hasLayer(m._baseTiles[n])) || "";
+  const row = d => `<label class="vwl-row${S.on.has(d.id) ? " on" : ""}"><input type="checkbox" data-l="${d.id}" ${S.on.has(d.id) ? "checked" : ""}><span class="vwl-sw"></span><span class="vwl-t">${esc(d.t)}</span>${m.getZoom() < d.z ? `<span class="vwl-z" title="이 정도 확대해야 보여요">${d.z}+</span>` : ""}</label>`;
+  const renderList = () => {
+    const box = S.panel && S.panel.querySelector(".vwl-list"); if (!box) return;
+    if (q) {
+      const hit = [...VWL.values()].filter(d => d.t.includes(q) || d.id.includes(q.toLowerCase()));
+      box.innerHTML = hit.length ? `<div class="vwl-cat open"><div class="vwl-items">${hit.map(row).join("")}</div></div>` : `<p class="vwl-empty">「${esc(q)}」 주제도가 없어요</p>`;
+      return;
+    }
+    box.innerHTML = VWL_CATS.map(([ic, nm, arr]) => {
+      const k = ic, n = arr.filter(x => S.on.has(x[0])).length, op = openCat.has(k);
+      return `<div class="vwl-cat${op ? " open" : ""}"><button type="button" class="vwl-ch" data-a="cat" data-k="${k}"><span>${ic} ${esc(nm)}</span>${n ? `<b>${n}</b>` : ""}<i>${op ? "▴" : "▾"}</i></button>${op ? `<div class="vwl-items">${arr.map(x => row(VWL.get(x[0]))).join("")}</div>` : ""}</div>`;
+    }).join("");
+  };
+  const render = () => {
+    const n = S.on.size;
+    if (S.btn) { const s = S.btn.querySelector(".vwl-n"); s.textContent = n || ""; s.style.display = n ? "" : "none"; }
+    if (!S.panel || !S.open) return;
+    const cb = curBase();
+    const act = [...S.on.keys()].map(id => VWL.get(id)).filter(Boolean);
+    S.panel.innerHTML = `<div class="vwl-hd"><b>🗂 지도 설정</b><button type="button" class="vwl-x" data-a="close" title="닫기">✕</button></div>
+      <div class="vwl-sec"><div class="vwl-h">바탕 지도</div>${baseGroups().map(([g, arr]) => `<div class="vwl-g">${esc(g)}</div><div class="vwl-bases">${arr.map(nm => `<button type="button" class="vwl-base${nm === cb ? " on" : ""}" data-a="base" data-n="${esc(nm)}">${esc(nm.replace(/^🏛 바로e맵 /, "🏛 "))}</button>`).join("")}</div>`).join("")}</div>
+      ${act.length ? `<div class="vwl-sec"><div class="vwl-h">켜 둔 주제도 ${act.length}개 <button type="button" class="vwl-off" data-a="off">모두 끄기</button></div>
+        <div class="vwl-act">${act.map(d => `<div class="vwl-a"><label><input type="checkbox" data-l="${d.id}" checked> ${esc(d.t)}</label><img loading="lazy" alt="" src="${vwlLegendUrl(d.id, d.style)}" onerror="this.remove()"></div>`).join("")}</div>
+        <label class="vwl-opl">진하기 <input type="range" min="30" max="100" value="${Math.round(S.op * 100)}" data-op></label></div>` : ""}
+      <div class="vwl-sec"><div class="vwl-h">주제도 <span class="vwl-sub">브이월드 · 지도를 누르면 그 자리 정보도 보여요</span></div>
+        <input type="search" class="vwl-q" data-q placeholder="주제도 찾기 (예: 학교군, 그린벨트, 신호등, 드론)" value="${esc(q)}">
+        <div class="vwl-list"></div></div>`;
+    renderList();
+  };
+  m.on("zoomend", () => { if (S.open) renderList(); });
+  saved.forEach(id => { const d = VWL.get(id); if (d && !S.on.has(id)) S.on.set(id, mkLayer(d).addTo(m)); });
+  render();
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .vwl-ready .leaflet-control-layers{display:none !important;}
+  .vwl-btn{position:relative;width:44px;height:44px;border:none;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 1px 5px rgba(0,0,0,.25);cursor:pointer;display:flex;align-items:center;justify-content:center;}
+  .vwl-btn:hover{color:#1971c2;}
+  .vwl-n{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;border-radius:9px;background:#1971c2;color:#fff;font-size:11px;font-weight:800;line-height:18px;padding:0 4px;box-sizing:border-box;}
+  .vwl-panel{position:absolute;top:10px;right:10px;bottom:10px;width:330px;max-width:calc(100% - 80px);z-index:1000;background:#fff;border-radius:16px;box-shadow:0 6px 24px rgba(0,0,0,.25);overflow:auto;display:none;font-size:13.5px;color:#212529;}
+  .vwl-panel.show{display:block;}
+  .vwl-hd{position:sticky;top:0;background:#fff;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:12px 14px 8px;border-bottom:1px solid #f1f3f5;}
+  .vwl-hd b{font-size:16px;} .vwl-x{border:none;background:#f1f3f5;border-radius:50%;width:30px;height:30px;cursor:pointer;font-size:14px;}
+  .vwl-sec{padding:10px 14px;border-bottom:1px solid #f1f3f5;}
+  .vwl-h{font-weight:800;font-size:14px;margin-bottom:6px;display:flex;align-items:center;gap:6px;} .vwl-sub{font-weight:500;font-size:11.5px;color:#868e96;}
+  .vwl-g{font-size:11.5px;color:#868e96;margin:6px 0 4px;}
+  .vwl-bases{display:flex;flex-wrap:wrap;gap:5px;}
+  .vwl-base{border:1px solid #dee2e6;background:#fff;border-radius:18px;padding:5px 10px;font-size:12.5px;cursor:pointer;}
+  .vwl-base.on{background:#1971c2;border-color:#1971c2;color:#fff;font-weight:700;}
+  .vwl-off{margin-left:auto;border:none;background:#fff5f5;color:#c92a2a;border-radius:12px;padding:3px 9px;font-size:12px;cursor:pointer;}
+  .vwl-a{padding:4px 0;border-bottom:1px dashed #f1f3f5;} .vwl-a label{display:flex;gap:6px;align-items:center;font-weight:600;cursor:pointer;} .vwl-a img{display:block;max-width:100%;max-height:120px;margin:4px 0 0 22px;}
+  .vwl-opl{display:flex;align-items:center;gap:8px;font-size:12px;color:#495057;margin-top:6px;} .vwl-opl input{flex:1;}
+  .vwl-q{width:100%;box-sizing:border-box;border:1px solid #dee2e6;border-radius:10px;padding:8px 10px;font-size:13px;margin-bottom:6px;}
+  .vwl-cat{border-radius:10px;margin-bottom:4px;background:#f8f9fa;} .vwl-cat.open{background:#fff;border:1px solid #f1f3f5;}
+  .vwl-ch{width:100%;display:flex;align-items:center;gap:6px;border:none;background:none;padding:9px 10px;font-size:13.5px;font-weight:700;cursor:pointer;text-align:left;}
+  .vwl-ch span{flex:1;} .vwl-ch b{background:#1971c2;color:#fff;border-radius:9px;font-size:11px;padding:1px 6px;} .vwl-ch i{font-style:normal;color:#adb5bd;}
+  .vwl-items{padding:0 6px 6px;}
+  .vwl-row{display:flex;align-items:center;gap:8px;padding:7px 6px;border-radius:8px;cursor:pointer;} .vwl-row:hover{background:#f8f9fa;}
+  .vwl-row input{position:absolute;opacity:0;pointer-events:none;}
+  .vwl-sw{flex:none;width:32px;height:18px;border-radius:9px;background:#dee2e6;position:relative;transition:background .15s;}
+  .vwl-sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:left .15s;}
+  .vwl-row.on .vwl-sw{background:#1971c2;} .vwl-row.on .vwl-sw::after{left:16px;}
+  .vwl-t{flex:1;} .vwl-row.on .vwl-t{font-weight:700;color:#1864ab;}
+  .vwl-z{font-size:10.5px;color:#868e96;background:#f1f3f5;border-radius:8px;padding:1px 5px;}
+  .vwl-empty{color:#868e96;font-size:12.5px;padding:6px;}
+  .vwl-info{margin-top:8px;padding-top:6px;border-top:1px dashed #dee2e6;font-size:12px;} .vwl-info div{margin:2px 0;} .vwl-info b.k{color:#1864ab;}
+  @media (max-width:560px){.vwl-panel{top:auto;left:6px;right:6px;bottom:6px;width:auto;max-width:none;max-height:72%;border-radius:16px 16px 12px 12px;} .vwl-btn{width:40px;height:40px;}}
+  `;
+  document.head.appendChild(st);
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); setTimeout(() => { try { vwlAttach(m); } catch (e) { console.warn("지도 설정", e); } }, 150); return out; };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { vwlAttach(m); } catch {} });
+  sweep(); setTimeout(sweep, 1700); setTimeout(sweep, 5300);
+  // 지도를 누르면 켜 둔 주제도의 그 자리 정보를 정보 창 아래에 붙이기
+  if (typeof mapTapInfo === "function") {
+    const t0 = mapTapInfo;
+    mapTapInfo = async function (m, ll) {
+      const r = await t0.apply(this, arguments);
+      try {
+        const S = m && m.__vwl; if (!S || !S.on.size) return r;
+        const ds = [...S.on.keys()].map(id => VWL.get(id)).filter(d => d && d.data && !(m.__cad && m.__cad.on && /CBND|SPBD/.test(d.data))).slice(0, 6);
+        if (!ds.length) return r;
+        const res = await Promise.all(ds.map(d => vwlData(d.data, ll).then(f => [d, f && vwlSummary(d.data, f.properties)]).catch(() => [d, ""])));
+        const rows = res.filter(([, s]) => s).map(([d, s]) => `<div><b class="k">${esc(d.t.replace(/\s*\(.*\)$/, ""))}</b> ${s}</div>`);
+        const pop = m._popup;
+        if (rows.length && pop && typeof pop.getContent() === "string" && !pop.getContent().includes("vwl-info")) pop.setContent(pop.getContent() + `<div class="vwl-info">🗂 ${rows.join("")}</div>`);
+      } catch {}
+      return r;
+    };
+  }
+})();
