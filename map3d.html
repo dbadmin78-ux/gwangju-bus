@@ -228,9 +228,12 @@
       msg("3D 지도를 열지 못했어요. 잠시 후 다시 해 보세요.");
       return;
     }
-    vw.ws3dInitCallBack = function () {
+    let inited = false;
+    const init = function () {
+      if (inited) return;
       try { viewer = ws3d.viewer; } catch (e) { viewer = null; }
-      if (!viewer || !window.Cesium) return;
+      if (!viewer || !window.Cesium || !viewer.scene) return;
+      inited = true;
       setPin(lat, lng, startName);
       // 누른 곳 정보
       const h = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
@@ -246,6 +249,9 @@
       try { JSON.parse(localStorage.getItem("gjbis_3d_ly") || "[]").forEach(id => toggleLayer(id, true)); } catch (e) {}
       if (startName) setTimeout(() => info(lat, lng), 1500);
     };
+    vw.ws3dInitCallBack = init;
+    const iv = setInterval(() => { init(); if (inited) clearInterval(iv); }, 500);
+    setTimeout(() => clearInterval(iv), 60000);
     setTimeout(() => { const m = $("msg"); if (m) m.remove(); }, 8000);
   });
   document.addEventListener("click", e => { if (!e.target.closest("#sbox")) $("sres").style.display = "none"; });
