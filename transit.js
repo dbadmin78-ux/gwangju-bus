@@ -14151,11 +14151,11 @@ async function npRender() {
 
 // 🚻 개방·공중화장실 (행정안전부 공중화장실정보 · 광주와 나주·담양·화순·장성 1,999곳)
 //  - 모든 지도 왼쪽 도구 「화장실」: 보고 있는 곳의 화장실을 지도에 표시 + 가까운 순 목록(지금 열림·장애인·기저귀 거르기)
-//  - 원자료에 좌표가 없어서 주소를 카카오 주소 검색으로 바꿔 넣었어요 (toilets.json)
+//  - 원자료에 좌표가 없어서 주소를 브이월드 주소 검색으로 바꿔 넣었어요 (toilets.json)
 const WC = { d: null, p: null };
 function wcLoad() {
   if (WC.p) return WC.p;
-  WC.p = fetch("toilets.json?v=20261231", { cache: "force-cache" }).then(r => r.json()).then(j => {
+  WC.p = fetch("toilets.json?v=20270101b", { cache: "force-cache" }).then(r => r.json()).then(j => {
     WC.asOf = j.asOf;
     WC.d = j.d.map((x, i) => ({ i, n: x[0], t: x[1], a: x[2], j: x[3], h: x[4], c: String(x[5]).split(",").map(Number), f: x[6], p: x[7], o: x[8], ow: x[9], lat: x[10] / 1e5, lng: x[11] / 1e5, ap: x[12] }));
     return WC.d;
@@ -14440,4 +14440,180 @@ function wfAttach(m) {
   addBaseLayers = function (m) { const out = ab.apply(this, arguments); setTimeout(() => { try { wfAttach(m); } catch {} }, 120); return out; };
   const sweep = () => (window.__gjMaps || []).forEach(m => { try { wfAttach(m); } catch {} });
   sweep(); setTimeout(sweep, 1600); setTimeout(sweep, 5200);
+})();
+
+// 🗺 길찾기 경로 정확도 + 카카오 이용약관 (blk162)
+//  - 지하철: 역끼리 직선 → 실제 1호선 선로 모양(OpenStreetMap)을 따라 그려요
+//  - 걷는 길: 길 건너편 정류장 등 돌아가야 하는 길도 실제 보행 경로로 그리고, 경로 서버가 잠깐 실패하면 한 번 더 시도해요
+//  - 「최근 길찾기」를 지도 위로 옮겨요
+//  - 카카오 장소 검색 결과는 화면에만 쓰고 저장하지 않아요(카카오 정책) + 페이지 아래 카카오 이용약관·출처 안내
+const KK_MEM = new Map();
+async function kakaoPlaces(q, center) {
+  const c = center && center.lat ? center : { lat: 35.1595, lng: 126.8526 };
+  const key = q + "|" + c.lat.toFixed(2) + "," + c.lng.toFixed(2), hit = KK_MEM.get(key);
+  if (hit && Date.now() - hit.t < 10 * 60000) return hit.v; // 같은 화면에서 잠깐(10분, 메모리)만
+  if (!(await kakaoReady()) || !kakao.maps.services) return [];
+  const ps = new kakao.maps.services.Places();
+  const run = opt => new Promise(res => { const to = setTimeout(() => res([]), 5000); ps.keywordSearch(q, (d, st) => { clearTimeout(to); res(st === kakao.maps.services.Status.OK ? d : []); }, opt); });
+  let list = await run({ location: new kakao.maps.LatLng(c.lat, c.lng), radius: 20000, size: 15 });
+  if (!list.length) list = await run({ size: 10 });
+  const out = list.map(p => ({ id: "kk" + p.id, name: p.place_name, cat: String(p.category_name || "").split(">").pop().trim(), addr: p.road_address_name || p.address_name || "", lat: +p.y, lng: +p.x, src: "kakao", url: p.place_url }));
+  KK_MEM.set(key, { t: Date.now(), v: out }); if (KK_MEM.size > 200) KK_MEM.delete(KK_MEM.keys().next().value);
+  return out;
+}
+// 국립공원 주차장 위치: 브이월드 주소·장소 검색으로 (브이월드 결과는 저장해도 돼요)
+function vwJsonp2(url, params, ms = 9000) {
+  const k = typeof vworldKey === "function" && vworldKey();
+  if (!k) return Promise.resolve(null);
+  return new Promise(res => {
+    const cb = "__vj" + Math.random().toString(36).slice(2), s = document.createElement("script");
+    const done = v => { clearTimeout(tm); try { delete window[cb]; } catch {} s.remove(); res(v); };
+    const tm = setTimeout(() => done(null), ms);
+    window[cb] = d => done(d && d.response);
+    s.onerror = () => done(null);
+    s.src = url + "?" + new URLSearchParams(Object.assign({ format: "json", key: k, domain: location.hostname, callback: cb }, params));
+    document.head.appendChild(s);
+  });
+}
+async function vwGeocode(addr) {
+  for (const type of ["road", "parcel"]) {
+    const r = await vwJsonp2("https://api.vworld.kr/req/address", { service: "address", request: "getcoord", version: "2.0", crs: "epsg:4326", address: addr, refine: "true", simple: "true", type });
+    if (r && r.status === "OK") return { lat: +r.result.point.y, lng: +r.result.point.x };
+  }
+  return null;
+}
+async function npGeo(x) {
+  const key = "np:vgeo:" + x.recordId;
+  try { const c = typeof gjStore !== "undefined" && await gjStore.get(key, 30 * 864e5); if (c) return c; } catch {}
+  const addr = String(x.address || "").replace(/\s*(일원|일대|부근|인근|주변|외\s*\d*필지).*$/, "").trim();
+  const nm = String(x.parkingName || "").replace(/\s+/g, " ").replace(/\s*(대형|소형|주차장)$/, "").trim();
+  let g = null;
+  if (addr) g = await vwGeocode(addr) || await vwGeocode(addr.replace(/^광주\s/, "광주광역시 ").replace(/^전북\s/, "전북특별자치도 ").replace(/^전남\s/, "전라남도 ").replace(/^경남\s/, "경상남도 ").replace(/^경북\s/, "경상북도 "));
+  // 주소가 넓으면(번지 없음) 브이월드 장소 이름이 더 정확해요
+  const r = await vwJsonp2("https://api.vworld.kr/req/search", { service: "search", request: "search", version: "2.0", crs: "EPSG:4326", query: `${x.parkName} ${nm} 주차장`, type: "place", size: 3 });
+  const it = r && r.status === "OK" && r.result && r.result.items && r.result.items.find(i => /주차/.test(i.title + (i.category || "")));
+  const p = it ? { lat: +it.point.y, lng: +it.point.x } : null;
+  if (p && (!g || (Math.abs(p.lat - g.lat) < 0.014 && Math.abs(p.lng - g.lng) < 0.017))) g = p;
+  if (g) try { if (typeof gjStore !== "undefined") gjStore.set(key, g); } catch {}
+  return g;
+}
+// 예전에 저장된 카카오 결과 지우기 (한 번)
+(() => {
+  try {
+    if (localStorage.getItem("gjbis_kk_purged") === "1") return;
+    const r = indexedDB.open("gjbis-cache", 1);
+    r.onsuccess = () => {
+      try {
+        const st = r.result.transaction("kv", "readwrite").objectStore("kv");
+        st.openCursor().onsuccess = e => { const c = e.target.result; if (!c) { localStorage.setItem("gjbis_kk_purged", "1"); return; } if (/^(kk:|np:geo:)/.test(String(c.key))) c.delete(); c.continue(); };
+      } catch {}
+    };
+  } catch {}
+})();
+
+const SUB1_SHAPE = [[35.12483,126.7704],[35.12523,126.77465],[35.12534,126.77537],[35.12576,126.77673],[35.12607,126.77738],[35.12841,126.78185],[35.13112,126.7869],[35.13157,126.78761],[35.13218,126.78836],[35.13287,126.78904],[35.1333,126.78933],[35.1342,126.78977],[35.13552,126.79055],[35.13713,126.79138],[35.13938,126.79283],[35.14021,126.79346],[35.14151,126.79464],[35.14234,126.7955],[35.14284,126.79611],[35.14315,126.79683],[35.14332,126.79761],[35.14353,126.79924],[35.14368,126.80251],[35.14405,126.80689],[35.14415,126.80976],[35.14412,126.81143],[35.14261,126.82145],[35.14202,126.82456],[35.14103,126.82852],[35.14038,126.83079],[35.14008,126.8323],[35.14006,126.83296],[35.14017,126.8343],[35.14026,126.83479],[35.1406,126.83601],[35.14092,126.83677],[35.1442,126.84343],[35.14927,126.85391],[35.14933,126.85433],[35.14971,126.85541],[35.14992,126.85618],[35.15074,126.86065],[35.15126,126.86456],[35.15163,126.87518],[35.15218,126.87865],[35.1529,126.88218],[35.1535,126.88635],[35.15341,126.88699],[35.15326,126.88736],[35.15294,126.8878],[35.15097,126.88992],[35.15076,126.89034],[35.15055,126.89101],[35.15052,126.89164],[35.15063,126.89235],[35.15152,126.89512],[35.15318,126.90003],[35.15471,126.90216],[35.15588,126.90349],[35.15638,126.90438],[35.1565,126.90502],[35.1565,126.90536],[35.15618,126.90627],[35.15374,126.90999],[35.15172,126.91293],[35.14833,126.91812],[35.14787,126.91876],[35.14748,126.91917],[35.14713,126.91948],[35.14667,126.91979],[35.14571,126.92019],[35.14496,126.9203],[35.14285,126.92032],[35.14251,126.9204],[35.1419,126.92068],[35.14108,126.92128],[35.13923,126.92294],[35.13853,126.92348],[35.13645,126.92559],[35.13443,126.92721],[35.13317,126.9281],[35.13102,126.92913],[35.12649,126.93113],[35.12491,126.93175],[35.12031,126.93332],[35.11859,126.93361],[35.11558,126.93488],[35.11452,126.93526],[35.11405,126.93531],[35.11322,126.93528],[35.10981,126.93512],[35.10917,126.93492],[35.1079,126.93424],[35.10757,126.93412],[35.10682,126.93404]];
+function sub1Locate(p) {
+  const kx = Math.cos(p[0] * Math.PI / 180) * 111320, ky = 110540;
+  let best = null;
+  for (let i = 0; i < SUB1_SHAPE.length - 1; i++) {
+    const a = SUB1_SHAPE[i], b = SUB1_SHAPE[i + 1];
+    const bx = (b[1] - a[1]) * kx, by = (b[0] - a[0]) * ky, px = (p[1] - a[1]) * kx, py = (p[0] - a[0]) * ky;
+    const L2 = bx * bx + by * by || 1, t = Math.max(0, Math.min(1, (px * bx + py * by) / L2));
+    const d = Math.hypot(px - t * bx, py - t * by);
+    if (!best || d < best.d) best = { i, t, d, p: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] };
+  }
+  return best;
+}
+function sub1Path(sts) {
+  const pts = sts.filter(Boolean);
+  if (pts.length < 2) return null;
+  const A = sub1Locate(pts[0]), B = sub1Locate(pts[pts.length - 1]);
+  if (!A || !B || A.d > 300 || B.d > 300) return null;
+  const fw = B.i > A.i || (B.i === A.i && B.t >= A.t);
+  const lo = fw ? A : B, hi = fw ? B : A, out = [lo.p];
+  for (let i = lo.i + 1; i <= hi.i; i++) out.push(SUB1_SHAPE[i]);
+  out.push(hi.p);
+  if (!fw) out.reverse();
+  return [pts[0], ...out, pts[pts.length - 1]];
+}
+(() => {
+  const b0 = planBusPath;
+  planBusPath = async function (l) {
+    if (l && isSub(l.ln)) {
+      const sp = (l.stops || []).map(s => stopLatLng(s));
+      const g = sub1Path(sp);
+      if (g) return { path: g, ok: 1, n: 1 };
+    }
+    return b0.apply(this, arguments);
+  };
+})();
+// 걷는 길: 직선 대신 실제 보행 경로 (길 건너편·지하도 등 돌아가는 길도 표시, 실패하면 한 번 더)
+PLAN_WALK.clear();
+planWalkPath = function (p, q) {
+  const key = [p, q].map(x => x[0].toFixed(5) + "," + x[1].toFixed(5)).join("|");
+  if (PLAN_WALK.has(key)) return PLAN_WALK.get(key);
+  const pr = (async () => {
+    const d = tagoHv(p, q);
+    if (d < 25) return null;
+    let trip = null;
+    for (let t = 0; t < 2 && !trip; t++) {
+      try { trip = await vhPost("route", { locations: [{ lat: p[0], lon: p[1], radius: 25 }, { lat: q[0], lon: q[1], radius: 25 }], costing: "pedestrian", directions_type: "none" }); }
+      catch (e) { if (t === 1) throw e; await new Promise(r => setTimeout(r, 1200)); }
+    }
+    const g = vhDecode(trip.legs[0].shape);
+    const len = trip.summary.length * 1000;
+    if (g.length < 2 || len > Math.max(6 * d, 1500)) return null;
+    return [p, ...g, q];
+  })();
+  PLAN_WALK.set(key, pr);
+  pr.catch(() => PLAN_WALK.delete(key));
+  return pr;
+};
+// 「최근 길찾기」를 지도 위로
+function planHistoryToTop() {
+  const h = document.getElementById("planHistory"), m = document.getElementById("planMap");
+  if (!h || !m || !m.parentElement) return;
+  if (h.nextElementSibling === m) return;
+  m.before(h);
+  h.style.margin = "0 0 6px";
+}
+planHistoryToTop();
+setTimeout(planHistoryToTop, 1500);
+(() => { const r0 = planHistoryRender; planHistoryRender = function () { const o = r0.apply(this, arguments); try { planHistoryToTop(); } catch {} return o; }; })();
+// 카카오 이용약관·출처 안내 (페이지 아래 + 길찾기 지도 아래)
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.gj-terms{margin:18px auto 24px;max-width:960px;padding:12px 14px;font-size:12px;line-height:1.6;color:var(--muted,#6b7280);border-top:1px solid rgba(0,0,0,.08);}
+.gj-terms b{color:var(--text,#111827);font-weight:700;}
+.gj-terms a{color:inherit;text-decoration:underline;margin-right:10px;white-space:nowrap;}
+.gj-terms details summary{cursor:pointer;font-weight:700;color:var(--text,#374151);}
+.gj-terms ul{margin:6px 0 0;padding-left:18px;}
+.gj-terms-mini{font-size:11px;color:var(--muted,#6b7280);margin:4px 2px 0;}
+.gj-terms-mini a{color:inherit;}`;
+  document.head.appendChild(st);
+  const ft = document.createElement("footer");
+  ft.className = "gj-terms"; ft.id = "gjTerms";
+  ft.innerHTML = `<details open><summary>ⓘ 지도·장소 정보 출처와 카카오맵 이용약관</summary>
+<ul>
+<li><b>장소 검색 일부(카카오 로컬 API)</b>는 카카오가 제공해요. 결과는 검색한 그 화면에만 보여 주고 <b>기기나 서버에 저장하지 않아요</b>(카카오 정책). 같은 화면에서 다시 찾을 때만 잠깐(10분) 메모리에 두었다가 버려요.</li>
+<li>카카오 결과를 다른 회사의 지도·API로 넘기거나 가공해 저장하지 않아요. 장소 상세는 「카카오맵에서 보기」 링크로 카카오맵에서 확인하세요.</li>
+<li>바탕 지도·주소 검색·주제도: 브이월드(국토교통부) · 걷는 길·지하철 선로 모양: © OpenStreetMap 기여자 · 버스: 광주광역시 버스정보시스템(BIS)·국토교통부 TAGO</li>
+</ul>
+<div style="margin-top:6px;">카카오 약관:
+<a href="https://www.kakao.com/policy/terms?type=a&lang=ko" target="_blank" rel="noopener">카카오 서비스 약관</a>
+<a href="https://www.kakao.com/policy/location" target="_blank" rel="noopener">위치기반서비스 이용약관</a>
+<a href="https://www.kakao.com/policy/privacy" target="_blank" rel="noopener">개인정보 처리방침</a>
+<a href="https://developers.kakao.com/terms/ko/site-policies-20241201" target="_blank" rel="noopener">카카오 개발자 운영정책</a>
+</div>
+<div style="margin-top:4px;">이 사이트는 카카오와 관계없는 개인 제작 서비스이며, 카카오 장소 정보의 권리는 ㈜카카오에 있어요.</div></details>`;
+  const place = () => { if (document.getElementById("gjTerms")) return; (document.querySelector("main") || document.body).appendChild(ft); };
+  place();
+  const mini = () => {
+    const m = document.getElementById("planMap");
+    if (!m || document.getElementById("planTermsMini")) return;
+    const d = document.createElement("div"); d.id = "planTermsMini"; d.className = "gj-terms-mini";
+    d.innerHTML = `장소 검색 일부 © Kakao (저장하지 않음) · <a href="#gjTerms" onclick="const t=document.querySelector('#gjTerms details'); if(t) t.open=true;">출처·카카오 이용약관</a>`;
+    m.after(d);
+  };
+  mini(); setTimeout(mini, 1500);
 })();
