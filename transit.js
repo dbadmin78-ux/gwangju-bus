@@ -14692,3 +14692,40 @@ function vwlAttach(m) {
     };
   }
 })();
+
+// 🗺 브이월드 최신 지도로 (공식 WMTS 1.0.0 · Base/white/midnight/Satellite/Hybrid)
+//  - 브이월드가 같은 주소의 지도 그림을 새로 바꿔도 브라우저에 저장된 옛 그림이 남지 않게, 지도 그림 주소에 주(週) 단위 버전을 붙여요
+//  - 회색·어두운 지도는 브이월드가 18단계까지만 그려서, 19단계부터는 18단계 그림을 키워 보여 줘요 (그동안 빈 화면이 되던 문제)
+//  - 바탕 지도를 다른 것으로 바꿔 두었던 분도 한 번은 브이월드 「🗺 정밀 지도」로 맞춰요 (그 뒤엔 고른 대로)
+const VW_LATEST = (() => { const d = new Date(), y = d.getFullYear(), s = new Date(y, 0, 1); return y + "w" + Math.ceil(((d - s) / 864e5 + s.getDay() + 1) / 7); })();
+function vwLatestFix(m) {
+  if (!m || !m._baseTiles || m.__vwLatest) return;
+  m.__vwLatest = true;
+  const fix = l => {
+    if (!l) return;
+    if (l.eachLayer && !(l instanceof L.TileLayer)) { l.eachLayer(fix); return; }
+    if (!(l instanceof L.TileLayer) || l instanceof L.TileLayer.WMS || !/api\.vworld\.kr\/req\/wmts/.test(l._url || "")) return;
+    if (/\/(white|midnight)\//.test(l._url)) { l.options.maxNativeZoom = 18; l.options.maxZoom = 21; }
+    else { l.options.maxNativeZoom = 19; l.options.maxZoom = 21; }
+    if (!/[?&]v=/.test(l._url)) l.setUrl(l._url + "?v=" + VW_LATEST, !m.hasLayer(l));
+    l.options.attribution = '&copy; <a href="https://www.vworld.kr" target="_blank">브이월드(국토교통부)</a> 최신 지도';
+  };
+  Object.values(m._baseTiles).forEach(fix);
+}
+(() => {
+  // 한 번만: 바탕 지도를 브이월드 정밀 지도로
+  try {
+    if (localStorage.getItem("gjbis_vw_latest") !== "1") {
+      if (typeof vworldKey === "function" && vworldKey()) localStorage.setItem("gjbis_basemap2", "🗺 정밀 지도");
+      localStorage.setItem("gjbis_vw_latest", "1");
+    }
+  } catch {}
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) {
+    const out = ab.apply(this, arguments);
+    try { vwLatestFix(m); } catch {}
+    return out;
+  };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { vwLatestFix(m); } catch {} });
+  sweep(); setTimeout(sweep, 1500); setTimeout(sweep, 5000);
+})();
