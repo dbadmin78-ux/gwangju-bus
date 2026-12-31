@@ -13965,3 +13965,159 @@ const verifyLinks = (lat, lng, name) => {
     };
   }
 })();
+
+// 🏞 국립공원 주차장 · 개요 (국립공원공단 · 공공데이터포털)
+//  - 「🚦 교통·주차」 화면에 카드: 공원 고르기(무등산 먼저) → 개요(면적·탐방객·붐비는 달·탐방로·주차면) + 주차장 목록·지도·길찾기
+//  - 주차장 자료에는 좌표가 없어서 주소(카카오 주소 검색)와 카카오 장소 이름으로 위치를 찾아요 (찾은 위치는 30일 저장)
+const NP = { lots: null, ov: null, park: "", map: null, layer: null, p: null };
+const NP_FIRST = ["무등산", "내장산", "월출산", "지리산", "다도해해상", "변산반도", "덕유산", "한려해상"];
+function npFetch() {
+  if (NP.p) return NP.p;
+  NP.p = (async () => {
+    const get = async (svc, op, key) => {
+      try { const c = typeof gjStore !== "undefined" && await gjStore.get(key, 7 * 864e5); if (c) return c; } catch {}
+      const k = getEncodedServiceKey();
+      if (!k) throw new Error("로그인한 뒤에 볼 수 있어요");
+      const r = await fetch(`https://apis.data.go.kr/B553991/${svc}/${op}?serviceKey=${k}&pageNo=1&numOfRows=1000&type=json`);
+      const j = await r.json();
+      const h = j && j.response && j.response.header;
+      if (!h || h.resultCode !== "00") throw new Error((h && h.resultMsg) || "자료를 받지 못했어요");
+      let it = (j.response.body.items && j.response.body.items.item) || [];
+      if (!Array.isArray(it)) it = [it];
+      try { if (it.length && typeof gjStore !== "undefined") gjStore.set(key, it); } catch {}
+      return it;
+    };
+    const [lots, ov] = await Promise.all([get("ParkingLotService", "getParkingLot", "np:lots"), get("ParkOverviewService", "getParkOverview", "np:ov")]);
+    NP.lots = lots; NP.ov = ov;
+    return NP;
+  })();
+  NP.p.catch(() => { NP.p = null; });
+  return NP.p;
+}
+async function npGeo(x) {
+  const key = "np:geo:" + x.recordId;
+  try { const c = typeof gjStore !== "undefined" && await gjStore.get(key, 30 * 864e5); if (c) return c; } catch {}
+  if (!(await kakaoReady()) || !kakao.maps.services) return null;
+  const gc = new kakao.maps.services.Geocoder(), ps = new kakao.maps.services.Places();
+  const addr = String(x.address || "").replace(/\s*(일원|일대|부근|인근|주변|외\s*\d*필지).*$/, "").trim();
+  const a = addr ? await new Promise(res => gc.addressSearch(addr, (d, st) => res(st === kakao.maps.services.Status.OK && d[0] ? { lat: +d[0].y, lng: +d[0].x } : null))) : null;
+  const nm = String(x.parkingName || "").replace(/\s+/g, " ").replace(/\s*(대형|소형|주차장)$/, "").trim();
+  const kw = q => new Promise(res => ps.keywordSearch(q, (d, st) => res(st === kakao.maps.services.Status.OK ? d : []), { size: 5 }));
+  let k = (await kw(`${x.parkName} ${nm} 주차장`)).filter(p => /주차/.test(p.category_name + p.place_name))[0];
+  let kp = k ? { lat: +k.y, lng: +k.x } : null;
+  const far = (p, q) => Math.abs(p.lat - q.lat) > 0.014 || Math.abs(p.lng - q.lng) > 0.017; // 약 1.5km
+  let g = null;
+  if (a && kp) g = far(a, kp) ? a : kp; else g = kp || a;
+  if (!g) { const k2 = (await kw(`${x.parkName}국립공원 ${nm}`))[0]; if (k2) g = { lat: +k2.y, lng: +k2.x }; }
+  if (g) try { if (typeof gjStore !== "undefined") gjStore.set(key, g); } catch {}
+  return g;
+}
+function npParks() {
+  const names = [...new Set([...(NP.ov || []).map(o => o.parkName), ...(NP.lots || []).map(l => l.parkName)])];
+  return names.sort((a, b) => { const ia = NP_FIRST.indexOf(a), ib = NP_FIRST.indexOf(b); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b, "ko"); });
+}
+function npOverviewHtml(o, lots) {
+  if (!o) return "";
+  const n = v => Number(v || 0).toLocaleString();
+  const sp = lots.reduce((t, l) => t + (+l.totalSpaces || 0), 0);
+  const cell = (k, v) => `<div class="np-c"><div class="np-k">${k}</div><div class="np-v">${v}</div></div>`;
+  return `<div class="np-ov">
+    ${cell("지정", `${o.designationOrder ? o.designationOrder + "번째 · " : ""}${esc(o.designatedOn || "")}`)}
+    ${cell("지역 · 면적", `${esc(String(o.regions || "").split("|").join("·"))} · ${n(o.areaKm2)}㎢`)}
+    ${cell(`탐방객(${esc(o.year || "")}년)`, `${n(o.annualVisitors)}명`)}
+    ${cell("가장 붐비는 달", `${o.peakMonth}월 · 하루 약 ${n(Math.round(o.peakAvgDailyVisitors))}명`)}
+    ${cell("한가한 달", `${o.quietMonth}월 · 하루 약 ${n(Math.round(o.quietAvgDailyVisitors))}명`)}
+    ${cell("탐방로", `${n(o.trailSections)}구간 · ${n(o.trailKm)}km`)}
+    ${cell("주차장", `${n(o.parkingLots || lots.length)}곳 · ${n(o.parkingSpaces || sp)}면`)}
+    ${cell("화장실 · 지원센터", `${n(o.restrooms)}곳 · ${n((+o.visitorSupportCenters || 0) + (+o.visitorInfoOffices || 0))}곳`)}
+  </div>
+  ${o.peakMonth ? `<p class="muted" style="font-size:12px;margin:4px 0 0;">💡 ${o.peakMonth}월 주말은 주차장이 일찍 차요. 붐비는 달엔 버스나 이른 시간 방문을 권해요.</p>` : ""}`;
+}
+async function npRender() {
+  const box = document.getElementById("npBox"), sel = document.getElementById("npSel");
+  if (!box || !sel) return;
+  box.innerHTML = `<p class="muted">국립공원 자료를 불러오는 중…</p>`;
+  try { await npFetch(); } catch (e) { box.innerHTML = `<p class="error">불러오지 못했어요: ${esc(e.message)}</p>`; return; }
+  if (!sel.options.length) {
+    sel.innerHTML = npParks().map(p => `<option value="${esc(p)}">${esc(p)}${p === "무등산" ? " (광주)" : ""}</option>`).join("");
+    let saved = "무등산"; try { saved = localStorage.getItem("gjbis_np_park") || "무등산"; } catch {}
+    sel.value = npParks().includes(saved) ? saved : npParks()[0];
+  }
+  const park = NP.park = sel.value;
+  try { localStorage.setItem("gjbis_np_park", park); } catch {}
+  const lots = (NP.lots || []).filter(l => l.parkName === park).sort((a, b) => (+b.totalSpaces || 0) - (+a.totalSpaces || 0));
+  const o = (NP.ov || []).find(x => x.parkName === park);
+  const asOf = (lots[0] && lots[0].asOf) || (o && o.asOf) || "";
+  box.innerHTML = `${npOverviewHtml(o, lots)}
+    <h3 style="font-size:15px;margin:12px 0 6px;">🅿️ ${esc(park)} 주차장 ${lots.length}곳 <span class="muted" style="font-size:12px;font-weight:500;">${asOf ? esc(asOf) + " 기준" : ""} · 많은 순</span></h3>
+    <div id="npMap" style="height:300px;border-radius:12px;overflow:hidden;margin-bottom:8px;"></div>
+    <div class="np-list">${lots.map((l, i) => `<div class="np-row" data-i="${i}">
+      <div class="np-main"><b>${esc(String(l.parkingName).replace(/\s+/g, " "))}</b> <span class="np-sp">${(+l.totalSpaces || 0).toLocaleString()}면</span>
+        <div class="np-sub">${esc(l.address || "")}${l.office ? ` · ${esc(l.office)}사무소` : ""}</div>
+        <div class="np-sub">${+l.largeSpaces ? `대형 ${l.largeSpaces}` : ""}${+l.largeSpaces && +l.smallSpaces ? " · " : ""}${+l.smallSpaces ? `소형 ${l.smallSpaces}` : ""}${+l.areaM2 ? ` · ${(+l.areaM2).toLocaleString()}㎡` : ""}</div></div>
+      <div class="np-btns"><button type="button" data-a="map">지도</button><button type="button" data-a="go">길찾기</button></div></div>`).join("") || `<p class="muted">주차장 자료가 없어요.</p>`}</div>
+    <p class="muted" style="font-size:11px;margin-top:6px;">자료: 국립공원공단(공공데이터포털) · 위치는 주소로 찾은 대략 위치예요. 요금·운영 시간은 현장 안내를 확인해 주세요.</p>`;
+  // 지도
+  const el = document.getElementById("npMap");
+  if (NP.map) { try { NP.map.remove(); } catch {} NP.map = null; }
+  const m = NP.map = L.map(el, { zoomControl: true }).setView([35.13, 126.99], 12);
+  try { addBaseLayers(m); } catch {}
+  [200, 600, 1500].forEach(t => setTimeout(() => { try { m.invalidateSize(); } catch {} }, t));
+  const g = NP.layer = L.featureGroup().addTo(m);
+  const pts = [];
+  const mk = {};
+  for (let i = 0; i < lots.length; i++) {
+    const l = lots[i];
+    npGeo(l).then(p => {
+      if (!p || NP.park !== park) return;
+      const nm = String(l.parkingName).replace(/\s+/g, " ");
+      mk[i] = L.marker([p.lat, p.lng], { icon: L.divIcon({ className: "np-pin", html: `<span>🅿️ ${esc(nm)} <b>${+l.totalSpaces || ""}</b></span>`, iconSize: null, iconAnchor: [14, 14] }) })
+        .bindPopup(`<b>${esc(park)} · ${esc(nm)}</b><br>${esc(l.address || "")}<br>총 ${(+l.totalSpaces || 0).toLocaleString()}면${+l.largeSpaces ? ` (대형 ${l.largeSpaces})` : ""}
+          <div style="display:flex;gap:6px;margin-top:6px"><button type="button" onclick="poiSetPlan('end', ${p.lat}, ${p.lng}, '${esc(park + " " + nm + " 주차장").replace(/'/g, "")}')">🚗 여기로 길찾기</button></div>${typeof verifyLinks === "function" ? verifyLinks(p.lat, p.lng, park + " " + nm + " 주차장") : ""}`).addTo(g);
+      l.__p = p; pts.push([p.lat, p.lng]);
+      if (pts.length === 1) m.setView(pts[0], 14); else m.fitBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: 15 });
+    }).catch(() => {});
+  }
+  box.querySelectorAll(".np-row").forEach(row => {
+    const i = +row.dataset.i, l = lots[i];
+    row.querySelectorAll("button").forEach(b => b.onclick = async () => {
+      const p = l.__p || await npGeo(l);
+      if (!p) { alert("이 주차장 위치를 찾지 못했어요"); return; }
+      const nm = `${park} ${String(l.parkingName).replace(/\s+/g, " ")} 주차장`;
+      if (b.dataset.a === "go") { if (typeof poiSetPlan === "function") poiSetPlan("end", p.lat, p.lng, nm); return; }
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      m.setView([p.lat, p.lng], 17); if (mk[i]) mk[i].openPopup();
+    });
+  });
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .np-ov{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;}
+  .np-c{background:#f8f9fa;border-radius:10px;padding:7px 9px;}
+  .np-k{font-size:11.5px;color:#868e96;} .np-v{font-size:13.5px;font-weight:700;color:#212529;}
+  .np-row{display:flex;gap:8px;align-items:center;padding:8px 2px;border-bottom:1px solid #f1f3f5;}
+  .np-main{flex:1;min-width:0;} .np-sp{color:#1971c2;font-weight:800;margin-left:4px;}
+  .np-sub{font-size:12px;color:#868e96;}
+  .np-btns{display:flex;gap:4px;flex-shrink:0;} .np-btns button{padding:6px 9px;border-radius:8px;border:1px solid #dee2e6;background:#fff;cursor:pointer;font-size:12.5px;}
+  .np-btns button[data-a=go]{background:#e7f5ff;border-color:#74c0fc;color:#1864ab;font-weight:700;}
+  .np-pin span{display:inline-block;white-space:nowrap;background:#fff;border:2px solid #1971c2;border-radius:14px;padding:2px 7px;font-size:12px;box-shadow:0 1px 4px rgba(0,0,0,.3);}
+  .np-pin b{color:#1971c2;}
+  `;
+  document.head.appendChild(st);
+  const sec = document.getElementById("tab-cits");
+  if (!sec || document.getElementById("npCard")) return;
+  const card = document.createElement("div");
+  card.className = "card"; card.id = "npCard";
+  card.innerHTML = `<h2 style="margin-top:0;font-size:18px;">🏞 국립공원 주차장·개요 <span class="muted" style="font-size:12px;font-weight:600;">국립공원공단</span></h2>
+    <select id="npSel" style="width:100%;box-sizing:border-box;padding:8px;border-radius:10px;font-size:15px;"></select>
+    <div id="npBox" style="margin-top:8px;"><p class="muted">「🚦 교통·주차」를 열면 불러와요.</p></div>`;
+  const after = document.getElementById("tcsCard") || document.getElementById("exCard");
+  if (after) after.after(card); else sec.appendChild(card);
+  card.querySelector("#npSel").addEventListener("change", npRender);
+  let done = false;
+  const open = () => { if (!done) { done = true; setTimeout(npRender, 50); } };
+  document.querySelectorAll('.tab-btn[data-tab="tab-cits"]').forEach(b => b.addEventListener("click", open));
+  if (!sec.classList.contains("hidden")) open();
+  try { new MutationObserver(() => { if (!sec.classList.contains("hidden")) open(); }).observe(sec, { attributes: true, attributeFilter: ["class", "style"] }); } catch {}
+})();
