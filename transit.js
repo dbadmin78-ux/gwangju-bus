@@ -13856,3 +13856,88 @@ function zoomDeep(m) {
     mapTapInfo = function (m, ll) { if (m && m.__cad && m.__cad.on) return cadInfo(m, ll); return t0.apply(this, arguments); };
   }
 })();
+
+// ✅ 카카오맵으로 위치 검증 + 장소 찾기 정확도 올리기
+//  - 장소 찾기(길찾기·지도 검색 등)에서 카카오맵 장소 결과를 맨 앞에 두고, 브이월드·국토정보플랫폼 결과는 겹치지 않는 것만 뒤에 보태요
+//  - 지도에서 누른 곳 / 지적 정보 창 아래에 「카카오맵·네이버지도에서 이 위치 확인」 링크
+function kakaoReady() {
+  if (window.kakao && window.kakao.maps && window.kakao.maps.LatLng && window.kakao.maps.services) return Promise.resolve(true);
+  if (window.__kkReadyP) return window.__kkReadyP;
+  window.__kkReadyP = new Promise(res => {
+    if (window.kakao && window.kakao.maps && window.kakao.maps.LatLng) { res(true); return; } // 이미 서비스 없이 불러온 경우: 지도는 그대로 쓰기
+    const s = document.createElement("script");
+    s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${KAKAO_JS_KEY}&autoload=false&libraries=services`;
+    const to = setTimeout(() => res(false), 10000);
+    s.onload = () => { try { kakao.maps.load(() => { clearTimeout(to); res(true); }); } catch { clearTimeout(to); res(false); } };
+    s.onerror = () => { clearTimeout(to); res(false); };
+    document.head.appendChild(s);
+  }).then(ok => { if (!ok) window.__kkReadyP = null; return ok; });
+  return window.__kkReadyP;
+}
+async function kakaoPlaces(q, center) {
+  const c = center && center.lat ? center : { lat: 35.1595, lng: 126.8526 };
+  const key = "kk:" + q + "|" + c.lat.toFixed(2) + "," + c.lng.toFixed(2);
+  try { const v = typeof gjStore !== "undefined" && await gjStore.get(key, 864e5); if (v) return v; } catch {}
+  if (!(await kakaoReady()) || !kakao.maps.services) return [];
+  const ps = new kakao.maps.services.Places();
+  const list = await new Promise(res => {
+    const to = setTimeout(() => res([]), 5000);
+    ps.keywordSearch(q, (d, st) => { clearTimeout(to); res(st === kakao.maps.services.Status.OK ? d : []); }, { location: new kakao.maps.LatLng(c.lat, c.lng), radius: 20000, size: 15 });
+  });
+  let out = list.map(p => ({ id: "kk" + p.id, name: p.place_name, cat: String(p.category_name || "").split(">").pop().trim(), addr: p.road_address_name || p.address_name || "", lat: +p.y, lng: +p.x, src: "kakao", url: p.place_url }));
+  if (!out.length) { // 반경 밖이면 전국에서
+    const all = await new Promise(res => { const to = setTimeout(() => res([]), 5000); ps.keywordSearch(q, (d, st) => { clearTimeout(to); res(st === kakao.maps.services.Status.OK ? d : []); }, { size: 10 }); });
+    out = all.map(p => ({ id: "kk" + p.id, name: p.place_name, cat: String(p.category_name || "").split(">").pop().trim(), addr: p.road_address_name || p.address_name || "", lat: +p.y, lng: +p.x, src: "kakao", url: p.place_url }));
+  }
+  try { if (out.length && typeof gjStore !== "undefined") gjStore.set(key, out); } catch {}
+  return out;
+}
+const verifyLinks = (lat, lng, name) => {
+  const n = encodeURIComponent(name || "선택한 곳");
+  return `<div class="vf-links" style="display:flex;gap:6px;margin-top:8px;font-size:12px">
+    <a href="https://map.kakao.com/link/map/${n},${lat.toFixed(6)},${lng.toFixed(6)}" target="_blank" rel="noopener" style="flex:1;text-align:center;padding:5px;border-radius:8px;background:#fee500;color:#191919;text-decoration:none;font-weight:600">카카오맵에서 확인</a>
+    <a href="https://map.naver.com/p?c=${lng.toFixed(6)},${lat.toFixed(6)},18,0,0,0,dh" target="_blank" rel="noopener" style="flex:1;text-align:center;padding:5px;border-radius:8px;background:#03c75a;color:#fff;text-decoration:none;font-weight:600">네이버지도에서 확인</a></div>`;
+};
+(() => {
+  if (typeof vwSearch === "function") {
+    const s0 = vwSearch;
+    vwSearch = async function (query, center) {
+      const q = String(query || "").trim();
+      const [kk, base] = await Promise.all([q.length >= 2 ? kakaoPlaces(q, center).catch(() => []) : [], Promise.resolve(s0.apply(this, arguments)).catch(() => [])]);
+      if (!kk.length) return base;
+      const norm = s => String(s || "").replace(/\s/g, "");
+      const near = (a, b) => Math.abs(a.lat - b.lat) < 0.003 && Math.abs(a.lng - b.lng) < 0.0035;
+      const list = kk.slice();
+      (base || []).forEach(x => { if (x && x.lat && !list.some(y => near(x, y) && (norm(y.name).includes(norm(x.name)) || norm(x.name).includes(norm(y.name)) || norm(y.addr) === norm(x.addr)))) list.push(x); });
+      return list;
+    };
+  }
+  // 지도에서 누른 곳 정보 창 아래에 검증 링크
+  if (typeof mapTapInfo === "function") {
+    const t0 = mapTapInfo;
+    mapTapInfo = async function (m, ll) {
+      const r = await t0.apply(this, arguments);
+      try {
+        const pop = m && m._popup, el = pop && pop.getElement && pop.getElement();
+        const box = el && el.querySelector(".tap");
+        if (box && !box.querySelector(".vf-links")) {
+          const nm = (box.querySelector(".tap-h") || {}).textContent || "";
+          box.insertAdjacentHTML("beforeend", verifyLinks(ll.lat, ll.lng, nm.replace(/^[^\w가-힣]+/, "").slice(0, 30)));
+          pop.update();
+        }
+      } catch {}
+      return r;
+    };
+  }
+  if (typeof cadInfo === "function") {
+    const c0 = cadInfo;
+    cadInfo = async function (m, ll) {
+      const r = await c0.apply(this, arguments);
+      try {
+        const pop = m && m._popup, el = pop && pop.getElement && pop.getElement(), box = el && el.querySelector(".tap");
+        if (box && !box.querySelector(".vf-links")) { box.insertAdjacentHTML("beforeend", verifyLinks(ll.lat, ll.lng, "선택한 땅")); pop.update(); }
+      } catch {}
+      return r;
+    };
+  }
+})();
