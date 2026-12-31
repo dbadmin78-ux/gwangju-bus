@@ -14728,3 +14728,167 @@ function vwLatestFix(m) {
   const sweep = () => (window.__gjMaps || []).forEach(m => { try { vwLatestFix(m); } catch {} });
   sweep(); setTimeout(sweep, 1500); setTimeout(sweep, 5000);
 })();
+
+// 🏷 지도 이름 바로잡기 + 카카오 이용정책 맞추기
+//  - 모든 지도(확대 15 이상): 지금 보는 곳의 공원·학교·역·주민센터·시장·도서관 이름을 브이월드와 카카오에서 함께 찾아,
+//    같은 자리(약 70m 안)인데 이름이 다르면 지도 위에 「⚠ 실제 이름」 표를 띄워요 (오른쪽 위 🏷 로 켜고 끄기)
+//  - 카카오 장소 결과는 그때그때 화면에만 쓰고 저장하지 않아요 (카카오 정책: 실시간 표시만 가능·저장 불가)
+//  - 그래서 카카오 결과를 저장하던 곳(장소 찾기 1일 저장, 국립공원 주차장 위치 30일 저장)을 고치고, 저장돼 있던 것도 지워요
+const KK_MEM = new Map();
+async function kakaoPlaces(q, center) {
+  const c = center && center.lat ? center : { lat: 35.1595, lng: 126.8526 };
+  const key = q + "|" + c.lat.toFixed(2) + "," + c.lng.toFixed(2), hit = KK_MEM.get(key);
+  if (hit && Date.now() - hit.t < 10 * 60000) return hit.v; // 같은 화면에서 잠깐(10분, 메모리)만
+  if (!(await kakaoReady()) || !kakao.maps.services) return [];
+  const ps = new kakao.maps.services.Places();
+  const run = opt => new Promise(res => { const to = setTimeout(() => res([]), 5000); ps.keywordSearch(q, (d, st) => { clearTimeout(to); res(st === kakao.maps.services.Status.OK ? d : []); }, opt); });
+  let list = await run({ location: new kakao.maps.LatLng(c.lat, c.lng), radius: 20000, size: 15 });
+  if (!list.length) list = await run({ size: 10 });
+  const out = list.map(p => ({ id: "kk" + p.id, name: p.place_name, cat: String(p.category_name || "").split(">").pop().trim(), addr: p.road_address_name || p.address_name || "", lat: +p.y, lng: +p.x, src: "kakao", url: p.place_url }));
+  KK_MEM.set(key, { t: Date.now(), v: out }); if (KK_MEM.size > 200) KK_MEM.delete(KK_MEM.keys().next().value);
+  return out;
+}
+// 국립공원 주차장 위치: 브이월드 주소·장소 검색으로 (브이월드 결과는 저장해도 돼요)
+function vwJsonp2(url, params, ms = 9000) {
+  const k = typeof vworldKey === "function" && vworldKey();
+  if (!k) return Promise.resolve(null);
+  return new Promise(res => {
+    const cb = "__vj" + Math.random().toString(36).slice(2), s = document.createElement("script");
+    const done = v => { clearTimeout(tm); try { delete window[cb]; } catch {} s.remove(); res(v); };
+    const tm = setTimeout(() => done(null), ms);
+    window[cb] = d => done(d && d.response);
+    s.onerror = () => done(null);
+    s.src = url + "?" + new URLSearchParams(Object.assign({ format: "json", key: k, domain: location.hostname, callback: cb }, params));
+    document.head.appendChild(s);
+  });
+}
+async function vwGeocode(addr) {
+  for (const type of ["road", "parcel"]) {
+    const r = await vwJsonp2("https://api.vworld.kr/req/address", { service: "address", request: "getcoord", version: "2.0", crs: "epsg:4326", address: addr, refine: "true", simple: "true", type });
+    if (r && r.status === "OK") return { lat: +r.result.point.y, lng: +r.result.point.x };
+  }
+  return null;
+}
+async function npGeo(x) {
+  const key = "np:vgeo:" + x.recordId;
+  try { const c = typeof gjStore !== "undefined" && await gjStore.get(key, 30 * 864e5); if (c) return c; } catch {}
+  const addr = String(x.address || "").replace(/\s*(일원|일대|부근|인근|주변|외\s*\d*필지).*$/, "").trim();
+  const nm = String(x.parkingName || "").replace(/\s+/g, " ").replace(/\s*(대형|소형|주차장)$/, "").trim();
+  let g = null;
+  if (addr) g = await vwGeocode(addr) || await vwGeocode(addr.replace(/^광주\s/, "광주광역시 ").replace(/^전북\s/, "전북특별자치도 ").replace(/^전남\s/, "전라남도 ").replace(/^경남\s/, "경상남도 ").replace(/^경북\s/, "경상북도 "));
+  // 주소가 넓으면(번지 없음) 브이월드 장소 이름이 더 정확해요
+  const r = await vwJsonp2("https://api.vworld.kr/req/search", { service: "search", request: "search", version: "2.0", crs: "EPSG:4326", query: `${x.parkName} ${nm} 주차장`, type: "place", size: 3 });
+  const it = r && r.status === "OK" && r.result && r.result.items && r.result.items.find(i => /주차/.test(i.title + (i.category || "")));
+  const p = it ? { lat: +it.point.y, lng: +it.point.x } : null;
+  if (p && (!g || (Math.abs(p.lat - g.lat) < 0.014 && Math.abs(p.lng - g.lng) < 0.017))) g = p;
+  if (g) try { if (typeof gjStore !== "undefined") gjStore.set(key, g); } catch {}
+  return g;
+}
+// 예전에 저장된 카카오 결과 지우기 (한 번)
+(() => {
+  try {
+    if (localStorage.getItem("gjbis_kk_purged") === "1") return;
+    const r = indexedDB.open("gjbis-cache", 1);
+    r.onsuccess = () => {
+      try {
+        const st = r.result.transaction("kv", "readwrite").objectStore("kv");
+        st.openCursor().onsuccess = e => { const c = e.target.result; if (!c) { localStorage.setItem("gjbis_kk_purged", "1"); return; } if (/^(kk:|np:geo:)/.test(String(c.key))) c.delete(); c.continue(); };
+      } catch {}
+    };
+  } catch {}
+})();
+
+// ---- 이름 바로잡기 ----
+const NC_WORDS = ["공원", "학교", "역", "행정복지센터", "시장", "도서관"];
+const NC_MEM = new Map();
+const ncCore = s => String(s || "").replace(/\(.*?\)|\[.*?\]/g, "").replace(/\s+/g, "").replace(/(근린공원|어린이공원|소공원|체육공원|공원|초등학교|중학교|고등학교|학교|광역시청|시청|구청|행정복지센터|주민센터|역|시장|도서관|정류장|입구|정문|후문)$/g, "");
+const ncBig = s => { const a = new Set(); for (let i = 0; i < s.length - 1; i++) a.add(s.slice(i, i + 2)); return a; };
+function ncSame(a, b) {
+  const x = ncCore(a), y = ncCore(b);
+  if (!x || !y) return true;
+  if (x.includes(y) || y.includes(x)) return true;
+  const A = ncBig(x), B = ncBig(y); if (!A.size || !B.size) return x[0] === y[0];
+  let n = 0; A.forEach(t => { if (B.has(t)) n++; });
+  return (2 * n) / (A.size + B.size) >= 0.34;
+}
+const ncNear = (a, b, m = 70) => Math.abs(a.lat - b.lat) * 111000 < m && Math.abs(a.lng - b.lng) * 91000 < m;
+async function ncFetch(b) {
+  const key = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map(v => v.toFixed(3)).join(",");
+  const hit = NC_MEM.get(key); if (hit && Date.now() - hit.t < 10 * 60000) return hit.v;
+  const bbox = `${b.getWest().toFixed(5)},${b.getSouth().toFixed(5)},${b.getEast().toFixed(5)},${b.getNorth().toFixed(5)}`;
+  const vwJobs = NC_WORDS.map(w => vwJsonp2("https://api.vworld.kr/req/search", { service: "search", request: "search", version: "2.0", crs: "EPSG:4326", query: w, type: "place", size: 100, bbox })
+    .then(r => ((r && r.status === "OK" && r.result && r.result.items) || []).map(i => ({ name: i.title, cat: i.category || "", lat: +i.point.y, lng: +i.point.x }))).catch(() => []));
+  let kkJobs = [];
+  if (await kakaoReady() && kakao.maps.services) {
+    const ps = new kakao.maps.services.Places(), kb = new kakao.maps.LatLngBounds(new kakao.maps.LatLng(b.getSouth(), b.getWest()), new kakao.maps.LatLng(b.getNorth(), b.getEast()));
+    kkJobs = NC_WORDS.map(w => new Promise(res => { const to = setTimeout(() => res([]), 5000); ps.keywordSearch(w, (d, st) => { clearTimeout(to); res(st === kakao.maps.services.Status.OK ? d.map(p => ({ name: p.place_name, cat: p.category_name, lat: +p.y, lng: +p.x, url: p.place_url })) : []); }, { bounds: kb, size: 15 }); }));
+  }
+  const [vw, kk] = await Promise.all([Promise.all(vwJobs), Promise.all(kkJobs)]).then(([a, c]) => [a.flat(), c.flat()]);
+  const out = [];
+  vw.forEach(v => {
+    if (/경로당|노인정|화장실|주차장|매점|관리사무소|정류장|출입구|입구$/.test(v.name)) return;
+    const near = kk.filter(k => ncNear(v, k));
+    if (!near.length || near.some(k => ncSame(v.name, k.name))) return;
+    // 카카오에서 같은 종류(공원↔공원 등)인 가장 가까운 이름
+    const kind = /공원/.test(v.name + v.cat) ? /공원/ : /학교/.test(v.name + v.cat) ? /학교/ : /역/.test(v.name) ? /역/ : null;
+    const cand = near.filter(k => !kind || kind.test(k.name + k.cat)).sort((a, c) => ((a.lat - v.lat) ** 2 + (a.lng - v.lng) ** 2) - ((c.lat - v.lat) ** 2 + (c.lng - v.lng) ** 2))[0];
+    if (!cand || out.some(o => o.v.name === v.name && ncNear(o.v, v, 30))) return;
+    out.push({ v, k: cand });
+  });
+  NC_MEM.set(key, { t: Date.now(), v: out }); if (NC_MEM.size > 60) NC_MEM.delete(NC_MEM.keys().next().value);
+  return out;
+}
+function ncAttach(m) {
+  if (!m || m.__nc || !m._baseTiles) return;
+  const c = m.getContainer(); if (!c) return;
+  let on = true; try { on = localStorage.getItem("gjbis_namechk") !== "0"; } catch {}
+  const S = m.__nc = { on, layer: L.layerGroup().addTo(m), list: [] };
+  const Ctl = L.Control.extend({ options: { position: "topright" }, onAdd() {
+    const b = L.DomUtil.create("button", "nc-btn"); b.type = "button"; b.title = "지도 이름 바로잡기 (브이월드 ↔ 카카오 비교)";
+    b.innerHTML = `🏷<span class="nc-n"></span>`; L.DomEvent.disableClickPropagation(b);
+    b.onclick = () => { S.on = !S.on; try { localStorage.setItem("gjbis_namechk", S.on ? "1" : "0"); } catch {} paint(); if (S.on) run(); else S.layer.clearLayers(); toast(S.on ? "🏷 이름 바로잡기를 켰어요 (확대 15 이상에서 비교)" : "🏷 이름 바로잡기를 껐어요"); };
+    S.btn = b; return b; } });
+  new Ctl().addTo(m);
+  const toast = t => { try { if (typeof showToast === "function") showToast(t); } catch {} };
+  const paint = () => { if (!S.btn) return; S.btn.classList.toggle("on", S.on); const n = S.btn.querySelector(".nc-n"); n.textContent = S.on && S.list.length ? S.list.length : ""; n.style.display = S.on && S.list.length ? "" : "none"; };
+  let tmr = null, token = 0;
+  const run = async () => {
+    if (!S.on) return;
+    const z = m.getZoom();
+    if (z < 15) { S.layer.clearLayers(); S.list = []; paint(); return; }
+    const my = ++token;
+    let list = [];
+    try { list = await ncFetch(m.getBounds()); } catch {}
+    if (my !== token || !S.on) return;
+    S.list = list; S.layer.clearLayers();
+    list.forEach(({ v, k }) => {
+      L.marker([v.lat, v.lng], { icon: L.divIcon({ className: "nc-pin", html: `<span>⚠ ${esc(k.name)}</span>`, iconSize: null, iconAnchor: [10, 30] }), zIndexOffset: 800 })
+        .bindPopup(`<div class="tap"><div class="tap-h">🏷 이름이 서로 달라요</div>
+          <table style="font-size:13px;border-collapse:collapse"><tr><td style="color:#868e96;padding:2px 10px 2px 0">브이월드 지도</td><td><s>${esc(v.name)}</s></td></tr>
+          <tr><td style="color:#868e96;padding:2px 10px 2px 0">카카오맵</td><td><b style="color:#1864ab">${esc(k.name)}</b></td></tr></table>
+          <div style="font-size:12px;color:#666;margin-top:6px">같은 자리(약 70m 안)에서 이름이 달라요. 바뀐 이름이거나 한쪽 자료가 오래됐을 수 있어요.</div>
+          <div style="display:flex;gap:6px;margin-top:8px;font-size:12px">${k.url ? `<a href="${esc(k.url)}" target="_blank" rel="noopener" style="flex:1;text-align:center;padding:5px;border-radius:8px;background:#fee500;color:#191919;text-decoration:none;font-weight:600">카카오맵에서 보기</a>` : ""}
+          <a href="https://www.vworld.kr" target="_blank" rel="noopener" style="flex:1;text-align:center;padding:5px;border-radius:8px;background:#e7f5ff;color:#1864ab;text-decoration:none;font-weight:600">브이월드 오류 신고</a></div>
+          <div style="font-size:10.5px;color:#aaa;margin-top:4px">브이월드 「품질오류신고 및 확인」에 알리면 다음 지도 갱신 때 고쳐져요</div></div>`, { maxWidth: 300, className: "tap-pop" })
+        .addTo(S.layer);
+    });
+    paint();
+  };
+  m.on("moveend", () => { clearTimeout(tmr); tmr = setTimeout(run, 700); });
+  paint(); setTimeout(run, 1200);
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .nc-btn{position:relative;width:44px;height:44px;border:none;border-radius:12px;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.25);cursor:pointer;font-size:19px;filter:grayscale(1);opacity:.75;}
+  .nc-btn.on{filter:none;opacity:1;}
+  .nc-n{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;border-radius:9px;background:#e8590c;color:#fff;font-size:11px;font-weight:800;line-height:18px;padding:0 4px;box-sizing:border-box;}
+  .nc-pin span{display:inline-block;white-space:nowrap;background:#fff4e6;border:1.5px solid #e8590c;color:#d9480f;border-radius:12px;padding:2px 8px;font-size:12px;font-weight:800;box-shadow:0 1px 4px rgba(0,0,0,.25);transform:translate(-10%,-100%);}
+  @media (max-width:560px){.nc-btn{width:40px;height:40px;}}
+  `;
+  document.head.appendChild(st);
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); setTimeout(() => { try { ncAttach(m); } catch (e) { console.warn("이름 바로잡기", e); } }, 200); return out; };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { ncAttach(m); } catch {} });
+  sweep(); setTimeout(sweep, 1800); setTimeout(sweep, 5400);
+})();
