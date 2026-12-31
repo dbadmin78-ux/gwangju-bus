@@ -14850,7 +14850,7 @@ function ncAttach(m) {
     S.btn = b; return b; } });
   new Ctl().addTo(m);
   const toast = t => { try { if (typeof showToast === "function") showToast(t); } catch {} };
-  const paint = () => { if (!S.btn) return; S.btn.classList.toggle("on", S.on); const n = S.btn.querySelector(".nc-n"); n.textContent = S.on && S.list.length ? S.list.length : ""; n.style.display = S.on && S.list.length ? "" : "none"; };
+  const paint = () => { if (!S.btn) return; S.btn.classList.toggle("on", S.on); const n = S.btn.querySelector(".nc-n"); n.textContent = ""; n.style.display = "none"; };
   let tmr = null, token = 0;
   const run = async () => {
     if (!S.on) return;
@@ -14862,7 +14862,7 @@ function ncAttach(m) {
     if (my !== token || !S.on) return;
     S.list = list; S.layer.clearLayers();
     list.forEach(({ v, k }) => {
-      L.marker([v.lat, v.lng], { icon: L.divIcon({ className: "nc-pin", html: `<span class="${/공원/.test(k.name) ? "pk" : /학교/.test(k.name) ? "sc" : "etc"}">${/공원/.test(k.name) ? "🌳" : /학교/.test(k.name) ? "🏫" : /역/.test(k.name) ? "🚉" : ""}${esc(k.name)}</span>`, iconSize: null, iconAnchor: [0, 0] }), zIndexOffset: 800 })
+      L.marker([v.lat, v.lng], { icon: L.divIcon({ className: "nc-pin", html: `<span class="${/공원/.test(k.name) ? "pk" : /학교/.test(k.name) ? "sc" : "etc"}">${esc(k.name)}</span>`, iconSize: null, iconAnchor: [0, 0] }), zIndexOffset: 800 })
         .bindPopup(`<div class="tap"><div class="tap-h">🏷 이름이 서로 달라요</div>
           <table style="font-size:13px;border-collapse:collapse"><tr><td style="color:#868e96;padding:2px 10px 2px 0">브이월드 지도</td><td><s>${esc(v.name)}</s></td></tr>
           <tr><td style="color:#868e96;padding:2px 10px 2px 0">카카오맵</td><td><b style="color:#1864ab">${esc(k.name)}</b></td></tr></table>
@@ -14883,9 +14883,8 @@ function ncAttach(m) {
   .nc-btn{position:relative;width:44px;height:44px;border:none;border-radius:12px;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.25);cursor:pointer;font-size:19px;filter:grayscale(1);opacity:.75;}
   .nc-btn.on{filter:none;opacity:1;}
   .nc-n{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;border-radius:9px;background:#e8590c;color:#fff;font-size:11px;font-weight:800;line-height:18px;padding:0 4px;box-sizing:border-box;}
-  .nc-pin span{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;transform:translate(-50%,6px);padding:2px 7px;border-radius:9px;background:rgba(255,255,255,.94);box-shadow:0 0 6px 5px rgba(255,255,255,.9);font-size:12.5px;font-weight:700;letter-spacing:-.2px;color:#3b4148;text-shadow:0 0 2px #fff,0 0 2px #fff;cursor:pointer;}
-  .nc-pin span.pk{color:#2f7d32;} .nc-pin span.sc{color:#8a5a00;}
-  .nc-pin span .gi{width:13px;height:13px;color:inherit;}
+  .nc-pin span{display:inline-block;white-space:nowrap;transform:translate(-50%,7px);padding:0 3px;border-radius:3px;background:#fff;box-shadow:0 0 2px 2px #fff;font:700 12px/1.35 "Malgun Gothic","Apple SD Gothic Neo",sans-serif;letter-spacing:-.3px;color:#444;cursor:pointer;}
+  .nc-pin span.pk{color:#3d6b45;} .nc-pin span.sc{color:#6b5a2e;}
   @media (max-width:560px){.nc-btn{width:40px;height:40px;}}
   `;
   document.head.appendChild(st);
