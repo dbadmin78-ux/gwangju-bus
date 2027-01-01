@@ -14885,3 +14885,9 @@ function kkSyncNow(m) {
   const sweep = () => (window.__gjMaps || []).forEach(m => { try { hook(m); } catch {} });
   setInterval(sweep, 1000); setTimeout(sweep, 300);
 })();
+// 카카오 지도일 땐 '날아가듯 이동'(중간 확대 단계가 소수)을 바로 이동으로 — 카카오 지도는 정수 단계만 있어서 이동 중 경로가 어긋나 보였어요 (blk168)
+(() => {
+  const P = L.Map.prototype, f0 = P.flyTo, fb0 = P.flyToBounds;
+  P.flyTo = function (ll, z, o) { if (this.__kk) return this.setView(ll, z == null ? this.getZoom() : Math.round(z), { animate: false }); return f0.apply(this, arguments); };
+  P.flyToBounds = function (b, o) { if (this.__kk) return this.fitBounds(b, Object.assign({}, o, { animate: false })); return fb0.apply(this, arguments); };
+})();
