@@ -15068,7 +15068,9 @@ searchStations = function (rawQuery, limit = 200) {
   if (toks.length > 1) all.filter(s => { const h = stopNorm(s.BUSSTOP_NAME) + "|" + stopNorm(s.NEXT_BUSSTOP); return toks.every(t => h.includes(t)); }).forEach(add);
   // 오타·비슷한 이름
   if (out.length < 3 && q.length >= 2 && !/^\d+$/.test(q)) {
-    all.map(s => [s, dice(q, stopNorm(s.BUSSTOP_NAME))]).filter(x => x[1] >= 0.5).sort((a, b) => b[1] - a[1]).slice(0, 15).forEach(x => add(x[0]));
+    const tk = toks.filter(x => x.length >= 2);
+    all.map(s => { const n = stopNorm(s.BUSSTOP_NAME), hit = tk.length > 1 ? tk.filter(x => n.includes(x)).length / tk.length : 0; return [s, dice(q, n) + 0.6 * hit, hit]; })
+      .filter(x => x[1] >= 0.5).sort((a, b) => b[2] - a[2] || b[1] - a[1]).slice(0, 15).forEach(x => add(x[0]));
   }
   return out.slice(0, limit);
 };
