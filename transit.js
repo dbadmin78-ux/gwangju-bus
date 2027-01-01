@@ -15545,7 +15545,7 @@ function vwnAttach(m) {
     // 잘린 이름(「농성」/「농성어린이공원」)은 온전한 이름만
     items = items.filter(a => a.t === "dong" || !items.some(c => c !== a && c.t !== "dong" && c.name.length > a.name.length && c.name.startsWith(a.name) && Math.abs(c.lat - a.lat) < 0.002 && Math.abs(c.lng - a.lng) < 0.0024));
     const seen = [];
-    const sz = m.getSize(), boxes = [];
+    const sz = m.getSize(), boxes = S.boxes = [];
     lay.clearLayers();
     items.filter(it => z >= VWN_MINZ[it.t] && !(it.t === "dong" && z > 16) && b.contains([it.lat, it.lng]))
       .sort((a, c) => VWN_PRI[a.t] - VWN_PRI[c.t] || (c.fl || 0) - (a.fl || 0))
@@ -15707,4 +15707,89 @@ function vwbAttach(m) {
   setInterval(sweep, 2000); setTimeout(sweep, 2000);
   // 글씨 없는 지도에선 가게 이름을 확대 17부터
   try { VWN_MINZ.shop = 17; } catch {}
+})();
+// 🛣 글씨 없는 지도에 도로명·지번 (blk180) — 브이월드 도로명(LT_L_SPRD)·연속지적도(LP_PA_CBND_BUBUN)
+//  - 큰길 이름 15부터, 「○○번길」 17부터 길 방향을 따라 · 지번(예: 920-28)은 18부터 작은 회색 글씨
+//  - 장소 이름표와 겹치면 지번·도로명을 빼서 깔끔하게 · 이 기기에 7일 보관
+async function vwrCell(key, data) {
+  return vwnCache(`vwr:${data}:${key}`, 7 * 864e5, async () => {
+    const [y, x] = key.split(":").map(Number), S = 0.0025;
+    const r = await areaJsonp({ data, geomFilter: `BOX(${x * S},${y * S},${(x + 1) * S},${(y + 1) * S})`, geometry: "true", size: "1000" });
+    const f = r && r.response && r.response.result && r.response.result.featureCollection;
+    if (!f) return r && r.response && r.response.status === "NOT_FOUND" ? [] : null;
+    if (data === "LT_L_SPRD") {
+      const out = [];
+      f.features.forEach(ft => { const n = ft.properties.rn; if (!n) return; const g = ft.geometry; (g.type === "MultiLineString" ? g.coordinates : [g.coordinates]).forEach(l => out.push({ n, l: l.map(c => [+c[1].toFixed(6), +c[0].toFixed(6)]) })); });
+      return out;
+    }
+    return f.features.map(ft => { const c = vwnCenter(ft.geometry); const p = ft.properties; const no = String(p.bubun || "").replace(/\D.*$/, "") ; return c && { n: `${p.bonbun}${no && no !== "0" ? "-" + no : ""}`, lat: +c[0].toFixed(6), lng: +c[1].toFixed(6) }; }).filter(Boolean);
+  });
+}
+function vwrAttach(m) {
+  if (!m || m.__vwr) return;
+  if (!m.getPane("vwrPane")) { const p = m.createPane("vwrPane"); p.style.zIndex = 440; p.style.pointerEvents = "none"; }
+  const lay = L.layerGroup(); const S = m.__vwr = { lay, seq: 0 };
+  const run = async () => {
+    const my = ++S.seq;
+    const on = typeof NL_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[NL_NAME]) && !m.__kk;
+    const z = m.getZoom();
+    if (!on || z < 15) { lay.clearLayers(); if (m.hasLayer(lay)) m.removeLayer(lay); return; }
+    if (!m.hasLayer(lay)) lay.addTo(m);
+    const b = m.getBounds(), Sz = 0.0025, keys = [];
+    for (let y = Math.floor(b.getSouth() / Sz); y <= Math.floor(b.getNorth() / Sz); y++) for (let x = Math.floor(b.getWest() / Sz); x <= Math.floor(b.getEast() / Sz); x++) keys.push(`${y}:${x}`);
+    if (keys.length > 60) { lay.clearLayers(); return; }
+    const [roads, lots] = await Promise.all([
+      Promise.all(keys.map(k => vwrCell(k, "LT_L_SPRD").catch(() => null))),
+      z >= 18 ? Promise.all(keys.map(k => vwrCell(k, "LP_PA_CBND_BUBUN").catch(() => null))) : Promise.resolve([])
+    ]);
+    if (my !== S.seq) return;
+    // 장소 이름표가 먼저 자리를 잡도록 잠깐 기다려요
+    await new Promise(r => setTimeout(r, 700));
+    if (my !== S.seq) return;
+    lay.clearLayers();
+    const sz = m.getSize(), taken = ((m.__vwn && m.__vwn.boxes) || []).slice();
+    const hit = bx => taken.some(o => !(bx[2] + 2 < o[0] || bx[0] - 2 > o[2] || bx[3] + 1 < o[1] || bx[1] - 1 > o[3]));
+    // 도로명: 이름마다 화면 안에서 가장 긴 곧은 구간 가운데에
+    const best = new Map();
+    roads.flat().filter(Boolean).forEach(({ n, l }) => {
+      const minor = /번길$/.test(n); if (minor && z < 17) return;
+      for (let i = 0; i < l.length - 1; i++) {
+        const a = m.latLngToContainerPoint(l[i]), c = m.latLngToContainerPoint(l[i + 1]);
+        const len = Math.hypot(c.x - a.x, c.y - a.y); if (len < n.length * 11 + 20) continue;
+        const mx = (a.x + c.x) / 2, my2 = (a.y + c.y) / 2;
+        if (mx < 20 || my2 < 20 || mx > sz.x - 20 || my2 > sz.y - 20) continue;
+        const o = best.get(n); if (!o || len > o.len) best.set(n, { len, mx, my: my2, ang: Math.atan2(c.y - a.y, c.x - a.x) * 180 / Math.PI });
+      }
+    });
+    [...best.entries()].sort((p, q) => (/번길$/.test(p[0]) - /번길$/.test(q[0])) || q[1].len - p[1].len).forEach(([n, r]) => {
+      let ang = r.ang; if (ang > 90) ang -= 180; if (ang < -90) ang += 180;
+      const w = n.length * 11 + 8, rad = Math.abs(ang) * Math.PI / 180, hw = (Math.cos(rad) * w + Math.sin(rad) * 14) / 2, hh = (Math.sin(rad) * w + Math.cos(rad) * 14) / 2;
+      const bx = [r.mx - hw, r.my - hh, r.mx + hw, r.my + hh];
+      if (hit(bx)) return; taken.push(bx);
+      const ll = m.containerPointToLatLng([r.mx, r.my]);
+      L.marker(ll, { pane: "vwrPane", interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [w, 14], iconAnchor: [w / 2, 7], html: `<div class="vwr-road${/번길$/.test(n) ? " mi" : ""}" style="transform:rotate(${ang.toFixed(1)}deg)">${esc(n)}</div>` }) }).addTo(lay);
+    });
+    // 지번
+    if (z >= 18) lots.flat().filter(Boolean).forEach(p => {
+      if (!b.contains([p.lat, p.lng])) return;
+      const pt = m.latLngToContainerPoint([p.lat, p.lng]), w = p.n.length * 6.2 + 4;
+      const bx = [pt.x - w / 2, pt.y - 6, pt.x + w / 2, pt.y + 6];
+      if (hit(bx)) return; taken.push(bx);
+      L.marker([p.lat, p.lng], { pane: "vwrPane", interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [w, 12], iconAnchor: [w / 2, 6], html: `<div class="vwr-lot">${esc(p.n)}</div>` }) }).addTo(lay);
+    });
+  };
+  let tmr = null; const later = () => { clearTimeout(tmr); tmr = setTimeout(run, 450); };
+  m.on("moveend zoomend baselayerchange", later);
+  m.on("zoomstart", () => lay.clearLayers());
+  S.run = later; later();
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.vwr-road{white-space:nowrap;text-align:center;font-size:11px;font-weight:700;color:#6b6358;letter-spacing:-.3px;line-height:14px;transform-origin:50% 50%;
+    text-shadow:-1.5px 0 #fff,1.5px 0 #fff,0 -1.5px #fff,0 1.5px #fff,-1px -1px #fff,1px 1px #fff;}
+  .vwr-road.mi{font-weight:600;font-size:10.5px;color:#857d72;}
+  .vwr-lot{white-space:nowrap;text-align:center;font-size:9.5px;color:#a8a29a;line-height:12px;letter-spacing:-.2px;text-shadow:0 0 2px #fff,0 0 2px #fff;}`;
+  document.head.appendChild(st);
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { if (!m.__kk && m._baseTiles) vwrAttach(m); else if (m.__vwr) m.__vwr.run(); } catch (e) { console.warn(e); } });
+  setInterval(sweep, 2000); setTimeout(sweep, 2200);
 })();
