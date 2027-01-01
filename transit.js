@@ -14857,3 +14857,31 @@ function kkAttach(m) {
   });
   setInterval(sweep, 1500); setTimeout(sweep, 500);
 })();
+// 카카오 지도와 경로·표시를 같은 순간에 맞춰요 (blk167)
+//  - 전에는 다음 화면 그리기(한 프레임) 뒤에 카카오 지도를 옮겨서, 확대·축소·이동 순간 경로가 지도에서 떠 보였어요
+//  - 지도가 움직이는 그 즉시 카카오 지도를 같은 단계·같은 가운데로 맞추고, 남는 1px 미만 차이도 카카오 지도 쪽을 살짝 밀어 맞춰요
+function kkSyncNow(m) {
+  const S = m && m.__kk; if (!S || !S.map) return;
+  const km = S.map, z = m.getZoom(), lv = Math.min(14, Math.max(1, 20 - Math.round(z))), ct = m.getCenter();
+  if (km.getLevel() !== lv) km.setLevel(lv, { animate: false });
+  km.setCenter(new kakao.maps.LatLng(ct.lat, ct.lng));
+  const div = S.div || (S.div = m.getContainer().querySelector(".kk-under"));
+  if (!div) return;
+  try {
+    div.style.transform = "";
+    const a = m.latLngToContainerPoint(ct), b = km.getProjection().containerPointFromCoords(new kakao.maps.LatLng(ct.lat, ct.lng));
+    const dx = a.x - b.x, dy = a.y - b.y;
+    if (Math.abs(dx) < 40 && Math.abs(dy) < 40 && (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05)) div.style.transform = `translate(${dx.toFixed(2)}px,${dy.toFixed(2)}px)`;
+  } catch {}
+}
+(() => {
+  const hook = m => {
+    if (!m || !m.__kk || m.__kkNow) return;
+    m.__kkNow = true;
+    const f = () => kkSyncNow(m);
+    m.on("move zoom viewreset zoomend moveend resize", f);
+    f();
+  };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { hook(m); } catch {} });
+  setInterval(sweep, 1000); setTimeout(sweep, 300);
+})();
