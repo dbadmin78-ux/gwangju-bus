@@ -15460,7 +15460,18 @@ function knFallback(m) {
   };
   const sweep = () => {
     if (kkMode() && window.GJ_KAKAO) return;
-    (window.__gjMaps || []).forEach(m => { try { if (!m.__kk) add(m); } catch (e) { console.warn(e); } });
+    (window.__gjMaps || []).forEach(m => {
+      try {
+        if (m.__kk) return;
+        if (!m.__nl) { add(m); m.__nlUntil = Date.now() + 15000; return; }
+        // 처음 15초 안에 다른 코드가 예전 바탕을 다시 켜면 글씨 없는 지도로 다시 맞춰요 (사용자가 직접 고른 경우 제외)
+        let pref = "1"; try { pref = localStorage.getItem(NLK) || "1"; } catch {}
+        const nl = m._baseTiles && m._baseTiles[NL_NAME];
+        if (nl && pref !== "0" && Date.now() < (m.__nlUntil || 0) && !m.hasLayer(nl)) {
+          Object.values(m._baseTiles).forEach(l => { if (l !== nl && m.hasLayer(l)) m.removeLayer(l); }); nl.addTo(m);
+        }
+      } catch (e) { console.warn(e); }
+    });
   };
   setInterval(sweep, 1500); setTimeout(sweep, 2600);
   // 글씨를 줄이는 김에 지도 위 자동 가게 이름표(브이월드·OSM 자료)도 브이월드 모드에서 숨겨요
