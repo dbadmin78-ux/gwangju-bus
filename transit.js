@@ -15588,6 +15588,31 @@ function vwnAttach(m) {
 //  - CARTO 글씨 없는 지도는 이제 키가 필요해서, 같은 방식의 OpenFreeMap(키 없이 무료, OpenStreetMap)에서 글씨 층만 빼서 그려요
 //  - 브이월드 이름표를 못 받으면 브이월드 정밀 지도(글씨 포함)로 돌아가요 · ▤ 목록에서 직접 고른 바탕은 기억해요
 const NL_NAME = "🗺 글씨 없는 지도 + 브이월드 이름";
+
+// 카카오맵처럼 깔끔한 색: 밝은 바탕 · 흰 길(회색 테두리) · 큰길 노란색 · 연두 공원 · 하늘색 물 · 연회색 건물
+function nlKakaoTheme(st) {
+  const P = (id, k, v) => { const l = st.layers.find(x => x.id === id); if (l) { l.paint = l.paint || {}; l.paint[k] = v; } };
+  const each = (re, k, v) => st.layers.filter(l => re.test(l.id)).forEach(l => { l.paint = l.paint || {}; l.paint[k] = v; });
+  P("background", "background-color", "#f5f4f0");
+  P("park", "fill-color", "#d4ebc6"); P("park", "fill-opacity", 1); P("park_outline", "line-opacity", 0);
+  P("landcover_wood", "fill-color", "#d6ebca"); P("landcover_wood", "fill-opacity", 1);
+  P("landcover_grass", "fill-color", "#ddefcf"); P("landcover_grass", "fill-opacity", 1);
+  P("landuse_residential", "fill-color", "#f0eee8"); P("landuse_residential", "fill-opacity", 0.6);
+  P("landuse_school", "fill-color", "#f3ecdc"); P("landuse_hospital", "fill-color", "#f7e4e4"); P("landuse_pitch", "fill-color", "#cfe8c0"); P("landuse_cemetery", "fill-color", "#dcebd2");
+  P("water", "fill-color", "#aad3f4"); each(/^waterway/, "line-color", "#aad3f4");
+  P("building", "fill-color", "#e6e3dd"); P("building", "fill-outline-color", "#d2cec6"); P("building", "fill-opacity", 1);
+  each(/(road|bridge)_(minor|street|link|service_track)$/, "line-color", "#ffffff");
+  each(/(road|bridge)_(minor|street|link|service_track)_casing$/, "line-color", "#dedcd6");
+  each(/(road|bridge)_secondary_tertiary$/, "line-color", "#ffffff");
+  each(/(road|bridge)_secondary_tertiary_casing$/, "line-color", "#cfccc4");
+  each(/(road|bridge)_trunk_primary$/, "line-color", "#ffe39a");
+  each(/(road|bridge)_trunk_primary_casing$/, "line-color", "#e2b55c");
+  each(/(road|bridge)_motorway(_link)?$/, "line-color", "#ffc882");
+  each(/(road|bridge)_motorway(_link)?_casing$/, "line-color", "#dd9a45");
+  each(/path_pedestrian/, "line-color", "#e4e1da");
+  each(/^boundary_3$/, "line-color", "#c9c3d6");
+  return st;
+}
 // 글씨 없는 지도: OpenFreeMap(키 없이 무료, OpenStreetMap) 벡터 지도에서 글씨 층만 빼고 그려요
 let __nlStyle = null, __nlLoading = null;
 function nlLoad() {
@@ -15597,7 +15622,8 @@ function nlLoad() {
   __nlLoading = (async () => {
     try {
       const st = await fetch("https://tiles.openfreemap.org/styles/liberty").then(r => r.json());
-      st.layers = st.layers.filter(l => l.type !== "symbol" && l.type !== "fill-extrusion");
+      st.layers = st.layers.filter(l => l.type !== "symbol" && l.type !== "fill-extrusion" && l.type !== "raster");
+      nlKakaoTheme(st);
       __nlStyle = st;
       if (!window.maplibregl) await js("https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js");
       if (!L.maplibreGL) await js("https://cdn.jsdelivr.net/npm/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js");
@@ -15607,7 +15633,7 @@ function nlLoad() {
   return __nlLoading;
 }
 function nlLayer() {
-  const lay = L.maplibreGL({ style: JSON.parse(JSON.stringify(__nlStyle)), attribution: '&copy; <a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> 기여자', interactive: false });
+  const lay = L.maplibreGL({ style: JSON.parse(JSON.stringify(__nlStyle)), pixelRatio: Math.max(2, window.devicePixelRatio || 1), antialias: true, fadeDuration: 0, attribution: '&copy; <a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> 기여자', interactive: false });
   return lay;
 }
 
