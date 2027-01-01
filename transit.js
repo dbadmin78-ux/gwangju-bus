@@ -15400,3 +15400,33 @@ function vwLatestFix(m) {
   // 브이월드 모드에선 지도 위 자동 가게 이름표(nv-lbl)를 숨겨요 — 지도 그림 글씨와 겹쳐 엉뚱해 보였어요
   const st = document.createElement("style"); st.textContent = `.nv-lbl{display:none !important;}`; document.head.appendChild(st);
 })();
+// 브이월드 모드 이름 다듬기 (blk176)
+//  - 같은 자리(60m 안)에 한두 글자만 다른 이름이 둘 있으면, 바른 낱말(행정복지센터·초등학교·어린이공원 등)로 끝나는 쪽만 남겨요 (예: 「농성2동행동복지센터」 ✕)
+//  - 브이월드 모드의 검색은 브이월드 자료만 (국토지리정보원 바로e맵 결과는 빼요)
+const VW_OK_SUFFIX = /(행정복지센터|주민센터|초등학교|중학교|고등학교|대학교|어린이공원|근린공원|소공원|체육공원|공원|파출소|지구대|경찰서|소방서|119안전센터|우체국|도서관|보건소|보건지소|병원|의원|약국|역|터미널|시장|아파트|교회|성당|사찰|유치원|어린이집)$/;
+function editDist(a, b) { if (Math.abs(a.length - b.length) > 2) return 9; const d = Array.from({ length: a.length + 1 }, (_, i) => [i]); for (let j = 1; j <= b.length; j++) d[0][j] = j; for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return d[a.length][b.length]; }
+function vwTypoFix(list) {
+  if (!Array.isArray(list) || list.length < 2) return list;
+  const nm = x => String(x && x.name || "").replace(/\s+/g, "");
+  const drop = new Set();
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    const a = list[i], b = list[j]; if (!a || !b || !a.lat || !b.lat) continue;
+    const A = nm(a), B = nm(b); if (!A || !B || A === B) continue;
+    if (Math.abs(a.lat - b.lat) > 0.0006 || Math.abs(a.lng - b.lng) > 0.0007) continue;
+    if (editDist(A, B) > 2) continue;
+    const okA = VW_OK_SUFFIX.test(A), okB = VW_OK_SUFFIX.test(B);
+    if (okA && !okB) drop.add(b); else if (okB && !okA) drop.add(a);
+  }
+  return drop.size ? list.filter(x => !drop.has(x)) : list;
+}
+(() => {
+  const s0 = vwSearch;
+  vwSearch = async function () {
+    let r = await s0.apply(this, arguments);
+    if (!Array.isArray(r)) return r;
+    if (!window.GJ_KAKAO) r = r.filter(x => x && x.src !== "ngii" && x.src !== "kakao");
+    return vwTypoFix(r);
+  };
+  const p0 = vwPoiCell;
+  vwPoiCell = async function () { const r = await p0.apply(this, arguments); return Array.isArray(r) ? vwTypoFix(r) : r; };
+})();
