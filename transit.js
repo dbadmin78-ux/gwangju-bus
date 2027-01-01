@@ -14891,59 +14891,143 @@ function kkSyncNow(m) {
   P.flyTo = function (ll, z, o) { if (this.__kk) return this.setView(ll, z == null ? this.getZoom() : Math.round(z), { animate: false }); return f0.apply(this, arguments); };
   P.flyToBounds = function (b, o) { if (this.__kk) return this.fitBounds(b, Object.assign({}, o, { animate: false })); return fb0.apply(this, arguments); };
 })();
-// 🏪 카카오 지도일 때 「주변 편의시설」 위치를 카카오 자료로 (blk169)
-//  - 브이월드·OSM 자리로 찍으면 카카오 지도에 그려진 가게 자리와 어긋나 따로 떠 보였어요 → 같은 카카오 자료로 찍어 정확히 겹치게
-//  - 카카오 결과는 화면에만 쓰고 저장하지 않아요(메모리 10분) · 상세 보기를 켰을 때만 불러와요
-//  - 응급실·병원·약국(국립중앙의료원)·영화관·미용실 등 카카오 분류에 없는 것은 기존 자료 그대로
-const KKP_CAT = [["CE7", "☕", "카페", "cafe", 2], ["CS2", "🏪", "편의점", "conv", 1], ["MT1", "🛒", "마트", "mart", 1], ["OL7", "⛽", "주유소", "gas", 1], ["BK9", "🏦", "은행", "bank", 1], ["AD5", "🛏", "숙박", "motel", 1], ["PK6", "🅿", "주차장", "park", 1], ["FD6", "🍽", "음식점", "food", 3]];
-const KKP_GRPS = new Set(["cafe", "conv", "mart", "gas", "bank", "motel", "hotel", "park", "food", "bar"]);
-const KKP_MEM = new Map();
-const KKP_CTLS = new Set();
-function kkpWanted() {
+// 🏪 카카오 지도일 때 「주변 편의시설 상세 보기」는 카카오 분류·카카오 자료로, 브이월드일 때는 지금 그대로 (blk170)
+//  - 카카오 분류 전부: 음식점·카페·편의점·마트·주유소·주차장·은행·숙박·병원·약국·지하철역·학교·학원·어린이집·문화시설·관광명소·공공기관·중개업소
+//    (+ 🚑 응급진료는 카카오 분류에 없어 국립중앙의료원 자료로 그대로 둬요)
+//  - 고른 분류만 카카오에서 받아요(「전체」는 주요 분류만) · 결과는 화면에만 쓰고 저장하지 않아요(메모리 10분)
+const KKP_GROUPS = { all: "전체", food: "🍽 음식점", cafe: "☕ 카페", conv: "🏪 편의점", mart: "🛒 대형마트", gas: "⛽ 주유소·충전소", park: "🅿 주차장", bank: "🏦 은행", motel: "🛏 숙박", khosp: "🏥 병원", kpharm: "💊 약국", er: "🚑 응급진료", subway: "🚇 지하철역", school: "🏫 학교", academy: "✏️ 학원", kids: "🧸 어린이집·유치원", culture: "🎭 문화시설", tour: "📸 관광명소", public: "🏛 공공기관", realty: "🏠 중개업소" };
+const KKP_CODE = { food: "FD6", cafe: "CE7", conv: "CS2", mart: "MT1", gas: "OL7", park: "PK6", bank: "BK9", motel: "AD5", khosp: "HP8", kpharm: "PM9", subway: "SW8", school: "SC4", academy: "AC5", kids: "PS3", culture: "CT1", tour: "AT4", public: "PO3", realty: "AG2" };
+const KKP_ALL = ["food", "cafe", "conv", "mart", "gas", "park", "bank", "motel", "khosp", "kpharm", "subway"];
+const KKP_COLOR = { khosp: "#be123c", kpharm: "#15803d", subway: "#0f766e", school: "#1d4ed8", academy: "#9333ea", kids: "#db2777", culture: "#7c3aed", tour: "#ea580c", public: "#475569", realty: "#65a30d" };
+Object.assign(POI_COLOR, KKP_COLOR);
+const VW_POI_GROUPS = Object.assign({}, POI_GROUPS);
+const KKP_MEM = new Map(), KKP_CTLS = new Set();
+const kkMode = () => !!(window.GJ_KAKAO && (window.__gjMaps || []).some(m => m.__kk));
+function kkpOnCtls() {
   const list = [...KKP_CTLS];
   [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { if (s && s.poi) list.push(s.poi); });
-  return list.some(c => c && c.on);
+  return [...new Set(list)].filter(c => c && c.on);
 }
-async function kkpCell(key) {
-  const hit = KKP_MEM.get(key); if (hit && Date.now() - hit.t < 10 * 60000) return hit.v;
+async function kkpCode(key, code, pages) {
+  const mk = key + "|" + code + "|" + pages, hit = KKP_MEM.get(mk);
+  if (hit && Date.now() - hit.t < 10 * 60000) return hit.v;
   if (!(await kakaoReady()) || !kakao.maps.services) return null;
   const [y, x] = key.split(":").map(Number);
   const bounds = new kakao.maps.LatLngBounds(new kakao.maps.LatLng(y * POI_CELL, x * POI_CELL), new kakao.maps.LatLng((y + 1) * POI_CELL, (x + 1) * POI_CELL));
-  const ps = new kakao.maps.services.Places(), OK = kakao.maps.services.Status.OK;
-  const one = (code, page) => new Promise(res => { const to = setTimeout(() => res(null), 6000); ps.categorySearch(code, (d, st) => { clearTimeout(to); res(st === OK ? d : st === kakao.maps.services.Status.ZERO_RESULT ? [] : null); }, { bounds, page, size: 15 }); });
-  const jobs = [];
-  KKP_CAT.forEach(([code, ic, nm, grp, pages]) => { for (let p = 1; p <= pages; p++) jobs.push(one(code, p).then(d => d && d.map(v => [v, ic, nm, grp]))); });
-  const res = await Promise.all(jobs);
-  if (res.every(r => r === null)) return null; // 카카오 검색이 안 되면(사용량 초과 등) 기존 자료로
-  const seen = new Set(), out = [];
-  res.filter(Boolean).flat().forEach(([v, ic, nm, grp]) => {
-    if (seen.has(v.id)) return; seen.add(v.id);
-    const cat = String(v.category_name || ""), sub = cat.split(">").pop().trim();
-    let i = ic, n = nm, g = grp;
-    if (g === "food" && /치킨/.test(cat)) { i = "🍗"; n = "치킨"; }
-    if (g === "food" && /술집|호프|주점|요리주점/.test(cat)) { i = "🍺"; n = "술집"; g = "bar"; }
-    if (g === "cafe" && /제과|베이커리|도넛/.test(cat)) { i = "🥐"; n = "빵집"; }
-    if (g === "motel" && /호텔/.test(cat + v.place_name)) { i = "🏨"; n = "호텔"; g = "hotel"; }
-    out.push({ id: "kk" + v.id, lat: +v.y, lng: +v.x, name: v.place_name, ic: i, cat: sub && sub !== n ? `${n} · ${sub}` : n, grp: g, src: "kakao", url: v.place_url, t: { "addr:full": v.road_address_name || v.address_name || "", phone: v.phone || "" } });
-  });
-  KKP_MEM.set(key, { t: Date.now(), v: out }); if (KKP_MEM.size > 80) KKP_MEM.delete(KKP_MEM.keys().next().value);
+  const ps = new kakao.maps.services.Places(), ST = kakao.maps.services.Status;
+  const out = [];
+  for (let p = 1; p <= pages; p++) {
+    const r = await new Promise(res => { const to = setTimeout(() => res(null), 6000); ps.categorySearch(code, (d, st, pg) => { clearTimeout(to); res(st === ST.OK ? { d, more: pg && pg.hasNextPage } : st === ST.ZERO_RESULT ? { d: [], more: false } : null); }, { bounds, page: p, size: 15 }); });
+    if (!r) { if (p === 1) return null; break; }
+    out.push(...r.d); if (!r.more) break;
+  }
+  KKP_MEM.set(mk, { t: Date.now(), v: out }); if (KKP_MEM.size > 300) KKP_MEM.delete(KKP_MEM.keys().next().value);
   return out;
+}
+const KKP_IC = { food: "🍽", cafe: "☕", conv: "🏪", mart: "🛒", gas: "⛽", park: "🅿", bank: "🏦", motel: "🛏", khosp: "🏥", kpharm: "💊", subway: "🚇", school: "🏫", academy: "✏️", kids: "🧸", culture: "🎭", tour: "📸", public: "🏛", realty: "🏠" };
+function kkpItem(v, grp) {
+  const cat = String(v.category_name || ""), sub = cat.split(">").pop().trim();
+  let ic = KKP_IC[grp];
+  if (grp === "food" && /치킨/.test(cat)) ic = "🍗"; else if (grp === "food" && /술집|호프|주점/.test(cat)) ic = "🍺";
+  else if (grp === "cafe" && /제과|베이커리|도넛/.test(cat)) ic = "🥐"; else if (grp === "motel" && /호텔/.test(cat + v.place_name)) ic = "🏨";
+  else if (grp === "gas" && /충전/.test(cat)) ic = "🔌";
+  const nm = KKP_GROUPS[grp].replace(/^\S+\s/, "");
+  return { id: "kk" + v.id, lat: +v.y, lng: +v.x, name: v.place_name, ic, cat: sub && sub !== nm ? `${nm} · ${sub}` : nm, grp, src: "kakao", url: v.place_url, t: { "addr:full": v.road_address_name || v.address_name || "", phone: v.phone || "" } };
 }
 (() => {
   const a0 = attachPoi;
   attachPoi = function () { const c = a0.apply(this, arguments); try { if (c) KKP_CTLS.add(c); } catch {} return c; };
   const f0 = poiFetchCell;
   poiFetchCell = async function (key) {
-    const base = await f0.apply(this, arguments);
-    if (typeof key !== "string" || !window.GJ_KAKAO || !(window.__gjMaps || []).some(m => m.__kk) || !kkpWanted()) {
-      return Array.isArray(base) ? base.filter(p => !String(p.id || "").startsWith("kk") || p.src !== "kakao") : base;
+    if (typeof key !== "string" || !kkMode()) {
+      const base = await f0.apply(this, arguments);
+      return Array.isArray(base) ? base.filter(p => p && p.src !== "kakao") : base;
     }
-    let kk = null; try { kk = await kkpCell(key); } catch {}
-    const rest = (Array.isArray(base) ? base : []).filter(p => p && p.src !== "kakao");
-    if (!kk) return rest;
-    return [...rest.filter(p => !KKP_GRPS.has(p.grp)), ...kk];
+    // 카카오 지도: 켜 둔 분류만 카카오에서
+    const want = new Set();
+    kkpOnCtls().forEach(c => { if (c.grp === "all") KKP_ALL.forEach(g => want.add(g)); else if (KKP_CODE[c.grp]) want.add(c.grp); });
+    if (!want.size) return [];
+    const res = await Promise.all([...want].map(g => kkpCode(key, KKP_CODE[g], g === "food" ? 3 : 2).then(d => d && d.map(v => kkpItem(v, g)))));
+    if (res.every(r => r === null)) { // 카카오 검색이 안 되면(사용량 초과 등) 기존 자료로
+      const base = await f0.apply(this, arguments);
+      return Array.isArray(base) ? base.filter(p => p && p.src !== "kakao") : base;
+    }
+    const seen = new Set();
+    return res.filter(Boolean).flat().filter(p => !seen.has(p.id) && seen.add(p.id));
   };
-  // 카카오 ↔ 브이월드가 바뀌면 메모리의 편의시설 목록을 비워 다시 받게 해요
+  // 카카오 ↔ 브이월드에 따라 분류 목록을 바꿔요
   let was = null;
-  setInterval(() => { const now = !!(window.GJ_KAKAO && (window.__gjMaps || []).some(m => m.__kk)); if (was !== null && was !== now) { try { poiCache.clear(); } catch {} } was = now; }, 2000);
+  const apply = () => {
+    const now = kkMode();
+    if (was === now) return;
+    const G = now ? KKP_GROUPS : VW_POI_GROUPS;
+    Object.keys(POI_GROUPS).forEach(k => delete POI_GROUPS[k]); Object.assign(POI_GROUPS, G);
+    try { poiCache.clear(); } catch {}
+    const ctls = new Set([...KKP_CTLS]);
+    [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { if (s && s.poi) ctls.add(s.poi); });
+    ctls.forEach(c => { try { if (!POI_GROUPS[c.grp]) c.grp = "all"; c.last = null; c.paintBar && c.paintBar(); } catch {} });
+    was = now;
+  };
+  apply(); setInterval(apply, 1500);
+  // 카카오 분류를 새로 고르면 그 분류를 바로 받아요 (분류 막대 클릭 뒤 목록 갱신)
+  document.addEventListener("click", e => {
+    const b = e.target.closest && e.target.closest("[data-barg],[data-poig]"); if (!b || !kkMode()) return;
+    setTimeout(() => { kkpOnCtls().forEach(c => { c.last = null; }); (window.__gjMaps || []).forEach(m => { try { m.fire("moveend"); } catch {} }); }, 60);
+  }, true);
+})();
+
+// 🧰 카카오 지도일 때 지도 왼쪽 메뉴를 카카오 지도 기능으로 (blk170)
+//  - 카카오: 전체화면·크게·로드뷰·교통정보·스카이뷰·지적편집도·자전거길·지형도 + CCTV·유가·화장실·와이파이
+//  - 브이월드: 지금 메뉴 그대로 (거리뷰·교통·3D·저장·지적)
+Object.assign(MT_ICON, {
+  kroad: '<path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/>',
+  ktraffic: '<rect x="7" y="2.5" width="10" height="19" rx="3"/><circle cx="12" cy="7.2" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="16.8" r="1.6"/>',
+  ksky: '<path d="m13.5 6.5-3.148-3.148a1.205 1.205 0 0 0-1.704 0L6.352 5.648a1.205 1.205 0 0 0 0 1.704L9.5 10.5"/><path d="M16.5 7.5 19 5"/><path d="m17.5 10.5 3.148 3.148a1.205 1.205 0 0 1 0 1.704l-2.296 2.296a1.205 1.205 0 0 1-1.704 0L13.5 14.5"/><path d="M9 21a6 6 0 0 0-6-6"/><path d="M9.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l4.296-4.296a1.205 1.205 0 0 0 0-1.704l-2.296-2.296a1.205 1.205 0 0 0-1.704 0z"/>',
+  kdist: '<path d="m12 8 6-3-6-3v10"/><path d="m8 11.99-5.5 3.14a1 1 0 0 0 0 1.74l8.5 4.86a2 2 0 0 0 2 0l8.5-4.86a1 1 0 0 0 0-1.74L16 12"/><path d="m6.49 12.85 11.02 6.3"/><path d="M17.51 12.85 6.5 19.15"/>',
+  kbike: '<circle cx="5.5" cy="16.5" r="3.5"/><circle cx="18.5" cy="16.5" r="3.5"/><path d="M5.5 16.5 9 9h6l3.5 7.5M9 9l3 7.5 3-7.5M8 6h3M15 9l-1-3h2.5"/>',
+  kterrain: '<path d="M9.895 2.553a1 1 0 0 0-1.777-.021l-.061.135-6 17A1 1 0 0 0 3 21h18a1 1 0 0 0 .942-1.336l-5-14a1 1 0 0 0-1.717-.296l-1.208 1.993a1 1 0 0 1-1.752-.067z"/>'
+});
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.kk-on .mt-bar .mt-vw{display:none !important;} .mt-bar .mt-kk{display:none;} .kk-on .mt-bar .mt-kk{display:flex;}
+  .mt-bar{max-height:calc(100% - 20px);overflow-y:auto;scrollbar-width:none;} .mt-bar::-webkit-scrollbar{display:none;}`;
+  document.head.appendChild(st);
+  const VW_LABELS = /^(거리뷰|교통|3D|저장|지적)$/;
+  const build = m => {
+    if (!m || !m.__kk || m.__kkMenu) return;
+    const bar = m.getContainer().querySelector(".mt-bar"); if (!bar) return;
+    const btns = [...bar.querySelectorAll(".mt-btn")];
+    const lbl = b => (b.querySelector("span") ? b.querySelector("span").textContent : b.textContent).trim();
+    const vwBtns = btns.filter(b => VW_LABELS.test(lbl(b)));
+    if (!btns.some(b => lbl(b) === "크게")) return;
+    m.__kkMenu = true;
+    vwBtns.forEach(b => b.classList.add("mt-vw"));
+    const photo = btns.find(b => lbl(b) === "거리뷰");
+    const S = m.__kk, p = kkPref();
+    const anchor = btns.find(b => lbl(b) === "크게");
+    const items = [
+      ["kroad", "로드뷰", "카카오 로드뷰: 파란 길을 누르면 그 자리 거리 사진이 열려요", () => S.ov.has("ROADVIEW"), on => { S.setOv("ROADVIEW", on); m._photoMode = on; m.getContainer().style.cursor = on ? "crosshair" : ""; if (photo) photo.classList.toggle("on", on); if (on) L.popup().setLatLng(m.getCenter()).setContent("📷 파란 길 위를 누르면 그 자리 거리 사진(로드뷰)을 볼 수 있어요").openOn(m); else m.closePopup(); }],
+      ["ktraffic", "교통정보", "카카오 실시간 교통정보", () => S.ov.has("TRAFFIC"), on => S.setOv("TRAFFIC", on)],
+      ["ksky", "스카이뷰", "카카오 스카이뷰(항공 사진 + 이름)", () => (kkPref().type || "road") !== "road", on => { S.setType(on ? "hybrid" : "road"); const q = kkPref(); q.type = on ? "hybrid" : "road"; kkSavePref(q); }],
+      ["kdist", "지적편집도", "카카오 지적편집도(땅 경계·용도지역)", () => S.ov.has("USE_DISTRICT"), on => S.setOv("USE_DISTRICT", on)],
+      ["kbike", "자전거길", "카카오 자전거 도로", () => S.ov.has("BICYCLE"), on => S.setOv("BICYCLE", on)],
+      ["kterrain", "지형도", "카카오 지형도(산·높낮이)", () => S.ov.has("TERRAIN"), on => S.setOv("TERRAIN", on)]
+    ];
+    m.on("click", () => setTimeout(() => { if (S.ov.has("ROADVIEW")) { m._photoMode = true; m.getContainer().style.cursor = "crosshair"; } }, 30));
+    let after = anchor;
+    items.forEach(([ic, label, title, isOn, set]) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "mt-btn mt-kk"; b.title = title;
+      b.innerHTML = `${mtSvg(ic)}<span>${label}</span>`;
+      b.classList.toggle("on", !!isOn());
+      L.DomEvent.on(b, "click", e => {
+        L.DomEvent.stop(e);
+        const on = !isOn(); set(on); b.classList.toggle("on", on);
+        if (ic !== "ksky") { const q = kkPref(); q.ov = [...S.ov].filter(k => k !== "ROADVIEW"); kkSavePref(q); }
+      });
+      after.after(b); after = b;
+    });
+  };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { build(m); } catch (e) { console.warn(e); } });
+  setInterval(sweep, 1200); setTimeout(sweep, 400);
 })();
