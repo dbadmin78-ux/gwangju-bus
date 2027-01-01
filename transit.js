@@ -15515,7 +15515,7 @@ function vwnAttach(m) {
   const lay = L.layerGroup(); const S = m.__vwn = { lay, seq: 0 };
   const run = async () => {
     const my = ++S.seq;
-    const onVw = !m.__kk && !window.GJ_KAKAO && m._baseTiles && Object.entries(m._baseTiles).some(([n, l]) => m.hasLayer(l) && /정밀|회색|어두운|기본|위성/.test(n));
+    const onVw = !m.__kk && !window.GJ_KAKAO && m._baseTiles && Object.entries(m._baseTiles).some(([n, l]) => m.hasLayer(l) && /정밀|회색|어두운|기본|위성|글씨 없는/.test(n));
     if (!onVw) { lay.clearLayers(); if (m.hasLayer(lay)) m.removeLayer(lay); return; }
     if (!m.hasLayer(lay)) lay.addTo(m);
     const z = m.getZoom(); if (z < 13) { lay.clearLayers(); return; }
@@ -15529,6 +15529,10 @@ function vwnAttach(m) {
     if (z >= 18) big.slice(0, 6).forEach(k => jobs.push(Promise.resolve(poiCache.get(k) instanceof Array ? poiCache.get(k) : poiFetchCell(k)).then(v => (v || []).filter(p => p && p.name && p.src !== "kakao").map(p => ({ t: "shop", ic: p.ic || "•", name: p.name, lat: p.lat, lng: p.lng }))).catch(() => [])));
     const parts = await Promise.all(jobs.map(j => Promise.resolve(j).catch(() => null)));
     if (my !== S.seq) return;
+    if (jobs.length && parts.every(p => p === null) && typeof NL_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[NL_NAME])) {
+      // 브이월드 이름을 못 받으면 글씨 있는 정밀 지도로
+      m.__nlFail = true; m.removeLayer(m._baseTiles[NL_NAME]); (m._baseTiles["🗺 정밀 지도"] || m._baseTiles["🗺 기본 지도"]).addTo(m); lay.clearLayers(); return;
+    }
     let items = parts.flat().filter(Boolean);
     // 동은 칸마다 나뉘어 와서 이름별로 하나
     const dong = new Map(); items = items.filter(it => { if (it.t !== "dong") return true; if (!dong.has(it.name)) dong.set(it.name, it); return false; });
@@ -15573,4 +15577,57 @@ function vwnAttach(m) {
   document.head.appendChild(st);
   const sweep = () => (window.__gjMaps || []).forEach(m => { try { if (!m.__kk && m._baseTiles) vwnAttach(m); else if (m.__vwn) m.__vwn.run(); } catch (e) { console.warn(e); } });
   setInterval(sweep, 2000); setTimeout(sweep, 1500);
+})();
+
+// 🗺 브이월드 모드 바탕: 글씨 없는 지도 + 브이월드 이름표 (blk178)
+//  - 지도 그림의 (옛) 글씨를 빼고, 브이월드 공간정보 이름표만 올려 카카오맵처럼 보이게
+//  - CARTO 글씨 없는 지도는 이제 키가 필요해서, 같은 방식의 OpenFreeMap(키 없이 무료, OpenStreetMap)에서 글씨 층만 빼서 그려요
+//  - 브이월드 이름표를 못 받으면 브이월드 정밀 지도(글씨 포함)로 돌아가요 · ▤ 목록에서 직접 고른 바탕은 기억해요
+const NL_NAME = "🗺 글씨 없는 지도 + 브이월드 이름";
+// 글씨 없는 지도: OpenFreeMap(키 없이 무료, OpenStreetMap) 벡터 지도에서 글씨 층만 빼고 그려요
+let __nlStyle = null, __nlLoading = null;
+function nlLoad() {
+  if (__nlLoading) return __nlLoading;
+  const js = src => new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
+  const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css"; document.head.appendChild(css);
+  __nlLoading = (async () => {
+    try {
+      const st = await fetch("https://tiles.openfreemap.org/styles/liberty").then(r => r.json());
+      st.layers = st.layers.filter(l => l.type !== "symbol" && l.type !== "fill-extrusion");
+      __nlStyle = st;
+      if (!window.maplibregl) await js("https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js");
+      if (!L.maplibreGL) await js("https://cdn.jsdelivr.net/npm/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js");
+      window.__nlReady = !!(window.maplibregl && L.maplibreGL);
+    } catch (e) { console.warn("글씨 없는 지도를 불러오지 못했어요", e); window.__nlReady = false; }
+  })();
+  return __nlLoading;
+}
+function nlLayer() {
+  const lay = L.maplibreGL({ style: JSON.parse(JSON.stringify(__nlStyle)), attribution: '&copy; <a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> 기여자', interactive: false });
+  return lay;
+}
+
+(() => {
+  const NLK = "gjbis_vw_nl3";
+  const add = m => {
+    if (!m || m.__nl || !m._baseTiles || m.__kk) return;
+    m.__nl = true; m.__nlUntil = Date.now() + 15000;
+    const nl = nlLayer();
+    m._baseTiles[NL_NAME] = nl;
+    try { if (m.__layersCtl) m.__layersCtl.addBaseLayer(nl, NL_NAME); } catch {}
+    try { const box = m.__layersCtl && m.__layersCtl.getContainer(); if (box) box.addEventListener("change", () => setTimeout(() => { try { localStorage.setItem(NLK, m.hasLayer(nl) ? "1" : "0"); } catch {} }, 0)); } catch {}
+  };
+  const useNl = m => {
+    let pref = "1"; try { pref = localStorage.getItem(NLK) || "1"; } catch {}
+    const nl = m._baseTiles && m._baseTiles[NL_NAME];
+    if (!nl || pref === "0" || m.__nlFail || Date.now() > (m.__nlUntil || 0) || m.hasLayer(nl)) return;
+    Object.values(m._baseTiles).forEach(l => { if (l !== nl && m.hasLayer(l)) m.removeLayer(l); }); nl.addTo(m);
+  };
+  const sweep = () => {
+    if (window.GJ_KAKAO) return;
+    if (!window.__nlReady) { nlLoad(); return; }
+    (window.__gjMaps || []).forEach(m => { try { if (m.__kk) return; add(m); useNl(m); } catch (e) { console.warn(e); } });
+  };
+  setInterval(sweep, 1500); setTimeout(sweep, 2600);
+  try { if (/글씨 없는 지도/.test(localStorage.getItem("gjbis_basemap2") || "")) localStorage.setItem("gjbis_basemap2", "🗺 정밀 지도"); } catch {}
 })();
