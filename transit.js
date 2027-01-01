@@ -959,9 +959,10 @@ function addBaseLayers(m) {
     const watch = lay => (lay.eachLayer ? lay.eachLayer(watch) : lay.on && (lay.on("tileerror", () => { bad++; check(); }), lay.on("tileload", () => ok++)));
     const check = () => {
       if (warned || bad < 6 || ok > bad) return;
+      if (m.__kk || (window.GJ_KAKAO && window.kakao)) return; // 카카오 지도일 땐 브이월드를 일부러 안 불러와요
       warned = true;
       const box = L.control({ position: "topleft" });
-      box.onAdd = () => { const d = L.DomUtil.create("div"); d.style.cssText = "background:#fff7ed;border:1px solid #f97316;border-radius:8px;padding:6px 8px;font-size:12px;max-width:230px;"; d.innerHTML = "⚠️ 브이월드 지도를 불러오지 못했어요. 키가 맞는지, 브이월드에 <b>dbadmin78-ux.github.io</b> 주소를 등록했는지 확인해 주세요. 오른쪽 위 ▤에서 「기본 지도」로 바꿀 수 있어요."; return d; };
+      box.onAdd = () => { const d = L.DomUtil.create("div"); d.style.cssText = "background:#fff7ed;border:1px solid #f97316;border-radius:8px;padding:6px 8px;font-size:12px;max-width:230px;"; d.className = "gj-vw-warn"; d.innerHTML = "⚠️ 브이월드 지도를 불러오지 못했어요. 키가 맞는지, 브이월드에 <b>dbadmin78-ux.github.io</b> 주소를 등록했는지 확인해 주세요. 오른쪽 위 ▤에서 「기본 지도」로 바꿀 수 있어요."; return d; };
       box.addTo(m);
     };
     Object.values(t).forEach(watch);
@@ -10511,6 +10512,7 @@ function vwGuard(m) {
   const check = () => {
     const n = now(); errs = errs.filter(x => n - x < 10000); loads = loads.filter(x => n - x < 10000);
     if (switched || errs.length < 6 || loads.length) return;
+    if (m.__kk || (window.GJ_KAKAO && window.kakao)) { errs = []; return; } // 카카오 지도일 땐 무시
     const cur = Object.entries(t).find(([nm, l]) => nm !== "🗺 기본 지도" && m.hasLayer(l));
     if (!cur) return;
     switched = true;
@@ -10519,7 +10521,7 @@ function vwGuard(m) {
     box.onAdd = () => {
       const d = L.DomUtil.create("div");
       d.style.cssText = "background:#fff7ed;border:1px solid #f97316;border-radius:8px;padding:6px 8px;font-size:12px;max-width:230px;line-height:1.4;box-shadow:0 1px 4px rgba(0,0,0,.2);";
-      d.innerHTML = `정밀 지도(브이월드) 서버가 지금 응답하지 않아 <b>기본 지도</b>로 바꿨어요. 오른쪽 위 지도 버튼에서 다시 고를 수 있어요. <a href="#" style="margin-left:4px;">닫기</a>`;
+      d.className = "gj-vw-warn"; d.innerHTML = `정밀 지도(브이월드) 서버가 지금 응답하지 않아 <b>기본 지도</b>로 바꿨어요. 오른쪽 위 지도 버튼에서 다시 고를 수 있어요. <a href="#" style="margin-left:4px;">닫기</a>`;
       L.DomEvent.on(d.querySelector("a"), "click", e => { L.DomEvent.stop(e); m.removeControl(box); });
       return d;
     };
@@ -14840,3 +14842,6 @@ function kkAttach(m) {
   document.addEventListener("visibilitychange", () => { if (!document.hidden && !window.GJ_KAKAO && Date.now() - (window.__kkLastTry || 0) > 30 * 60000) { window.__kkLastTry = Date.now(); retry(); } });
   window.__kkLastTry = Date.now();
 })();
+
+// 카카오 지도 위에는 브이월드 안내문을 띄우지 않아요 (blk165)
+(() => { const st = document.createElement("style"); st.textContent = `.kk-on .gj-vw-warn{display:none !important;}`; document.head.appendChild(st); })();
