@@ -15031,3 +15031,262 @@ Object.assign(MT_ICON, {
   const sweep = () => (window.__gjMaps || []).forEach(m => { try { build(m); } catch (e) { console.warn(e); } });
   setInterval(sweep, 1200); setTimeout(sweep, 400);
 })();
+
+// ⭐ 자주 찾는 버스·정류장 (내가 고른 것) + 더 편한 정류장 검색 (blk171)
+//  - 🔍 버스·정류장 검색 첫 화면에 내가 고른 버스·정류장이 칩으로 나와요 → 누르면 번호 검색 없이 바로 위치·도착 정보
+//  - 추가: 검색 결과·상세 화면의 ☆ 버튼, 또는 칩 줄의 「＋ 추가」 · 삭제: 「편집」 → ✕ (순서 바꾸기 ◀)
+//  - 「⏱ 정류장 도착 정보」 탭에도 자주 찾는 정류장 칩과 ☆ 버튼
+//  - 정류장 검색: 띄어쓰기·「정류장/정류소」 무시, 초성(ㄱㅈㅅㅈㅇ), 여러 단어(송정 역), 정류장 번호, 오타도 비슷한 이름으로 찾아요 · 최근 본 정류장 5곳
+const FAV_KEY = { bus: "gjbis_fav_bus", stop: "gjbis_fav_stop" }, RECENT_STOP_KEY = "gjbis_recent_stop";
+const favGet = k => { try { return JSON.parse(localStorage.getItem(FAV_KEY[k]) || "[]").map(String); } catch { return []; } };
+const favSet = (k, a) => { try { localStorage.setItem(FAV_KEY[k], JSON.stringify([...new Set(a.map(String))].slice(0, 30))); } catch {} favRenderAll(); };
+const favHas = (k, id) => favGet(k).includes(String(id));
+const favToggle = (k, id) => { const a = favGet(k); id = String(id); favSet(k, a.includes(id) ? a.filter(x => x !== id) : [...a, id]); };
+const favLine = id => (state.lines || []).find(l => String(l.LINE_ID) === String(id));
+const favStop = id => state.stationById && state.stationById.get(String(id));
+const favEdit = { bus: false, stop: false };
+
+// ---- 정류장 검색: 초성·여러 단어·오타 ----
+const HG_CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+const hgCho = s => String(s || "").replace(/[가-힣]/g, c => HG_CHO[Math.floor((c.charCodeAt(0) - 0xac00) / 588)]);
+const stopNorm = s => String(s || "").toLowerCase().replace(/\s+/g, "").replace(/(버스)?(정류장|정류소)$/, "").replace(/[()·.,\-]/g, "");
+const bigr = s => { const a = []; for (let i = 0; i < s.length - 1; i++) a.push(s.slice(i, i + 2)); return a; };
+const dice = (a, b) => { if (!a || !b) return 0; if (a.length < 2 || b.length < 2) return a === b ? 1 : 0; const A = bigr(a), B = bigr(b).slice(); let n = 0; A.forEach(x => { const i = B.indexOf(x); if (i >= 0) { n++; B.splice(i, 1); } }); return 2 * n / (A.length + bigr(b).length); };
+const searchStations0 = searchStations;
+searchStations = function (rawQuery, limit = 200) {
+  const raw = String(rawQuery || "").trim();
+  if (!raw) return searchStations0(raw, limit);
+  const all = state.stations || [];
+  const out = [], seen = new Set(), add = s => { const k = String(s.BUSSTOP_ID); if (!seen.has(k)) { seen.add(k); out.push(s); } };
+  searchStations0(raw, limit).forEach(add);
+  const q = stopNorm(raw);
+  if (q && q !== raw.toLowerCase().replace(/\s+/g, "")) searchStations0(q, limit).forEach(add);
+  // 초성
+  if (/^[ㄱ-ㅎ\s]+$/.test(raw)) { const c = raw.replace(/\s+/g, ""); all.filter(s => hgCho(stopNorm(s.BUSSTOP_NAME)).includes(c)).sort((a, b) => hgCho(stopNorm(a.BUSSTOP_NAME)).indexOf(c) - hgCho(stopNorm(b.BUSSTOP_NAME)).indexOf(c)).forEach(add); }
+  // 여러 단어: 모두 들어간 이름 (다음 정류장 이름도 함께 봐요)
+  const toks = raw.split(/\s+/).map(stopNorm).filter(Boolean);
+  if (toks.length > 1) all.filter(s => { const h = stopNorm(s.BUSSTOP_NAME) + "|" + stopNorm(s.NEXT_BUSSTOP); return toks.every(t => h.includes(t)); }).forEach(add);
+  // 오타·비슷한 이름
+  if (out.length < 3 && q.length >= 2 && !/^\d+$/.test(q)) {
+    all.map(s => [s, dice(q, stopNorm(s.BUSSTOP_NAME))]).filter(x => x[1] >= 0.5).sort((a, b) => b[1] - a[1]).slice(0, 15).forEach(x => add(x[0]));
+  }
+  return out.slice(0, limit);
+};
+// 자동완성(버스·정류장 입력칸): 정류장은 똑똑한 검색 결과를 그대로
+const busAcList0 = busAcList;
+busAcList = function (q, opt) {
+  const raw = String(q || "").trim();
+  if (!raw || !opt.stops) return busAcList0(q, opt);
+  const out = opt.lines ? busAcList0(q, Object.assign({}, opt, { stops: false })) : [];
+  searchStations(raw, 40).slice(0, opt.lines ? 7 : 10).forEach(s => out.push({ kind: "stop", s }));
+  return out;
+};
+// 🔍 검색 결과의 정류장도 똑똑한 검색으로 (결과 카드마다 ☆)
+const easySearch0 = easySearch;
+easySearch = function () {
+  easySearch0.apply(this, arguments);
+  const raw = $("easyQuery").value.trim(), box = $("easyResults");
+  if (!raw) { favRenderAll(); return; }
+  const stops = searchStations(raw, 12);
+  const have = new Set([...box.querySelectorAll("[data-stop]")].map(b => b.dataset.stop));
+  if (stops.length && stops.some(s => !have.has(String(s.BUSSTOP_ID)))) {
+    const html = `<div class="easy-section">🚏 정류장 (${stops.length})</div>` + stops.map(s => `
+      <button class="easy-card" data-stop="${esc(s.BUSSTOP_ID)}">
+        <span><strong style="font-size:17px;">${easyStopName(s)}</strong><br>
+          <span class="muted" style="font-size:12px;">정류장 번호 ${esc(s.ARS_ID || "-")}</span></span>
+        <span class="go">›</span>
+      </button>`).join("");
+    const sec = [...box.querySelectorAll(".easy-section")].find(x => /정류장/.test(x.textContent));
+    if (sec) { let n = sec.nextElementSibling; while (n && !n.classList.contains("easy-section")) { const nx = n.nextElementSibling; n.remove(); n = nx; } sec.remove(); }
+    const p = box.querySelector("p.muted"); if (p && !box.querySelector("[data-line]")) p.remove();
+    box.insertAdjacentHTML("beforeend", html);
+  }
+  favStarCards();
+};
+function favStarCards() {
+  document.querySelectorAll("#easyResults .easy-card").forEach(c => {
+    const k = c.dataset.line ? "bus" : c.dataset.stop ? "stop" : null; if (!k) return;
+    const id = c.dataset.line || c.dataset.stop;
+    let s = c.querySelector(".fav-star");
+    if (!s) { s = document.createElement("span"); s.className = "fav-star"; s.dataset.fk = k; s.dataset.fid = id; c.insertBefore(s, c.querySelector(".go")); }
+    const on = favHas(k, id); s.textContent = on ? "★" : "☆"; s.classList.toggle("on", on); s.title = on ? "자주 찾는 목록에서 빼기" : "자주 찾는 목록에 넣기";
+  });
+}
+// 최근 본 정류장
+function recentStops() { try { return JSON.parse(localStorage.getItem(RECENT_STOP_KEY) || "[]").map(String); } catch { return []; } }
+function recentStopAdd(id) { if (!id) return; try { const a = [String(id), ...recentStops().filter(x => x !== String(id))].slice(0, 5); localStorage.setItem(RECENT_STOP_KEY, JSON.stringify(a)); } catch {} }
+
+// ---- 칩 그리기 ----
+const lineChipName = l => `${l.LINE_NAME}번`;
+const stopChipName = s => s.BUSSTOP_NAME;
+const stopChipSub = s => s.NEXT_BUSSTOP ? `${s.NEXT_BUSSTOP} 방면` : (s.ARS_ID ? `번호 ${s.ARS_ID}` : "");
+function favSectionHtml(k, where) {
+  const ids = favGet(k), ed = favEdit[k];
+  const items = ids.map(id => [id, k === "bus" ? favLine(id) : favStop(id)]).filter(x => x[1]);
+  const title = k === "bus" ? "⭐ 자주 찾는 버스" : "⭐ 자주 찾는 정류장";
+  const chips = items.map(([id, o], i) => {
+    const c = k === "bus" ? ((typeof NV_KIND_COLOR !== "undefined" && NV_KIND_COLOR[String(o.LINE_KIND)]) || "#1f6feb") : "#f97316";
+    const label = k === "bus" ? `<b style="color:${c}">🚌 ${esc(lineChipName(o))}</b><small>${esc(o.DIR_UP_NAME || "")}↔${esc(o.DIR_DOWN_NAME || "")}</small>` : `<b>🚏 ${esc(stopChipName(o))}</b><small>${esc(stopChipSub(o))}</small>`;
+    return `<span class="fav-chip${ed ? " ed" : ""}" data-fopen="${k}:${esc(id)}" data-where="${where}">${ed && i ? `<i data-fmove="${k}:${esc(id)}" title="앞으로">◀</i>` : ""}<span class="fc-t">${label}</span>${ed ? `<i data-fdel="${k}:${esc(id)}" title="삭제">✕</i>` : ""}</span>`;
+  }).join("");
+  const empty = !items.length ? `<span class="muted fav-empty">${k === "bus" ? "검색 결과나 버스 화면의 ☆를 누르거나 「＋ 추가」로 넣어 두면, 번호를 찾지 않고 바로 볼 수 있어요." : "정류장 화면의 ☆나 「＋ 추가」로 넣어 두면 바로 도착 정보를 볼 수 있어요."}</span>` : "";
+  return `<div class="fav-sec" data-fsec="${k}">
+    <div class="fav-head"><span>${title}</span>${items.length ? `<button type="button" class="fav-tbtn" data-fedit="${k}">${ed ? "완료" : "편집"}</button>` : ""}</div>
+    <div class="fav-row">${chips}${empty}<span class="fav-chip add" data-fadd="${k}" data-where="${where}">＋ 추가</span></div>
+    <div class="fav-addbox" data-faddbox="${k}" style="display:none;"><div class="row" style="position:relative;"><input type="search" class="grow" id="favAdd_${where}_${k}" placeholder="${k === "bus" ? "버스 번호 (예: 01, 급행03, 마을700)" : "정류장 이름·초성·번호 (예: 송정역, ㄱㅈㅅㅈㅇ, 5140)"}" autocomplete="off"/></div></div>
+  </div>`;
+}
+function recentHtml(where) {
+  const ids = recentStops().filter(id => favStop(id) && !favHas("stop", id));
+  if (!ids.length) return "";
+  return `<div class="fav-sec"><div class="fav-head"><span>🕘 최근 본 정류장</span><button type="button" class="fav-tbtn" data-frclear="1">지우기</button></div><div class="fav-row">${ids.map(id => { const s = favStop(id); return `<span class="fav-chip rc" data-fopen="stop:${esc(id)}" data-where="${where}"><span class="fc-t"><b>🚏 ${esc(stopChipName(s))}</b><small>${esc(stopChipSub(s))}</small></span><i data-fstar="stop:${esc(id)}" title="자주 찾는 정류장에 넣기">☆</i></span>`; }).join("")}</div></div>`;
+}
+function favRenderAll() {
+  if (!state.lines || !state.lines.length || !state.stationById) return;
+  const e = document.getElementById("easyChips");
+  if (e && !($("easyQuery") && $("easyQuery").value.trim())) e.innerHTML = favSectionHtml("bus", "easy") + favSectionHtml("stop", "easy") + recentHtml("easy");
+  else if (e) e.innerHTML = "";
+  let s = document.getElementById("favStationBox");
+  if (!s) { const anchor = document.getElementById("stationMatchInfo"); if (anchor) { s = document.createElement("div"); s.id = "favStationBox"; s.style.marginTop = "8px"; anchor.parentElement.insertBefore(s, anchor); } }
+  if (s) s.innerHTML = favSectionHtml("stop", "st") + recentHtml("st");
+  let r = document.getElementById("favRouteBox");
+  if (!r) { const q = document.getElementById("quickBusChips"); if (q) { r = document.createElement("div"); r.id = "favRouteBox"; r.style.marginTop = "8px"; q.parentElement.insertBefore(r, q); } }
+  if (r) r.innerHTML = favSectionHtml("bus", "rt");
+  favStarCards(); favDetailBar(true); favStationStar();
+  document.querySelectorAll("input[id^=favAdd_]").forEach(inp => {
+    const [, where, k] = inp.id.split("_");
+    busAcAttach(inp.id, k === "bus"
+      ? { lines: true, onLine: l => { favSet("bus", [...favGet("bus"), l.LINE_ID]); } }
+      : { stops: true, onStop: st => { favSet("stop", [...favGet("stop"), st.BUSSTOP_ID]); } });
+  });
+}
+easyRenderChips = function () { favRenderAll(); };
+function favOpen(k, id, where) {
+  if (k === "bus") {
+    if (where === "rt") { const l = favLine(id); if (l) { $("routeQuery").value = l.LINE_NAME; renderLines(); selectLine(l); } return; }
+    if (!document.getElementById("tab-easy").classList.contains("hidden") || true) { showTab("tab-easy"); easyOpenLine(id); }
+    return;
+  }
+  recentStopAdd(id);
+  if (where === "st") {
+    const s = favStop(id); if (!s) return;
+    const others = searchStations(s.BUSSTOP_NAME).filter(x => String(x.BUSSTOP_ID) !== String(id));
+    fillStationSelect("stationIdSelect", [s, ...others]); $("stationIdSelect").value = String(id);
+    $("stationQuery").value = s.BUSSTOP_NAME;
+    $("stationMatchInfo").textContent = `「${s.BUSSTOP_NAME}」 (정류장 번호 ${s.ARS_ID || "-"}) 도착 정보예요.`;
+    loadArriveInfo(String(id)); favStationStar();
+    return;
+  }
+  showTab("tab-easy"); easyOpenStop(id);
+}
+document.addEventListener("click", e => {
+  const t = e.target.closest && e.target.closest("[data-fdel],[data-fmove],[data-fedit],[data-fadd],[data-fopen],[data-fstar],[data-frclear],.fav-star,#favDetailBtn,#favStationBtn");
+  if (!t) return;
+  e.preventDefault(); e.stopPropagation();
+  const kv = v => { const i = v.indexOf(":"); return [v.slice(0, i), v.slice(i + 1)]; };
+  if (t.dataset.fdel) { const [k, id] = kv(t.dataset.fdel); favSet(k, favGet(k).filter(x => x !== id)); return; }
+  if (t.dataset.fmove) { const [k, id] = kv(t.dataset.fmove); const a = favGet(k), i = a.indexOf(id); if (i > 0) { a.splice(i, 1); a.splice(i - 1, 0, id); favSet(k, a); } return; }
+  if (t.dataset.fedit) { const k = t.dataset.fedit; favEdit[k] = !favEdit[k]; favRenderAll(); return; }
+  if (t.dataset.frclear) { try { localStorage.removeItem(RECENT_STOP_KEY); } catch {} favRenderAll(); return; }
+  if (t.dataset.fstar) { const [k, id] = kv(t.dataset.fstar); favToggle(k, id); return; }
+  if (t.dataset.fadd) { const sec = t.closest(".fav-sec"), box = sec && sec.querySelector(".fav-addbox"); if (box) { const on = box.style.display === "none"; box.style.display = on ? "" : "none"; if (on) setTimeout(() => box.querySelector("input").focus(), 30); } return; }
+  if (t.classList.contains("fav-star")) { favToggle(t.dataset.fk, t.dataset.fid); return; }
+  if (t.id === "favDetailBtn") { favToggle(t.dataset.fk, t.dataset.fid); return; }
+  if (t.id === "favStationBtn") { const v = $("stationIdSelect").value; if (v) favToggle("stop", v); return; }
+  if (t.dataset.fopen) { if (t.classList.contains("ed")) return; const [k, id] = kv(t.dataset.fopen); favOpen(k, id, t.dataset.where); }
+}, true);
+// 상세 화면 위 ☆ 버튼 (버스·정류장)
+function favDetailBar(force) {
+  const card = document.getElementById("easyDetailCard"); if (!card) return;
+  const v = easyState.view, id = easyState.id, k = v === "line" ? "bus" : v === "stop" ? "stop" : null;
+  let bar = document.getElementById("favDetailBar");
+  if (!bar) { bar = document.createElement("div"); bar.id = "favDetailBar"; bar.style.cssText = "margin-top:10px;"; const d = document.getElementById("easyDetail"); d.parentElement.insertBefore(bar, d); }
+  const key = `${k}:${id}:${k ? favHas(k, id) : ""}`;
+  if (!force && bar.dataset.key === key) return;
+  bar.dataset.key = key;
+  if (!k || !id) { bar.innerHTML = ""; return; }
+  if (k === "stop") recentStopAdd(id);
+  const on = favHas(k, id), o = k === "bus" ? favLine(id) : favStop(id);
+  const nm = o ? (k === "bus" ? lineChipName(o) : o.BUSSTOP_NAME) : "";
+  bar.innerHTML = `<button type="button" id="favDetailBtn" class="fav-big${on ? " on" : ""}" data-fk="${k}" data-fid="${esc(id)}">${on ? "★" : "☆"} ${esc(nm)} ${on ? "자주 찾는 목록에 있어요 (누르면 빼기)" : (k === "bus" ? "자주 찾는 버스에 넣기" : "자주 찾는 정류장에 넣기")}</button>`;
+}
+// 정류장 도착 정보 탭: 고른 정류장 옆 ☆
+function favStationStar() {
+  const sel = document.getElementById("stationIdSelect"); if (!sel) return;
+  let b = document.getElementById("favStationBtn");
+  if (!b) { b = document.createElement("button"); b.type = "button"; b.id = "favStationBtn"; b.className = "fav-big sm"; sel.after(b); }
+  const v = sel.value, on = v && favHas("stop", v);
+  b.style.display = v ? "" : "none";
+  b.textContent = on ? "★ 자주 찾는 정류장" : "☆ 자주 찾는 정류장에 넣기";
+  b.classList.toggle("on", !!on);
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .fav-sec{margin-top:10px;}
+  .fav-head{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:800;color:var(--muted,#6b7280);margin-bottom:5px;}
+  .fav-tbtn{border:1px solid var(--border,#e5e7eb);background:#fff;border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer;color:#374151;}
+  .fav-row{display:flex;flex-wrap:wrap;gap:6px;align-items:stretch;}
+  .fav-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border,#e5e7eb);background:#fff;border-radius:12px;padding:7px 11px;cursor:pointer;color:#111827;max-width:100%;box-shadow:0 1px 2px rgba(0,0,0,.05);}
+  .fav-chip:hover{border-color:#93c5fd;background:#f8fbff;}
+  .fav-chip .fc-t{display:flex;flex-direction:column;line-height:1.25;min-width:0;}
+  .fav-chip .fc-t b{font-size:15px;white-space:nowrap;}
+  .fav-chip .fc-t small{font-size:11px;color:#6b7280;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px;}
+  .fav-chip i{font-style:normal;font-size:13px;color:#9ca3af;padding:2px 4px;border-radius:6px;}
+  .fav-chip i[data-fdel]{color:#dc2626;font-weight:800;background:#fee2e2;}
+  .fav-chip i[data-fstar]{color:#f59e0b;font-size:16px;}
+  .fav-chip.ed{cursor:default;border-style:dashed;}
+  .fav-chip.add{border-style:dashed;color:#1d4ed8;font-weight:700;}
+  .fav-chip.rc{background:#fafafa;}
+  .fav-empty{font-size:12.5px;align-self:center;}
+  .fav-addbox{margin-top:6px;max-width:420px;}
+  .easy-card .fav-star{font-size:22px;color:#cbd5e1;padding:0 8px;line-height:1;cursor:pointer;flex:none;}
+  .easy-card .fav-star.on{color:#f59e0b;}
+  .fav-big{border:1px solid #fcd34d;background:#fffbeb;color:#92400e;border-radius:10px;padding:8px 12px;font-size:14px;font-weight:700;cursor:pointer;}
+  .fav-big.on{background:#f59e0b;border-color:#f59e0b;color:#fff;}
+  .fav-big.sm{margin-left:6px;padding:6px 10px;font-size:13px;white-space:nowrap;}`;
+  document.head.appendChild(st);
+  const tick = () => { try { favDetailBar(false); } catch {} };
+  setInterval(tick, 600);
+  const t0 = setInterval(() => { if (state.lines && state.lines.length && state.stationById && state.stationById.size) { clearInterval(t0); favRenderAll(); } }, 500);
+  document.addEventListener("change", e => { if (e.target && e.target.id === "stationIdSelect") { favStationStar(); recentStopAdd(e.target.value); } });
+  document.addEventListener("input", e => { if (e.target && e.target.id === "easyQuery" && !e.target.value.trim()) setTimeout(favRenderAll, 50); });
+  const mo = new MutationObserver(() => favStarCards());
+  const er = document.getElementById("easyResults"); if (er) mo.observe(er, { childList: true });
+})();
+
+// 🧭 길찾기 지도: 누르기만 해서는 출발·도착이 찍히지 않게 (blk172)
+//  - 지도를 누르면 「🟢 출발지로 · 🔴 도착지로」 작은 창이 떠서 고를 때만 찍혀요
+//  - 「🟢 출발지 찍기」·「🔴 도착지 찍기」 버튼을 먼저 누른 뒤 지도를 누르면 바로 찍혀요(지금처럼)
+(() => {
+  const p1 = planSetPoint;
+  planSetPoint = function (which, p, label) {
+    const fromMap = !label && planState.__mapClickAt && Date.now() - planState.__mapClickAt < 80;
+    if (fromMap && !planState.armed && p && p.lat != null) {
+      planState.__mapClickAt = 0;
+      const m = planState.map; if (!m) return;
+      const ll = [p.lat, p.lng];
+      const d = document.createElement("div");
+      d.className = "plan-pickpop";
+      d.innerHTML = `<div class="pp-q">이 위치를</div><div class="pp-bs"><button type="button" data-pw="start">🟢 출발지로</button><button type="button" data-pw="end">🔴 도착지로</button></div>`;
+      const pop = L.popup({ closeButton: true, autoClose: true, className: "plan-pick-pop", offset: [0, -4] }).setLatLng(ll).setContent(d).openOn(m);
+      d.addEventListener("click", ev => {
+        const b = ev.target.closest("[data-pw]"); if (!b) return;
+        ev.stopPropagation();
+        m.closePopup(pop);
+        planState.armed = b.dataset.pw;
+        planState.__mapClickAt = Date.now();
+        planSetPoint(b.dataset.pw, { lat: p.lat, lng: p.lng });
+      });
+      return;
+    }
+    return p1.apply(this, arguments);
+  };
+  const st = document.createElement("style");
+  st.textContent = `.plan-pickpop .pp-q{font-size:12px;color:#6b7280;margin-bottom:6px;text-align:center;}
+  .plan-pickpop .pp-bs{display:flex;gap:6px;}
+  .plan-pickpop button{border:1px solid #e5e7eb;background:#fff;border-radius:10px;padding:8px 10px;font-size:14px;font-weight:800;cursor:pointer;white-space:nowrap;}
+  .plan-pickpop button[data-pw=start]{color:#15803d;border-color:#86efac;background:#f0fdf4;}
+  .plan-pickpop button[data-pw=end]{color:#b91c1c;border-color:#fca5a5;background:#fef2f2;}`;
+  document.head.appendChild(st);
+})();
