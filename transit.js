@@ -15257,38 +15257,45 @@ function favStationStar() {
   const er = document.getElementById("easyResults"); if (er) mo.observe(er, { childList: true });
 })();
 
-// 🧭 길찾기 지도: 누르기만 해서는 출발·도착이 찍히지 않게 (blk172)
-//  - 지도를 누르면 「🟢 출발지로 · 🔴 도착지로」 작은 창이 떠서 고를 때만 찍혀요
-//  - 「🟢 출발지 찍기」·「🔴 도착지 찍기」 버튼을 먼저 누른 뒤 지도를 누르면 바로 찍혀요(지금처럼)
+// 🧭 길찾기 지도: 「출발지 찍기」·「도착지 찍기」를 누른 뒤에만 지도에서 찍혀요 (blk172)
+//  - 처음엔 아무것도 선택돼 있지 않아요 → 지도를 눌러도 출발·도착이 찍히지 않아요
+//  - 「🟢 출발지 찍기」 누름 → 지도에서 한 번 누르면 출발지 · 「🔴 도착지 찍기」 누름 → 도착지 (찍고 나면 선택이 풀려요)
+//  - 같은 버튼을 한 번 더 누르면 선택 취소
 (() => {
+  const paint = () => {
+    const a = document.getElementById("planPickStart"), b = document.getElementById("planPickEnd");
+    if (a) { a.style.cssText = planState.armed === "start" ? "background:#16a34a;color:#fff;border-color:#16a34a;" : ""; a.classList.toggle("armed", planState.armed === "start"); }
+    if (b) { b.style.cssText = planState.armed === "end" ? "background:#dc2626;color:#fff;border-color:#dc2626;" : ""; b.classList.toggle("armed", planState.armed === "end"); }
+    const c = planState.map && planState.map.getContainer(); if (c && !planState.map._photoMode) c.style.cursor = planState.armed ? "crosshair" : "";
+  };
+  window.planPickPaint = paint;
+  planState.armed = null;
+  // 처음·점을 찍은 뒤 자동으로 '출발지 찍기'가 켜지던 것을 없애요 (모양만 선택 상태 따라)
+  planSetPickMode = function (mode) { planState.pick = mode; setTimeout(paint, 0); };
+  // 버튼: 누르면 선택, 한 번 더 누르면 취소 (기존 클릭 처리보다 먼저)
+  document.addEventListener("click", e => {
+    const b = e.target.closest && e.target.closest("#planPickStart, #planPickEnd");
+    if (!b) return;
+    e.stopImmediatePropagation(); e.preventDefault();
+    const w = b.id === "planPickStart" ? "start" : "end";
+    planState.armed = planState.armed === w ? null : w;
+    planState.pick = w;
+    paint();
+    if (planState.armed) { try { toast(w === "start" ? "🟢 지도에서 출발지를 눌러 주세요" : "🔴 지도에서 도착지를 눌러 주세요"); } catch {} }
+  }, true);
   const p1 = planSetPoint;
   planSetPoint = function (which, p, label) {
     const fromMap = !label && planState.__mapClickAt && Date.now() - planState.__mapClickAt < 80;
-    if (fromMap && !planState.armed && p && p.lat != null) {
+    if (fromMap && !planState.armed) {
       planState.__mapClickAt = 0;
-      const m = planState.map; if (!m) return;
-      const ll = [p.lat, p.lng];
-      const d = document.createElement("div");
-      d.className = "plan-pickpop";
-      d.innerHTML = `<div class="pp-q">이 위치를</div><div class="pp-bs"><button type="button" data-pw="start">🟢 출발지로</button><button type="button" data-pw="end">🔴 도착지로</button></div>`;
-      const pop = L.popup({ closeButton: true, autoClose: true, className: "plan-pick-pop", offset: [0, -4] }).setLatLng(ll).setContent(d).openOn(m);
-      d.addEventListener("click", ev => {
-        const b = ev.target.closest("[data-pw]"); if (!b) return;
-        ev.stopPropagation();
-        m.closePopup(pop);
-        planState.armed = b.dataset.pw;
-        planState.__mapClickAt = Date.now();
-        planSetPoint(b.dataset.pw, { lat: p.lat, lng: p.lng });
-      });
+      try { toast("출발·도착을 찍으려면 먼저 「🟢 출발지 찍기」나 「🔴 도착지 찍기」를 눌러 주세요"); } catch {}
       return;
     }
-    return p1.apply(this, arguments);
+    if (fromMap) which = planState.armed;
+    const out = p1.call(this, which, p, label);
+    if (fromMap) { planState.armed = null; }
+    setTimeout(paint, 0);
+    return out;
   };
-  const st = document.createElement("style");
-  st.textContent = `.plan-pickpop .pp-q{font-size:12px;color:#6b7280;margin-bottom:6px;text-align:center;}
-  .plan-pickpop .pp-bs{display:flex;gap:6px;}
-  .plan-pickpop button{border:1px solid #e5e7eb;background:#fff;border-radius:10px;padding:8px 10px;font-size:14px;font-weight:800;cursor:pointer;white-space:nowrap;}
-  .plan-pickpop button[data-pw=start]{color:#15803d;border-color:#86efac;background:#f0fdf4;}
-  .plan-pickpop button[data-pw=end]{color:#b91c1c;border-color:#fca5a5;background:#fef2f2;}`;
-  document.head.appendChild(st);
+  setTimeout(paint, 500);
 })();
