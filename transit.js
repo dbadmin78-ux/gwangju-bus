@@ -15751,31 +15751,28 @@ function vwrAttach(m) {
     const hit = bx => taken.some(o => !(bx[2] + 2 < o[0] || bx[0] - 2 > o[2] || bx[3] + 1 < o[1] || bx[1] - 1 > o[3]));
     // 도로명: 이름마다 화면 안에서 가장 긴 곧은 구간 가운데에
     const best = new Map();
-    // 같은 이름 조각들을 모아, 화면 안에서 가장 긴 연결 구간의 가운데(길을 따라 잰 길이 기준)에 놓아요
+    // 같은 이름 조각들을 모두 모아: 화면 안 총 길이가 글자보다 길면, 가장 긴 곧은 조각 가운데에 그 방향으로
+    const MINOR = /번[가-힣]?길$/;
+    const agg = new Map();
     roads.flat().filter(Boolean).forEach(({ n, l }) => {
-      const minor = /번길$/.test(n); if (minor && z < 17) return;
+      if (MINOR.test(n) && z < 17) return;
       const pts = l.map(q => m.latLngToContainerPoint(q));
-      let run = [], runs = [];
-      pts.forEach(pt => { const inside = pt.x > 10 && pt.y > 10 && pt.x < sz.x - 10 && pt.y < sz.y - 10; if (inside) run.push(pt); else { if (run.length > 1) runs.push(run); run = []; } });
-      if (run.length > 1) runs.push(run);
-      runs.forEach(r => {
-        let tot = 0; const segs = [];
-        for (let i = 0; i < r.length - 1; i++) { const d = Math.hypot(r[i + 1].x - r[i].x, r[i + 1].y - r[i].y); segs.push(d); tot += d; }
-        if (tot < n.length * 11 + 16) return;
-        let half = tot / 2, i = 0; while (i < segs.length - 1 && half > segs[i]) { half -= segs[i]; i++; }
-        const f = segs[i] ? half / segs[i] : 0, A = r[i], C = r[i + 1];
-        // 글자 길이만큼 앞뒤 점으로 방향을 잡아 덜 기울게
-        const mx = A.x + (C.x - A.x) * f, my2 = A.y + (C.y - A.y) * f;
-        const o = best.get(n); if (!o || tot > o.len) best.set(n, { len: tot, mx, my: my2, ang: Math.atan2(C.y - A.y, C.x - A.x) * 180 / Math.PI });
-      });
+      const g = agg.get(n) || { tot: 0, best: null }; agg.set(n, g);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const A = pts[i], C = pts[i + 1], mx = (A.x + C.x) / 2, my2 = (A.y + C.y) / 2;
+        if (mx < 24 || my2 < 16 || mx > sz.x - 24 || my2 > sz.y - 16) continue;
+        const d = Math.hypot(C.x - A.x, C.y - A.y); g.tot += d;
+        if (!g.best || d > g.best.len) g.best = { len: d, mx, my: my2, ang: Math.atan2(C.y - A.y, C.x - A.x) * 180 / Math.PI };
+      }
     });
-    [...best.entries()].sort((p, q) => (/번길$/.test(p[0]) - /번길$/.test(q[0])) || q[1].len - p[1].len).forEach(([n, r]) => {
+    agg.forEach((g, n) => { if (g.best && g.tot >= n.length * 11 + 16 && g.best.len >= Math.min(60, n.length * 8)) best.set(n, Object.assign(g.best, { len: g.tot })); });
+    [...best.entries()].sort((p, q) => (MINOR.test(p[0]) - MINOR.test(q[0])) || q[1].len - p[1].len).forEach(([n, r]) => {
       let ang = r.ang; if (ang > 90) ang -= 180; if (ang < -90) ang += 180;
       const w = n.length * 11 + 8, rad = Math.abs(ang) * Math.PI / 180, hw = (Math.cos(rad) * w + Math.sin(rad) * 14) / 2, hh = (Math.sin(rad) * w + Math.cos(rad) * 14) / 2;
       const bx = [r.mx - hw, r.my - hh, r.mx + hw, r.my + hh];
       if (hit(bx)) return; taken.push(bx);
       const ll = m.containerPointToLatLng([r.mx, r.my]);
-      L.marker(ll, { pane: "vwrPane", interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [w, 14], iconAnchor: [w / 2, 7], html: `<div class="vwr-road${/번길$/.test(n) ? " mi" : ""}" style="transform:rotate(${ang.toFixed(1)}deg)">${esc(n)}</div>` }) }).addTo(lay);
+      L.marker(ll, { pane: "vwrPane", interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [w, 14], iconAnchor: [w / 2, 7], html: `<div class="vwr-road${MINOR.test(n) ? " mi" : ""}" style="transform:rotate(${ang.toFixed(1)}deg)">${esc(n)}</div>` }) }).addTo(lay);
     });
     // 지번
     if (z >= 19) lots.flat().filter(Boolean).forEach(p => {
