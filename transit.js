@@ -15430,3 +15430,143 @@ function vwTypoFix(list) {
   const p0 = vwPoiCell;
   vwPoiCell = async function () { const r = await p0.apply(this, arguments); return Array.isArray(r) ? vwTypoFix(r) : r; };
 })();
+
+// 🏷 브이월드 지도: 브이월드 공간정보로 카카오 지도처럼 다양한 이름 표시 (blk177)
+//  - 동 이름(읍면동 경계) · 학교·도서관·관공서·경찰·소방·우체국·보건소·공원·역·터미널·시장·백화점·병원·교회 (장소 검색) · 아파트·빌딩 이름(건물 정보) · 가게(편의시설 자료)
+//  - 확대할수록 더 많이: 동(13~16) → 역·학교·관공서·공원(15~) → 병원·시장·아파트(16~) → 빌딩·가게(18~)
+//  - 이름표 바탕을 살짝 흰색으로 깔아, 지도 그림에 인쇄된 (옛) 글씨와 겹쳐도 바른 이름이 또렷하게 보여요
+//  - 브이월드 자료만 써요(카카오 지도일 때는 안 보여요) · 받은 자료는 이 기기에 3일 보관해 다시 받지 않아요
+const VWN_Q = ["학교", "대학교", "도서관", "행정복지센터", "구청", "시청", "경찰서", "파출소", "지구대", "소방서", "119안전센터", "우체국", "보건소", "공원", "역", "터미널", "시장", "백화점", "병원", "교회", "성당", "아파트", "빌딩", "호텔", "체육관", "문화센터", "복지관", "법원", "세무서"];
+const VWN_CLS = [
+  [/지하철|도시철도|철도역|역사$|기차역/, "st", "🚇"], [/터미널/, "st", "🚌"],
+  [/초등학교|중학교|고등학교|대학교|학교/, "sc", "🏫"], [/도서관/, "lib", "📚"],
+  [/행정복지센터|주민센터|구청|시청|군청|도청|법원|세무서|공공기관|행정기관|관공서/, "gov", "🏛"],
+  [/경찰|파출소|지구대/, "gov", "🚓"], [/소방|119/, "gov", "🚒"], [/우체국/, "gov", "📮"], [/보건소|보건지소/, "hosp", "🏥"],
+  [/공원|녹지/, "park", "🌳"], [/시장/, "mall", "🛍"], [/백화점|쇼핑/, "mall", "🏬"], [/종합병원|병원/, "hosp", "🏥"],
+  [/교회|성당|사찰|절/, "rel", "⛪"], [/아파트|공동주택/, "apt", "🏢"], [/호텔/, "mall", "🏨"], [/체육|문화|복지관|공연|전시|박물관|미술관/, "cul", "🎭"], [/빌딩|업무시설/, "bld", "🏢"]
+];
+const VWN_PRI = { dong: 0, st: 1, gov: 2, sc: 2, lib: 2, park: 3, hosp: 4, mall: 4, cul: 5, rel: 6, apt: 6, bld: 7, shop: 8 };
+const VWN_MINZ = { dong: 13, st: 15, gov: 15, sc: 15, lib: 15, park: 15, hosp: 16, mall: 16, cul: 16, rel: 17, apt: 16, bld: 18, shop: 18 };
+const vwnMem = new Map();
+async function vwnCache(k, age, fn) {
+  if (vwnMem.has(k)) return vwnMem.get(k);
+  const p = (async () => { const h = await gjStore.get(k, age); if (h) return h; const v = await fn(); if (v) gjStore.set(k, v); return v; })();
+  vwnMem.set(k, p); const v = await p; if (!v) vwnMem.delete(k); return v;
+}
+const vwnCenter = g => { // 가장 큰 고리의 가운데
+  try {
+    const polys = g.type === "MultiPolygon" ? g.coordinates : g.type === "Polygon" ? [g.coordinates] : [];
+    let best = null, ba = -1;
+    polys.forEach(p => { const r = p[0]; let a = 0, cx = 0, cy = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const f = r[j][0] * r[i][1] - r[i][0] * r[j][1]; a += f; cx += (r[j][0] + r[i][0]) * f; cy += (r[j][1] + r[i][1]) * f; } if (Math.abs(a) > ba && a) { ba = Math.abs(a); best = [cy / (3 * a), cx / (3 * a)]; } });
+    return best;
+  } catch { return null; }
+};
+async function vwnLandmarks(key) {
+  return vwnCache("vwn:lm:" + key, 3 * 864e5, async () => {
+    const [y, x] = key.split(":").map(Number);
+    const bb = `${(x * POI_CELL).toFixed(4)},${(y * POI_CELL).toFixed(4)},${((x + 1) * POI_CELL).toFixed(4)},${((y + 1) * POI_CELL).toFixed(4)}`;
+    const parts = await Promise.all(VWN_Q.map(q => vwJsonp({ query: q, type: "place", size: 100, bbox: bb }, 12000)));
+    if (parts.every(p => p === null)) return null;
+    const out = [], seen = new Set();
+    parts.forEach(r => vwItems(r).forEach(i => {
+      const v = vwNorm(i, "place");
+      if (!v.name || !v.lat || seen.has(v.id)) return;
+      if (/진출입시설|입구$|출입구|주차장|관리사무소|경비실|근린생활시설/.test(v.cat + "|" + v.name) || /[,/]/.test(v.name)) return;
+      const c = VWN_CLS.find(([re]) => re.test(v.cat) || re.test(v.name)); if (!c) return;
+      if (c[1] === "st" && !/역$|터미널/.test(v.name)) return;
+      if (c[1] === "apt" && !/아파트|APT|빌|타운|캐슬|자이|푸르지오|힐스테이트|아이파크|더샵|e편한|센트럴|팰리스|파크/.test(v.name)) return;
+      seen.add(v.id);
+      out.push({ t: c[1], ic: c[2], name: v.name.replace(/\s*(정문|후문|본관)$/, ""), lat: v.lat, lng: v.lng });
+    }));
+    return out;
+  });
+}
+async function vwnDongs(key) {
+  return vwnCache("vwn:emd:" + key, 30 * 864e5, async () => {
+    const [y, x] = key.split(":").map(Number);
+    const r = await areaJsonp({ data: "LT_C_ADEMD_INFO", geomFilter: `BOX(${x * POI_CELL},${y * POI_CELL},${(x + 1) * POI_CELL},${(y + 1) * POI_CELL})`, geometry: "true", size: "50" });
+    const f = r && r.response && r.response.result && r.response.result.featureCollection;
+    if (!f) return r && r.response && r.response.status === "NOT_FOUND" ? [] : null;
+    return f.features.map(ft => { const c = vwnCenter(ft.geometry); return c && { t: "dong", name: ft.properties.emd_kor_nm, lat: c[0], lng: c[1] }; }).filter(Boolean);
+  });
+}
+async function vwnBuildings(key) { // 0.0025° 작은 칸
+  return vwnCache("vwn:bd:" + key, 3 * 864e5, async () => {
+    const [y, x] = key.split(":").map(Number), S = 0.0025;
+    const r = await areaJsonp({ data: "LT_C_SPBD", geomFilter: `BOX(${x * S},${y * S},${(x + 1) * S},${(y + 1) * S})`, geometry: "true", size: "1000" });
+    const f = r && r.response && r.response.result && r.response.result.featureCollection;
+    if (!f) return r && r.response && r.response.status === "NOT_FOUND" ? [] : null;
+    const out = [];
+    f.features.forEach(ft => {
+      const p = ft.properties, n = String(p.buld_nm || "").trim(); if (!n || n.length < 2 || /^\d|창고|화장실|경비|관리동|기계실|주차|부속|^주택$|^상가$|^근린/.test(n)) return;
+      const c = vwnCenter(ft.geometry); if (!c) return;
+      const dc = String(p.buld_nm_dc || "").trim();
+      out.push({ t: /아파트|APT/i.test(n) ? "apt" : "bld", ic: "🏢", name: dc && !/^\d+동$/.test(dc) && n.length < 14 ? n : n, dongNo: /^\d+동$/.test(dc) ? dc : "", lat: c[0], lng: c[1], fl: +p.gro_flo_co || 0 });
+    });
+    // 같은 아파트 여러 동은 하나만 (가장 높은 동)
+    const byName = new Map(); out.forEach(b => { const o = byName.get(b.name); if (!o || b.fl > o.fl) byName.set(b.name, b); });
+    return [...byName.values()].filter(b => b.t === "apt" || b.fl >= 3 || /빌딩|타워|센터|플라자|병원|교회|학교|회관|청사/.test(b.name));
+  });
+}
+function vwnAttach(m) {
+  if (!m || m.__vwn) return;
+  if (!m.getPane("vwnPane")) { const p = m.createPane("vwnPane"); p.style.zIndex = 450; p.style.pointerEvents = "none"; }
+  const lay = L.layerGroup(); const S = m.__vwn = { lay, seq: 0 };
+  const run = async () => {
+    const my = ++S.seq;
+    const onVw = !m.__kk && !window.GJ_KAKAO && m._baseTiles && Object.entries(m._baseTiles).some(([n, l]) => m.hasLayer(l) && /정밀|회색|어두운|기본|위성/.test(n));
+    if (!onVw) { lay.clearLayers(); if (m.hasLayer(lay)) m.removeLayer(lay); return; }
+    if (!m.hasLayer(lay)) lay.addTo(m);
+    const z = m.getZoom(); if (z < 13) { lay.clearLayers(); return; }
+    const b = m.getBounds();
+    const cells = (size, max) => { const k = []; for (let y = Math.floor(b.getSouth() / size); y <= Math.floor(b.getNorth() / size); y++) for (let x = Math.floor(b.getWest() / size); x <= Math.floor(b.getEast() / size); x++) k.push(`${y}:${x}`); return k.length > max ? [] : k; };
+    const big = cells(POI_CELL, 16), small = z >= 18 ? cells(0.0025, 12) : [];
+    const jobs = [];
+    big.forEach(k => { jobs.push(vwnDongs(k)); if (z >= 15) jobs.push(vwnLandmarks(k)); });
+    small.forEach(k => jobs.push(vwnBuildings(k)));
+    if (z >= 18) big.slice(0, 6).forEach(k => jobs.push(Promise.resolve(poiCache.get(k) instanceof Array ? poiCache.get(k) : poiFetchCell(k)).then(v => (v || []).filter(p => p && p.name && p.src !== "kakao").map(p => ({ t: "shop", ic: p.ic || "•", name: p.name, lat: p.lat, lng: p.lng }))).catch(() => [])));
+    const parts = await Promise.all(jobs.map(j => Promise.resolve(j).catch(() => null)));
+    if (my !== S.seq) return;
+    let items = parts.flat().filter(Boolean);
+    // 동은 칸마다 나뉘어 와서 이름별로 하나
+    const dong = new Map(); items = items.filter(it => { if (it.t !== "dong") return true; if (!dong.has(it.name)) dong.set(it.name, it); return false; });
+    items.push(...dong.values());
+    try { items = vwTypoFix(items); } catch {}
+    const seen = [];
+    const sz = m.getSize(), boxes = [];
+    lay.clearLayers();
+    items.filter(it => z >= VWN_MINZ[it.t] && !(it.t === "dong" && z > 16) && b.contains([it.lat, it.lng]))
+      .sort((a, c) => VWN_PRI[a.t] - VWN_PRI[c.t] || (c.fl || 0) - (a.fl || 0))
+      .forEach(it => {
+        const nk = it.name.replace(/\s+/g, "");
+        if (seen.some(s => (s.nk === nk || s.nk.includes(nk) && nk.length >= 4) && Math.abs(s.lat - it.lat) < 0.0012 && Math.abs(s.lng - it.lng) < 0.0014)) return;
+        const pt = m.latLngToContainerPoint([it.lat, it.lng]);
+        const dongL = it.t === "dong", fs = dongL ? 14 : it.t === "shop" || it.t === "bld" ? 11 : 12;
+        const w = Math.round(it.name.length * fs * 0.98 + (dongL ? 12 : 26)), h = dongL ? 22 : 20;
+        const bx = [pt.x - (dongL ? w / 2 : 10), pt.y - h / 2, pt.x + (dongL ? w / 2 : w - 10), pt.y + h / 2];
+        if (bx[0] < 2 || bx[1] < 2 || bx[2] > sz.x - 2 || bx[3] > sz.y - 2) return;
+        if (boxes.some(o => !(bx[2] + 3 < o[0] || bx[0] - 3 > o[2] || bx[3] + 1 < o[1] || bx[1] - 1 > o[3]))) return;
+        boxes.push(bx); seen.push({ nk, lat: it.lat, lng: it.lng });
+        const html = dongL ? `<div class="vwn vwn-dong">${esc(it.name)}</div>` : `<div class="vwn vwn-${it.t}"><span class="vi">${it.ic}</span><span class="vt">${esc(it.name)}</span></div>`;
+        L.marker([it.lat, it.lng], { pane: "vwnPane", interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [w, h], iconAnchor: dongL ? [w / 2, h / 2] : [10, h / 2], html }) }).addTo(lay);
+      });
+  };
+  let tmr = null; const later = () => { clearTimeout(tmr); tmr = setTimeout(run, 400); };
+  m.on("moveend zoomend baselayerchange", later);
+  m.on("zoomstart", () => lay.clearLayers());
+  S.run = later; later();
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.vwn{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;font-size:12px;font-weight:700;letter-spacing:-.5px;color:#1f2937;line-height:1;
+    text-shadow:-1px 0 #fff,1px 0 #fff,0 -1px #fff,0 1px #fff;}
+  .vwn .vi{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 0 0 1.5px currentColor,0 1px 2px rgba(0,0,0,.25);font-size:10.5px;text-shadow:none;flex:none;}
+  .vwn .vt{background:rgba(255,255,255,.86);border-radius:4px;padding:2px 4px;}
+  .vwn-dong{font-size:14px;font-weight:800;color:#4b5563;letter-spacing:1.5px;background:rgba(255,255,255,.7);border-radius:6px;padding:2px 6px;text-shadow:-1.5px 0 #fff,1.5px 0 #fff,0 -1.5px #fff,0 1.5px #fff;}
+  .vwn-st{color:#1d4ed8;} .vwn-sc{color:#a16207;} .vwn-lib{color:#7c3aed;} .vwn-gov{color:#334155;} .vwn-park{color:#15803d;} .vwn-hosp{color:#dc2626;}
+  .vwn-mall{color:#c2410c;} .vwn-cul{color:#9333ea;} .vwn-rel{color:#6b7280;} .vwn-apt{color:#475569;} .vwn-bld{color:#475569;font-weight:600;font-size:11px;} .vwn-shop{color:#374151;font-weight:600;font-size:11px;}
+  .vwn-st .vt,.vwn-sc .vt,.vwn-gov .vt,.vwn-park .vt,.vwn-lib .vt{font-weight:800;}`;
+  document.head.appendChild(st);
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { if (!m.__kk && m._baseTiles) vwnAttach(m); else if (m.__vwn) m.__vwn.run(); } catch (e) { console.warn(e); } });
+  setInterval(sweep, 2000); setTimeout(sweep, 1500);
+})();
