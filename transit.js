@@ -15471,9 +15471,10 @@ async function vwnLandmarks(key) {
     parts.forEach(r => vwItems(r).forEach(i => {
       const v = vwNorm(i, "place");
       if (!v.name || !v.lat || seen.has(v.id)) return;
-      if (/진출입시설|입구$|출입구|주차장|관리사무소|경비실|근린생활시설/.test(v.cat + "|" + v.name) || /[,/]/.test(v.name)) return;
+      if (/진출입시설|입구$|출입구|주차장|관리사무소|경비실|근린생활시설|대피소|대피시설|안내실|협동조합|교실$|학원|교습|재활용|매점|행정실|교무실|체육창고|급식/.test(v.cat + "|" + v.name) || /[,/]/.test(v.name)) return;
       const c = VWN_CLS.find(([re]) => re.test(v.cat) || re.test(v.name)); if (!c) return;
       if (c[1] === "st" && !/역$|터미널/.test(v.name)) return;
+      if (c[1] === "sc" && !/(초등학교|중학교|고등학교|대학교|학교|대학|캠퍼스)$/.test(v.name)) return;
       if (c[1] === "apt" && !/아파트|APT|빌|타운|캐슬|자이|푸르지오|힐스테이트|아이파크|더샵|e편한|센트럴|팰리스|파크/.test(v.name)) return;
       seen.add(v.id);
       out.push({ t: c[1], ic: c[2], name: v.name.replace(/\s*(정문|후문|본관)$/, ""), lat: v.lat, lng: v.lng });
@@ -15520,9 +15521,10 @@ function vwnAttach(m) {
     const z = m.getZoom(); if (z < 13) { lay.clearLayers(); return; }
     const b = m.getBounds();
     const cells = (size, max) => { const k = []; for (let y = Math.floor(b.getSouth() / size); y <= Math.floor(b.getNorth() / size); y++) for (let x = Math.floor(b.getWest() / size); x <= Math.floor(b.getEast() / size); x++) k.push(`${y}:${x}`); return k.length > max ? [] : k; };
-    const big = cells(POI_CELL, 16), small = z >= 18 ? cells(0.0025, 12) : [];
+    const big = cells(POI_CELL, 30), small = z >= 18 ? cells(0.0025, 12) : [];
     const jobs = [];
-    big.forEach(k => { jobs.push(vwnDongs(k)); if (z >= 15) jobs.push(vwnLandmarks(k)); });
+    big.forEach(k => jobs.push(vwnDongs(k)));
+    if (z >= 15) big.slice(0, 16).forEach(k => jobs.push(vwnLandmarks(k)));
     small.forEach(k => jobs.push(vwnBuildings(k)));
     if (z >= 18) big.slice(0, 6).forEach(k => jobs.push(Promise.resolve(poiCache.get(k) instanceof Array ? poiCache.get(k) : poiFetchCell(k)).then(v => (v || []).filter(p => p && p.name && p.src !== "kakao").map(p => ({ t: "shop", ic: p.ic || "•", name: p.name, lat: p.lat, lng: p.lng }))).catch(() => [])));
     const parts = await Promise.all(jobs.map(j => Promise.resolve(j).catch(() => null)));
@@ -15532,6 +15534,8 @@ function vwnAttach(m) {
     const dong = new Map(); items = items.filter(it => { if (it.t !== "dong") return true; if (!dong.has(it.name)) dong.set(it.name, it); return false; });
     items.push(...dong.values());
     try { items = vwTypoFix(items); } catch {}
+    // 잘린 이름(「농성」/「농성어린이공원」)은 온전한 이름만
+    items = items.filter(a => a.t === "dong" || !items.some(c => c !== a && c.t !== "dong" && c.name.length > a.name.length && c.name.startsWith(a.name) && Math.abs(c.lat - a.lat) < 0.002 && Math.abs(c.lng - a.lng) < 0.0024));
     const seen = [];
     const sz = m.getSize(), boxes = [];
     lay.clearLayers();
@@ -15539,7 +15543,7 @@ function vwnAttach(m) {
       .sort((a, c) => VWN_PRI[a.t] - VWN_PRI[c.t] || (c.fl || 0) - (a.fl || 0))
       .forEach(it => {
         const nk = it.name.replace(/\s+/g, "");
-        if (seen.some(s => (s.nk === nk || s.nk.includes(nk) && nk.length >= 4) && Math.abs(s.lat - it.lat) < 0.0012 && Math.abs(s.lng - it.lng) < 0.0014)) return;
+        if (seen.some(s => ((s.nk === nk && Math.abs(s.lat - it.lat) < 0.004 && Math.abs(s.lng - it.lng) < 0.005) || (s.nk.includes(nk) && nk.length >= 4 && Math.abs(s.lat - it.lat) < 0.0012 && Math.abs(s.lng - it.lng) < 0.0014)))) return;
         const pt = m.latLngToContainerPoint([it.lat, it.lng]);
         const dongL = it.t === "dong", fs = dongL ? 14 : it.t === "shop" || it.t === "bld" ? 11 : 12;
         const w = Math.round(it.name.length * fs * 0.98 + (dongL ? 12 : 26)), h = dongL ? 22 : 20;
