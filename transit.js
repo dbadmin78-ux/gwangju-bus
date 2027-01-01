@@ -15445,7 +15445,7 @@ function knFallback(m) {
   .kn-lbl.kn-st{color:#1d4ed8;font-weight:800;} .kn-lbl.kn-st::before{content:"🚇 ";font-size:10px;}
   .kn-lbl.kn-park{color:#15803d;} .kn-lbl.kn-sc{color:#92400e;} .kn-lbl.kn-po{color:#475569;} .kn-lbl.kn-at,.kn-lbl.kn-ct{color:#7c2d12;} .kn-lbl.kn-apt{color:#6b7280;font-weight:500;font-size:11px;}`;
   document.head.appendChild(st);
-  const NLK = "gjbis_vw_nolabel"; // "0" = 사용자가 다른 바탕을 골랐어요
+  const NLK = "gjbis_vw_nolabel2"; // "0" = 사용자가 다른 바탕을 골랐어요
   const add = m => {
     if (!m || m.__nl || !m._baseTiles || m.__kk) return;
     m.__nl = true;
@@ -15454,7 +15454,8 @@ function knFallback(m) {
     try { if (m.__layersCtl) m.__layersCtl.addBaseLayer(nl, NL_NAME); } catch {}
     let pref = "1"; try { pref = localStorage.getItem(NLK) || "1"; } catch {}
     if (pref !== "0") { Object.values(m._baseTiles).forEach(l => { if (l !== nl && m.hasLayer(l)) m.removeLayer(l); }); nl.addTo(m); }
-    m.on("baselayerchange", e => { try { localStorage.setItem(NLK, e.layer === nl ? "1" : "0"); } catch {} });
+    // 사용자가 ▤ 목록에서 직접 고른 경우만 기억해요 (코드가 바탕을 바꿀 때는 기억하지 않아요)
+    try { const box = m.__layersCtl && m.__layersCtl.getContainer(); if (box) box.addEventListener("change", () => setTimeout(() => { try { localStorage.setItem(NLK, m.hasLayer(nl) ? "1" : "0"); } catch {} }, 0)); } catch {}
     knAttach(m);
   };
   const sweep = () => {
