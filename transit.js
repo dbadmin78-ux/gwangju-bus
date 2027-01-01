@@ -14891,3 +14891,59 @@ function kkSyncNow(m) {
   P.flyTo = function (ll, z, o) { if (this.__kk) return this.setView(ll, z == null ? this.getZoom() : Math.round(z), { animate: false }); return f0.apply(this, arguments); };
   P.flyToBounds = function (b, o) { if (this.__kk) return this.fitBounds(b, Object.assign({}, o, { animate: false })); return fb0.apply(this, arguments); };
 })();
+// 🏪 카카오 지도일 때 「주변 편의시설」 위치를 카카오 자료로 (blk169)
+//  - 브이월드·OSM 자리로 찍으면 카카오 지도에 그려진 가게 자리와 어긋나 따로 떠 보였어요 → 같은 카카오 자료로 찍어 정확히 겹치게
+//  - 카카오 결과는 화면에만 쓰고 저장하지 않아요(메모리 10분) · 상세 보기를 켰을 때만 불러와요
+//  - 응급실·병원·약국(국립중앙의료원)·영화관·미용실 등 카카오 분류에 없는 것은 기존 자료 그대로
+const KKP_CAT = [["CE7", "☕", "카페", "cafe", 2], ["CS2", "🏪", "편의점", "conv", 1], ["MT1", "🛒", "마트", "mart", 1], ["OL7", "⛽", "주유소", "gas", 1], ["BK9", "🏦", "은행", "bank", 1], ["AD5", "🛏", "숙박", "motel", 1], ["PK6", "🅿", "주차장", "park", 1], ["FD6", "🍽", "음식점", "food", 3]];
+const KKP_GRPS = new Set(["cafe", "conv", "mart", "gas", "bank", "motel", "hotel", "park", "food", "bar"]);
+const KKP_MEM = new Map();
+const KKP_CTLS = new Set();
+function kkpWanted() {
+  const list = [...KKP_CTLS];
+  [typeof mapState !== "undefined" && mapState, typeof planState !== "undefined" && planState, window.srchState].forEach(s => { if (s && s.poi) list.push(s.poi); });
+  return list.some(c => c && c.on);
+}
+async function kkpCell(key) {
+  const hit = KKP_MEM.get(key); if (hit && Date.now() - hit.t < 10 * 60000) return hit.v;
+  if (!(await kakaoReady()) || !kakao.maps.services) return null;
+  const [y, x] = key.split(":").map(Number);
+  const bounds = new kakao.maps.LatLngBounds(new kakao.maps.LatLng(y * POI_CELL, x * POI_CELL), new kakao.maps.LatLng((y + 1) * POI_CELL, (x + 1) * POI_CELL));
+  const ps = new kakao.maps.services.Places(), OK = kakao.maps.services.Status.OK;
+  const one = (code, page) => new Promise(res => { const to = setTimeout(() => res(null), 6000); ps.categorySearch(code, (d, st) => { clearTimeout(to); res(st === OK ? d : st === kakao.maps.services.Status.ZERO_RESULT ? [] : null); }, { bounds, page, size: 15 }); });
+  const jobs = [];
+  KKP_CAT.forEach(([code, ic, nm, grp, pages]) => { for (let p = 1; p <= pages; p++) jobs.push(one(code, p).then(d => d && d.map(v => [v, ic, nm, grp]))); });
+  const res = await Promise.all(jobs);
+  if (res.every(r => r === null)) return null; // 카카오 검색이 안 되면(사용량 초과 등) 기존 자료로
+  const seen = new Set(), out = [];
+  res.filter(Boolean).flat().forEach(([v, ic, nm, grp]) => {
+    if (seen.has(v.id)) return; seen.add(v.id);
+    const cat = String(v.category_name || ""), sub = cat.split(">").pop().trim();
+    let i = ic, n = nm, g = grp;
+    if (g === "food" && /치킨/.test(cat)) { i = "🍗"; n = "치킨"; }
+    if (g === "food" && /술집|호프|주점|요리주점/.test(cat)) { i = "🍺"; n = "술집"; g = "bar"; }
+    if (g === "cafe" && /제과|베이커리|도넛/.test(cat)) { i = "🥐"; n = "빵집"; }
+    if (g === "motel" && /호텔/.test(cat + v.place_name)) { i = "🏨"; n = "호텔"; g = "hotel"; }
+    out.push({ id: "kk" + v.id, lat: +v.y, lng: +v.x, name: v.place_name, ic: i, cat: sub && sub !== n ? `${n} · ${sub}` : n, grp: g, src: "kakao", url: v.place_url, t: { "addr:full": v.road_address_name || v.address_name || "", phone: v.phone || "" } });
+  });
+  KKP_MEM.set(key, { t: Date.now(), v: out }); if (KKP_MEM.size > 80) KKP_MEM.delete(KKP_MEM.keys().next().value);
+  return out;
+}
+(() => {
+  const a0 = attachPoi;
+  attachPoi = function () { const c = a0.apply(this, arguments); try { if (c) KKP_CTLS.add(c); } catch {} return c; };
+  const f0 = poiFetchCell;
+  poiFetchCell = async function (key) {
+    const base = await f0.apply(this, arguments);
+    if (typeof key !== "string" || !window.GJ_KAKAO || !(window.__gjMaps || []).some(m => m.__kk) || !kkpWanted()) {
+      return Array.isArray(base) ? base.filter(p => !String(p.id || "").startsWith("kk") || p.src !== "kakao") : base;
+    }
+    let kk = null; try { kk = await kkpCell(key); } catch {}
+    const rest = (Array.isArray(base) ? base : []).filter(p => p && p.src !== "kakao");
+    if (!kk) return rest;
+    return [...rest.filter(p => !KKP_GRPS.has(p.grp)), ...kk];
+  };
+  // 카카오 ↔ 브이월드가 바뀌면 메모리의 편의시설 목록을 비워 다시 받게 해요
+  let was = null;
+  setInterval(() => { const now = !!(window.GJ_KAKAO && (window.__gjMaps || []).some(m => m.__kk)); if (was !== null && was !== now) { try { poiCache.clear(); } catch {} } was = now; }, 2000);
+})();
