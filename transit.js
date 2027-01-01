@@ -15709,7 +15709,7 @@ function vwbAttach(m) {
   try { VWN_MINZ.shop = 17; } catch {}
 })();
 // 🛣 글씨 없는 지도에 도로명·지번 (blk180) — 브이월드 도로명(LT_L_SPRD)·연속지적도(LP_PA_CBND_BUBUN)
-//  - 큰길 이름 15부터, 「○○번길」 17부터 길 방향을 따라 · 지번(예: 920-28)은 18부터 작은 회색 글씨
+//  - 큰길 이름 15부터, 「○○번길」 17부터 길 방향을 따라 · 지번(예: 920-28)은 가장 크게 확대(19)했을 때 띄엄띄엄 작은 회색 글씨
 //  - 장소 이름표와 겹치면 지번·도로명을 빼서 깔끔하게 · 이 기기에 7일 보관
 async function vwrCell(key, data) {
   return vwnCache(`vwr:${data}:${key}`, 7 * 864e5, async () => {
@@ -15740,7 +15740,7 @@ function vwrAttach(m) {
     if (keys.length > 60) { lay.clearLayers(); return; }
     const [roads, lots] = await Promise.all([
       Promise.all(keys.map(k => vwrCell(k, "LT_L_SPRD").catch(() => null))),
-      z >= 18 ? Promise.all(keys.map(k => vwrCell(k, "LP_PA_CBND_BUBUN").catch(() => null))) : Promise.resolve([])
+      z >= 19 ? Promise.all(keys.map(k => vwrCell(k, "LP_PA_CBND_BUBUN").catch(() => null))) : Promise.resolve([])
     ]);
     if (my !== S.seq) return;
     // 장소 이름표가 먼저 자리를 잡도록 잠깐 기다려요
@@ -15751,15 +15751,23 @@ function vwrAttach(m) {
     const hit = bx => taken.some(o => !(bx[2] + 2 < o[0] || bx[0] - 2 > o[2] || bx[3] + 1 < o[1] || bx[1] - 1 > o[3]));
     // 도로명: 이름마다 화면 안에서 가장 긴 곧은 구간 가운데에
     const best = new Map();
+    // 같은 이름 조각들을 모아, 화면 안에서 가장 긴 연결 구간의 가운데(길을 따라 잰 길이 기준)에 놓아요
     roads.flat().filter(Boolean).forEach(({ n, l }) => {
       const minor = /번길$/.test(n); if (minor && z < 17) return;
-      for (let i = 0; i < l.length - 1; i++) {
-        const a = m.latLngToContainerPoint(l[i]), c = m.latLngToContainerPoint(l[i + 1]);
-        const len = Math.hypot(c.x - a.x, c.y - a.y); if (len < n.length * 11 + 20) continue;
-        const mx = (a.x + c.x) / 2, my2 = (a.y + c.y) / 2;
-        if (mx < 20 || my2 < 20 || mx > sz.x - 20 || my2 > sz.y - 20) continue;
-        const o = best.get(n); if (!o || len > o.len) best.set(n, { len, mx, my: my2, ang: Math.atan2(c.y - a.y, c.x - a.x) * 180 / Math.PI });
-      }
+      const pts = l.map(q => m.latLngToContainerPoint(q));
+      let run = [], runs = [];
+      pts.forEach(pt => { const inside = pt.x > 10 && pt.y > 10 && pt.x < sz.x - 10 && pt.y < sz.y - 10; if (inside) run.push(pt); else { if (run.length > 1) runs.push(run); run = []; } });
+      if (run.length > 1) runs.push(run);
+      runs.forEach(r => {
+        let tot = 0; const segs = [];
+        for (let i = 0; i < r.length - 1; i++) { const d = Math.hypot(r[i + 1].x - r[i].x, r[i + 1].y - r[i].y); segs.push(d); tot += d; }
+        if (tot < n.length * 11 + 16) return;
+        let half = tot / 2, i = 0; while (i < segs.length - 1 && half > segs[i]) { half -= segs[i]; i++; }
+        const f = segs[i] ? half / segs[i] : 0, A = r[i], C = r[i + 1];
+        // 글자 길이만큼 앞뒤 점으로 방향을 잡아 덜 기울게
+        const mx = A.x + (C.x - A.x) * f, my2 = A.y + (C.y - A.y) * f;
+        const o = best.get(n); if (!o || tot > o.len) best.set(n, { len: tot, mx, my: my2, ang: Math.atan2(C.y - A.y, C.x - A.x) * 180 / Math.PI });
+      });
     });
     [...best.entries()].sort((p, q) => (/번길$/.test(p[0]) - /번길$/.test(q[0])) || q[1].len - p[1].len).forEach(([n, r]) => {
       let ang = r.ang; if (ang > 90) ang -= 180; if (ang < -90) ang += 180;
@@ -15770,10 +15778,10 @@ function vwrAttach(m) {
       L.marker(ll, { pane: "vwrPane", interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [w, 14], iconAnchor: [w / 2, 7], html: `<div class="vwr-road${/번길$/.test(n) ? " mi" : ""}" style="transform:rotate(${ang.toFixed(1)}deg)">${esc(n)}</div>` }) }).addTo(lay);
     });
     // 지번
-    if (z >= 18) lots.flat().filter(Boolean).forEach(p => {
+    if (z >= 19) lots.flat().filter(Boolean).forEach(p => {
       if (!b.contains([p.lat, p.lng])) return;
       const pt = m.latLngToContainerPoint([p.lat, p.lng]), w = p.n.length * 6.2 + 4;
-      const bx = [pt.x - w / 2, pt.y - 6, pt.x + w / 2, pt.y + 6];
+      const bx = [pt.x - w / 2 - 14, pt.y - 6 - 10, pt.x + w / 2 + 14, pt.y + 6 + 10]; // 띄엄띄엄
       if (hit(bx)) return; taken.push(bx);
       L.marker([p.lat, p.lng], { pane: "vwrPane", interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [w, 12], iconAnchor: [w / 2, 6], html: `<div class="vwr-lot">${esc(p.n)}</div>` }) }).addTo(lay);
     });
