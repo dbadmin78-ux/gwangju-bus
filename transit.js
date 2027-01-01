@@ -14845,3 +14845,15 @@ function kkAttach(m) {
 
 // 카카오 지도 위에는 브이월드 안내문을 띄우지 않아요 (blk165)
 (() => { const st = document.createElement("style"); st.textContent = `.kk-on .gj-vw-warn{display:none !important;}`; document.head.appendChild(st); })();
+// 카카오 지도일 때는 따로 얹던 가게 아이콘·이름(자동 이름표)을 숨겨요 — 카카오 지도에 이미 나와서 겹쳐 보였어요 (blk166)
+(() => {
+  const st = document.createElement("style"); st.textContent = `.kk-on .nv-lbl{display:none !important;}`; document.head.appendChild(st);
+  const sweep = () => (window.__gjMaps || []).forEach(m => {
+    try {
+      const l = m.__poiLbl; if (!l) return;
+      if (m.__kk) { if (m.hasLayer(l)) { l.clearLayers(); m.removeLayer(l); } }
+      else if (!m.hasLayer(l)) l.addTo(m);
+    } catch {}
+  });
+  setInterval(sweep, 1500); setTimeout(sweep, 500);
+})();
