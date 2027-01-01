@@ -14617,3 +14617,191 @@ setTimeout(planHistoryToTop, 1500);
   };
   mini(); setTimeout(mini, 1500);
 })();
+
+// 🗺 기본 지도를 카카오맵으로 (blk163) — 무료 사용량 안에서만
+//  - 지도 그림은 카카오맵(Web SDK), 그 위에 버스·정류장·CCTV·유가·화장실·와이파이·길찾기 선 등을 그대로 얹어요 (좌표계 WTM에 맞춰 정확히 겹침)
+//  - 카카오맵 앱은 유료 설정을 켜지 않아서, 하루 무료 사용량(웹 지도 30만 건)을 넘으면 카카오가 지도를 내주지 않아요
+//    → 그때(또는 카카오 접속 장애 때)는 자동으로 브이월드 지도로 보여 줘요. 추가 요금은 생기지 않아요
+//  - 🗂 패널의 「브이월드 지도로 보기」로 직접 바꿀 수도 있어요 (돌아오기: 지도 오른쪽 위 「카카오 지도로」)
+//  - 장소·주소 검색은 지금처럼(카카오 우선, 안 되면 브이월드) 그대로 둬요
+// 점검용: 주소 끝에 ?kkfail=1 을 붙이면 카카오 사용량 초과 상황을 흉내 내요
+if (/[?&]kkfail=1/.test(location.search)) kakaoReady = () => Promise.resolve(false);
+window.GJ_KAKAO = (() => { try { return localStorage.getItem("gjbis_map_engine") !== "vw"; } catch { return true; } })();
+const KKTM = (() => {
+  const A = 6378137, F = 1 / 298.257222101, E2 = 2 * F - F * F, EP2 = E2 / (1 - E2), K0 = 1, LA0 = 38 * Math.PI / 180, LO0 = 127 * Math.PI / 180, X0 = 200000, Y0 = 500000, R = Math.PI / 180;
+  const e4 = E2 * E2, e6 = e4 * E2;
+  const Mf = p => A * ((1 - E2 / 4 - 3 * e4 / 64 - 5 * e6 / 256) * p - (3 * E2 / 8 + 3 * e4 / 32 + 45 * e6 / 1024) * Math.sin(2 * p) + (15 * e4 / 256 + 45 * e6 / 1024) * Math.sin(4 * p) - (35 * e6 / 3072) * Math.sin(6 * p));
+  const M0 = Mf(LA0);
+  const fwd = (lat, lng) => {
+    const p = lat * R, s = Math.sin(p), c = Math.cos(p), t = Math.tan(p), N = A / Math.sqrt(1 - E2 * s * s), T = t * t, C = EP2 * c * c, a = (lng * R - LO0) * c;
+    return [X0 + K0 * N * (a + (1 - T + C) * a ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * EP2) * a ** 5 / 120),
+      Y0 + K0 * (Mf(p) - M0 + N * t * (a * a / 2 + (5 - T + 9 * C + 4 * C * C) * a ** 4 / 24 + (61 - 58 * T + T * T + 600 * C - 330 * EP2) * a ** 6 / 720))];
+  };
+  const inv = (X, Y) => {
+    const M = M0 + (Y - Y0) / K0, mu = M / (A * (1 - E2 / 4 - 3 * e4 / 64 - 5 * e6 / 256)), e1 = (1 - Math.sqrt(1 - E2)) / (1 + Math.sqrt(1 - E2));
+    const p1 = mu + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * Math.sin(2 * mu) + (21 * e1 * e1 / 16 - 55 * e1 ** 4 / 32) * Math.sin(4 * mu) + (151 * e1 ** 3 / 96) * Math.sin(6 * mu) + (1097 * e1 ** 4 / 512) * Math.sin(8 * mu);
+    const s = Math.sin(p1), c = Math.cos(p1), t = Math.tan(p1), C1 = EP2 * c * c, T1 = t * t, N1 = A / Math.sqrt(1 - E2 * s * s), R1 = A * (1 - E2) / Math.pow(1 - E2 * s * s, 1.5), D = (X - X0) / (N1 * K0);
+    const lat = p1 - (N1 * t / R1) * (D * D / 2 - (5 + 3 * T1 + 10 * C1 - 4 * C1 * C1 - 9 * EP2) * D ** 4 / 24 + (61 + 90 * T1 + 298 * C1 + 45 * T1 * T1 - 252 * EP2 - 3 * C1 * C1) * D ** 6 / 720);
+    const lng = LO0 + (D - (1 + 2 * T1 + C1) * D ** 3 / 6 + (5 - 2 * C1 + 28 * T1 - 3 * C1 * C1 + 8 * EP2 + 24 * T1 * T1) * D ** 5 / 120) / c;
+    return [lat / R, lng / R];
+  };
+  return { fwd, inv };
+})();
+// 카카오맵 단계(level 1~14) ↔ 지도 확대 단계(zoom 19~6): level = 20 - zoom, 1픽셀 = 2^(level-3) m
+L.CRS.KAKAO = L.extend({}, L.CRS.Earth, {
+  code: "KAKAO-WTM",
+  projection: { project: ll => { const [x, y] = KKTM.fwd(ll.lat, ll.lng); return new L.Point(x, y); }, unproject: p => { const [a, b] = KKTM.inv(p.x, p.y); return new L.LatLng(a, b); }, bounds: L.bounds([-400000, -400000], [800000, 1400000]) },
+  transformation: new L.Transformation(1, 400000, -1, 1400000),
+  scale: z => Math.pow(2, z - 17),
+  zoom: s => Math.log(s) / Math.LN2 + 17,
+  infinite: true
+});
+if (window.GJ_KAKAO) L.Map.mergeOptions({ crs: L.CRS.KAKAO, zoomAnimation: false, fadeAnimation: false, zoomSnap: 1, zoomDelta: 1, minZoom: 6, maxZoom: 19 });
+const KK_TYPES = { road: "일반 지도", sky: "스카이뷰", hybrid: "스카이뷰 + 이름" };
+const KK_OVS = { TRAFFIC: "🚦 교통정보", USE_DISTRICT: "📐 지적편집도", BICYCLE: "🚲 자전거길", TERRAIN: "⛰ 지형도", ROADVIEW: "📷 로드뷰 길" };
+function kkPref() { try { return JSON.parse(localStorage.getItem("gjbis_kk_pref") || "{}"); } catch { return {}; } }
+function kkSavePref(p) { try { localStorage.setItem("gjbis_kk_pref", JSON.stringify(p)); } catch {} }
+function kkAttach(m) {
+  if (!m || m.__kk || !window.GJ_KAKAO || !window.kakao || !kakao.maps || !kakao.maps.Map) return;
+  const c = m.getContainer(); if (!c) return;
+  // 이미 만들어진 지도는 좌표계를 카카오맵에 맞게 바꿔요
+  if (m.options.crs !== L.CRS.KAKAO) {
+    const ctr = m.getCenter(), z = Math.min(19, Math.max(6, Math.round(m.getZoom())));
+    m.options.crs = L.CRS.KAKAO; m.options.zoomSnap = 1; m.options.zoomDelta = 1;
+    try { m._resetView(ctr, z, true); } catch { try { m.setView(ctr, z, { reset: true }); } catch {} }
+  }
+  m._zoomAnimated = false; m.options.fadeAnimation = false;
+  m.setMinZoom(6); m.setMaxZoom(19);
+  const S = m.__kk = {};
+  const div = document.createElement("div");
+  div.className = "kk-under";
+  c.insertBefore(div, c.firstChild);
+  c.classList.add("kk-on");
+  const pref = kkPref();
+  const km = S.map = new kakao.maps.Map(div, { center: new kakao.maps.LatLng(m.getCenter().lat, m.getCenter().lng), level: Math.min(14, Math.max(1, 20 - Math.round(m.getZoom()))), draggable: false, scrollwheel: false, disableDoubleClick: true, disableDoubleClickZoom: true, keyboardShortcuts: false, tileAnimation: false });
+  try { km.setCopyrightPosition(kakao.maps.CopyrightPosition.BOTTOMRIGHT, true); } catch {}
+  const T = kakao.maps.MapTypeId;
+  const setType = t => { km.setMapTypeId(t === "sky" ? T.SKYVIEW : t === "hybrid" ? T.HYBRID : T.ROADMAP); };
+  setType(pref.type || "road");
+  S.ov = new Set();
+  const setOv = (k, on) => { if (on && !S.ov.has(k)) { km.addOverlayMapTypeId(T[k]); S.ov.add(k); } if (!on && S.ov.has(k)) { km.removeOverlayMapTypeId(T[k]); S.ov.delete(k); } };
+  (pref.ov || []).forEach(k => KK_OVS[k] && setOv(k, true));
+  S.setType = setType; S.setOv = setOv;
+  let raf = 0;
+  const sync = () => {
+    raf = 0;
+    const z = m.getZoom(), lv = Math.min(14, Math.max(1, 20 - Math.round(z))), ct = m.getCenter();
+    if (km.getLevel() !== lv) km.setLevel(lv, { animate: false });
+    km.setCenter(new kakao.maps.LatLng(ct.lat, ct.lng));
+  };
+  const later = () => { if (!raf) raf = requestAnimationFrame(sync); };
+  m.on("move zoom viewreset", later);
+  m.on("resize", () => { km.relayout(); sync(); });
+  try { new ResizeObserver(() => { km.relayout(); sync(); }).observe(c); } catch {}
+  sync();
+  // 브이월드·OSM 지도 그림과 브이월드 겹침 지도는 끄고, 교통(ITS) 그림은 카카오 교통정보로 바꿔요
+  const tame = l => {
+    if (!(l instanceof L.GridLayer)) return;
+    if (l.__kkTamed) return; l.__kkTamed = true;
+    try { if (l.options.attribution && m.attributionControl) m.attributionControl.removeAttribution(l.options.attribution); } catch {}
+    l._update = function () {}; l._addTile = function () {};
+    try { const ct = l.getContainer && l.getContainer(); if (ct) ct.style.display = "none"; } catch {}
+    if (/its\.go\.kr/.test(l._url || "")) { l.__kkTraffic = true; setOv("TRAFFIC", true); l.once("remove", () => { if (!(kkPref().ov || []).includes("TRAFFIC")) setOv("TRAFFIC", false); }); }
+  };
+  m.eachLayer(tame);
+  m.on("layeradd", e => tame(e.layer));
+  // 브이월드 관련 버튼 숨기기
+  const hideVw = () => {
+    c.querySelectorAll(".mt-btn").forEach(b => { const t = (b.textContent || "").trim(); if (/^(저장|지적)$/.test(t) || b.classList.contains("mt-cad")) b.style.display = "none"; });
+    c.querySelectorAll("button").forEach(b => { if (/정밀 지도/.test(b.textContent || "")) b.style.display = "none"; });
+  };
+  hideVw(); setTimeout(hideVw, 800); setTimeout(hideVw, 3000);
+  // 🗂 카카오맵 설정
+  const Ctl = L.Control.extend({ options: { position: "topright" }, onAdd() {
+    const wrap = L.DomUtil.create("div", "kk-ctl");
+    wrap.innerHTML = `<button type="button" class="kk-btn" title="지도 종류·겹쳐 보기">🗂</button><div class="kk-pan"></div>`;
+    L.DomEvent.disableClickPropagation(wrap); L.DomEvent.disableScrollPropagation(wrap);
+    const pan = wrap.querySelector(".kk-pan");
+    const draw = () => {
+      const p = kkPref(), t = p.type || "road";
+      pan.innerHTML = `<div class="kk-h">지도 종류</div><div class="kk-row">${Object.entries(KK_TYPES).map(([k, v]) => `<button type="button" data-t="${k}" class="${k === t ? "on" : ""}">${v}</button>`).join("")}</div>
+        <div class="kk-h">겹쳐 보기</div><div class="kk-row">${Object.entries(KK_OVS).map(([k, v]) => `<button type="button" data-o="${k}" class="${S.ov.has(k) ? "on" : ""}">${v}</button>`).join("")}</div>
+        <div class="kk-src">지도: 카카오맵 (무료 사용량 안에서만 · 넘으면 브이월드로 자동 전환)</div><button type="button" class="kk-vw" data-eng="vw">🗺 브이월드 지도로 보기</button>`;
+    };
+    wrap.querySelector(".kk-btn").onclick = () => { const s = pan.classList.toggle("show"); if (s) draw(); };
+    pan.addEventListener("click", e => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.eng) { try { localStorage.setItem("gjbis_map_engine", "vw"); } catch {} location.reload(); return; }
+      const p = kkPref();
+      if (b.dataset.t) { p.type = b.dataset.t; setType(p.type); }
+      if (b.dataset.o) { const k = b.dataset.o, on = !S.ov.has(k); setOv(k, on); p.ov = [...S.ov]; }
+      kkSavePref(p); draw();
+      (window.__gjMaps || []).forEach(o => { if (o !== m && o.__kk) { if (b.dataset.t) o.__kk.setType(p.type); if (b.dataset.o) o.__kk.setOv(b.dataset.o, S.ov.has(b.dataset.o)); } });
+    });
+    return wrap;
+  } });
+  new Ctl().addTo(m);
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `
+  .kk-on.leaflet-container{background:transparent !important;}
+  .kk-under{position:absolute;inset:0;z-index:0;pointer-events:none;}
+  .kk-on .leaflet-control-layers,.kk-on .vwl-btn,.kk-on .vwl-panel,.kk-on .nc-btn,.kk-on .mt-cad{display:none !important;}
+  .kk-on .leaflet-bottom.leaflet-right{margin-bottom:18px;}
+  .kk-btn{width:44px;height:44px;border:none;border-radius:12px;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.25);cursor:pointer;font-size:19px;color:#1f2937;}
+  .kk-pan{display:none;position:absolute;right:0;top:50px;width:250px;background:#fff;border-radius:14px;box-shadow:0 6px 20px rgba(0,0,0,.25);padding:10px 12px;z-index:1000;}
+  .kk-pan.show{display:block;} .kk-ctl{position:relative;}
+  .kk-h{font-size:12px;font-weight:800;color:#495057;margin:4px 0 6px;}
+  .kk-row{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px;}
+  .kk-row button{border:1px solid #dee2e6;background:#fff;border-radius:16px;padding:5px 10px;font-size:12.5px;cursor:pointer;}
+  .kk-row button.on{background:#1971c2;border-color:#1971c2;color:#fff;font-weight:700;}
+  .kk-src{font-size:10.5px;color:#adb5bd;margin-top:4px;}
+  .kk-vw,.kk-back{margin-top:6px;width:100%;border:1px solid #dee2e6;background:#f8f9fa;border-radius:10px;padding:7px;font-size:12.5px;cursor:pointer;}
+  .kk-back{width:auto;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.25);border:none;font-weight:700;}
+  @media (max-width:560px){.kk-btn{width:40px;height:40px;}}
+  `;
+  document.head.appendChild(st);
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { kkAttach(m); } catch (e) { console.warn("카카오맵", e); } });
+  L.Map.addInitHook(function () { const m = this; setTimeout(() => window.GJ_KAKAO && kakaoReady().then(ok => { if (ok && window.GJ_KAKAO) { try { kkAttach(m); } catch (e) { console.warn("카카오맵", e); } } }), 0); });
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) { const out = ab.apply(this, arguments); if (window.GJ_KAKAO) kakaoReady().then(ok => { if (ok) { try { kkAttach(m); } catch (e) { console.warn("카카오맵", e); } setTimeout(() => { try { m.setMaxZoom(19); } catch {} }, 300); } }); return out; };
+  (window.GJ_KAKAO ? kakaoReady() : Promise.resolve(false)).then(ok => {
+    if (!ok) { // 카카오맵을 못 불러오면 예전 지도(웹 메르카토르)로 되돌려요
+      window.GJ_KAKAO = false;
+      L.Map.mergeOptions({ crs: L.CRS.EPSG3857, zoomAnimation: true, fadeAnimation: true, maxZoom: 21 });
+      (window.__gjMaps || []).forEach(m => { if (m.options.crs === L.CRS.KAKAO) { const c0 = m.getCenter(), z0 = m.getZoom(); m.options.crs = L.CRS.EPSG3857; try { m._resetView(c0, z0, true); } catch {} } });
+      console.info("카카오맵을 불러오지 못해(무료 사용량 초과 등) 브이월드 지도로 보여 줘요");
+      return;
+    }
+    sweep(); setTimeout(sweep, 1500); setTimeout(sweep, 5000);
+  });
+})();
+// 🚦 「교통」 버튼을 켜면 카카오맵 실시간 교통정보도 함께
+(() => {
+  const hook = m => {
+    if (!m || !m.__kk || m.__kkTr) return;
+    const b = [...m.getContainer().querySelectorAll(".mt-btn")].find(x => (x.textContent || "").trim() === "교통");
+    if (!b) return;
+    m.__kkTr = true;
+    b.addEventListener("click", () => setTimeout(() => { m.__kk.setOv("TRAFFIC", b.classList.contains("on")); }, 50));
+  };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { hook(m); } catch {} });
+  setInterval(sweep, 3000); sweep();
+})();
+// 브이월드 지도로 바꿔 둔 경우: 지도 오른쪽 위 「카카오 지도로」 버튼
+(() => {
+  if (window.GJ_KAKAO) return;
+  const add = m => {
+    if (!m || m.__kkBack || !m.getContainer()) return; m.__kkBack = true;
+    const C = L.Control.extend({ options: { position: "topright" }, onAdd() {
+      const b = L.DomUtil.create("button", "kk-back"); b.type = "button"; b.textContent = "카카오 지도로";
+      L.DomEvent.disableClickPropagation(b);
+      b.onclick = () => { try { localStorage.removeItem("gjbis_map_engine"); } catch {} location.reload(); };
+      return b;
+    } });
+    new C().addTo(m);
+  };
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { add(m); } catch {} });
+  setTimeout(sweep, 800); setInterval(sweep, 3000);
+})();
