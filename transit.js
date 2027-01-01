@@ -15350,153 +15350,53 @@ function kkpRowPaint(bar) {
   setInterval(sweep, 1200); setTimeout(sweep, 400);
 })();
 
-// 🗺 브이월드 지도로 볼 때: 지도 그림의 글씨는 빼고, 카카오에서 확인한 주변 지역명만 (blk174)
-//  - 브이월드 바탕은 글씨가 그림에 인쇄돼 있어 빼는 설정이 없어요 → 글씨 없는 일반 지도(CARTO, © OpenStreetMap)로 바꿔요
-//  - 그 위에 카카오에서 확인한 이름만: 동 이름(행정동) · 지하철역 · 공원 · 학교 · 공공기관 · 관광명소 · 문화시설 · 아파트(크게 확대)
-//  - 카카오 이름은 화면에만 쓰고 저장하지 않아요(메모리 10분) · 카카오에 못 닿으면 브이월드 정밀 지도(글씨 포함)로 돌아가요
-//  - 오른쪽 위 ▤ 바탕 지도 목록에서 다른 지도를 고르면 그걸 기억해요
-const NL_NAME = "🗺 글씨 없는 지도";
-const KN_MEM = new Map();
-const KN_STYLE = { dong: [0, "kn-dong"], SW8: [1, "kn-st"], park: [2, "kn-park"], SC4: [3, "kn-sc"], PO3: [4, "kn-po"], AT4: [5, "kn-at"], CT1: [5, "kn-ct"], apt: [6, "kn-apt"] };
-const knMem = async (k, fn) => { const h = KN_MEM.get(k); if (h && Date.now() - h.t < 600000) return h.v; const v = await fn(); if (v) { KN_MEM.set(k, { t: Date.now(), v }); if (KN_MEM.size > 400) KN_MEM.delete(KN_MEM.keys().next().value); } return v; };
-async function knCell(key, z) {
-  if (!(await kakaoReady()) || !kakao.maps.services) return null;
-  const [y, x] = key.split(":").map(Number), S = kakao.maps.services, ST = S.Status;
-  const bounds = new kakao.maps.LatLngBounds(new kakao.maps.LatLng(y * POI_CELL, x * POI_CELL), new kakao.maps.LatLng((y + 1) * POI_CELL, (x + 1) * POI_CELL));
-  const ps = new S.Places();
-  const wrap = f => new Promise(res => { const to = setTimeout(() => res(null), 6000); f((d, st) => { clearTimeout(to); res(st === ST.OK ? d : st === ST.ZERO_RESULT ? [] : null); }); });
-  const cat = code => knMem(`c|${key}|${code}`, () => wrap(cb => ps.categorySearch(code, cb, { bounds, size: 15 })));
-  const kw = (q, t) => knMem(`k|${key}|${q}`, () => wrap(cb => ps.keywordSearch(q, cb, { bounds, size: 15 }))).then(d => d && d.filter(v => t(v)));
-  const jobs = [cat("SW8").then(d => d && d.map(v => ["SW8", v])), kw("공원", v => /공원/.test(v.place_name) && /공원|관광,명소/.test(v.category_name)).then(d => d && d.map(v => ["park", v]))];
-  if (z >= 15) jobs.push(cat("SC4").then(d => d && d.filter(v => /학교$|초등학교|중학교|고등학교|대학교/.test(v.place_name) && !/학원|교습/.test(v.place_name)).map(v => ["SC4", v])), cat("PO3").then(d => d && d.map(v => ["PO3", v])), cat("AT4").then(d => d && d.map(v => ["AT4", v])), cat("CT1").then(d => d && d.map(v => ["CT1", v])));
-  if (z >= 16) jobs.push(kw("아파트", v => /아파트/.test(v.category_name) && !/상가|관리사무소|동$/.test(v.place_name)).then(d => d && d.map(v => ["apt", v])));
-  // 동 이름: 칸 안 3×3 지점의 행정동
-  const geo = new S.Geocoder();
-  const pts = []; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) pts.push([(y + (i + 0.5) / 3) * POI_CELL, (x + (j + 0.5) / 3) * POI_CELL]);
-  const dong = knMem(`d|${key}`, async () => {
-    const r = await Promise.all(pts.map(p => wrap(cb => geo.coord2RegionCode(p[1], p[0], cb)).then(d => d && (d.find(v => v.region_type === "H") || {}).region_3depth_name ? [p, d.find(v => v.region_type === "H").region_3depth_name] : null)));
-    if (r.every(v => v === null)) return null;
-    return r.filter(Boolean);
-  });
-  const res = await Promise.all([...jobs, dong]);
-  if (res.every(v => v === null)) return null;
-  const out = [];
-  res.slice(0, -1).forEach(a => (a || []).forEach(([t, v]) => out.push({ t, name: v.place_name.replace(/\s*(정문|후문|\d+번출구)$/, ""), lat: +v.y, lng: +v.x, id: v.id })));
-  (res[res.length - 1] || []).forEach(([p, n]) => out.push({ t: "dong", name: n, lat: p[0], lng: p[1], id: "d" + n + key }));
-  return out;
-}
+// 🗺 브이월드 지도로 볼 때는 브이월드 자료만, 브이월드 최신 지도로 (blk175)
+//  - 카카오 장소 이름·검색을 쓰지 않아요 (바탕 지도·장소 검색·주변 편의시설 모두 브이월드)
+//  - 지도 그림은 브이월드 최신판(주 단위로 새로 받기), 장소 이름은 브이월드 최신 장소 검색 자료
+//  - 잘린 이름(「농성공단」/「농성공단어린이공원」)은 온전한 이름으로 합치고, 지도 위 자동 가게 이름표는 숨겨 지도 글씨와 겹쳐 틀려 보이지 않게
 
-// 글씨 없는 지도: OpenFreeMap(키 없이 무료, OpenStreetMap) 벡터 지도에서 글씨 층만 빼고 그려요
-let __nlStyle = null, __nlLoading = null;
-function nlLoad() {
-  if (__nlLoading) return __nlLoading;
-  const js = src => new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
-  const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css"; document.head.appendChild(css);
-  __nlLoading = (async () => {
-    try {
-      const st = await fetch("https://tiles.openfreemap.org/styles/liberty").then(r => r.json());
-      st.layers = st.layers.filter(l => l.type !== "symbol" && l.type !== "fill-extrusion");
-      __nlStyle = st;
-      if (!window.maplibregl) await js("https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js");
-      if (!L.maplibreGL) await js("https://cdn.jsdelivr.net/npm/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js");
-      window.__nlReady = !!(window.maplibregl && L.maplibreGL);
-    } catch (e) { console.warn("글씨 없는 지도를 불러오지 못했어요", e); window.__nlReady = false; }
-  })();
-  return __nlLoading;
-}
-function nlLayer() {
-  const lay = L.maplibreGL({ style: JSON.parse(JSON.stringify(__nlStyle)), attribution: '&copy; <a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> 기여자 · 장소 이름 &copy; Kakao', interactive: false });
-  return lay;
-}
-function knAttach(m) {
-  if (!m || m.__kn) return;
-  if (!m.getPane("knPane")) { m.createPane("knPane"); m.getPane("knPane").style.zIndex = 450; m.getPane("knPane").style.pointerEvents = "none"; }
-  const lay = L.layerGroup(); const S = m.__kn = { lay, seq: 0, fail: false };
-  const run = async () => {
-    const my = ++S.seq;
-    if (m.__kk || !m.hasLayer(m._baseTiles && m._baseTiles[NL_NAME])) { lay.clearLayers(); if (m.hasLayer(lay)) m.removeLayer(lay); return; }
-    if (!m.hasLayer(lay)) lay.addTo(m);
-    const z = m.getZoom();
-    if (z < 13) { lay.clearLayers(); return; }
-    const b = m.getBounds(), keys = [];
-    for (let y = Math.floor(b.getSouth() / POI_CELL); y <= Math.floor(b.getNorth() / POI_CELL); y++) for (let x = Math.floor(b.getWest() / POI_CELL); x <= Math.floor(b.getEast() / POI_CELL); x++) keys.push(`${y}:${x}`);
-    if (keys.length > 12) { // 넓게 보면 가운데 칸들만
-      const c = m.getCenter(), cy = Math.floor(c.lat / POI_CELL), cx = Math.floor(c.lng / POI_CELL);
-      keys.sort((a, bb) => { const [ay, ax] = a.split(":").map(Number), [by, bx] = bb.split(":").map(Number); return (Math.abs(ay - cy) + Math.abs(ax - cx)) - (Math.abs(by - cy) + Math.abs(bx - cx)); }).splice(12);
-    }
-    const parts = await Promise.all(keys.map(k => knCell(k, z).catch(() => null)));
-    if (my !== S.seq) return;
-    if (parts.every(p => p === null)) { knFallback(m); return; }
-    // 같은 이름 합치기: 동은 지점들 가운데, 나머지는 같은 이름 중 하나
-    const dongs = new Map(), items = [], seen = new Set();
-    parts.flat().filter(Boolean).forEach(p => {
-      if (p.t === "dong") { const d = dongs.get(p.name) || { n: 0, lat: 0, lng: 0 }; d.n++; d.lat += p.lat; d.lng += p.lng; dongs.set(p.name, d); return; }
-      const k = p.name.replace(/\s+/g, ""); if (seen.has(k)) return; seen.add(k); items.push(p);
-    });
-    dongs.forEach((d, n) => items.push({ t: "dong", name: n, lat: d.lat / d.n, lng: d.lng / d.n }));
-    const show = it => it.t === "dong" ? z <= 17 : it.t === "SW8" || it.t === "park" ? z >= 14 : it.t === "apt" ? z >= 16 : z >= 15;
-    const boxes = [], sz = m.getSize();
-    lay.clearLayers();
-    items.filter(show).filter(it => b.contains([it.lat, it.lng])).sort((a, c) => KN_STYLE[a.t][0] - KN_STYLE[c.t][0]).forEach(it => {
-      const pt = m.latLngToContainerPoint([it.lat, it.lng]);
-      const w = it.name.length * (it.t === "dong" ? 13 : 11.5) + 10, h = it.t === "dong" ? 20 : 17;
-      const bx = [pt.x - w / 2, pt.y - h / 2, pt.x + w / 2, pt.y + h / 2];
-      if (bx[0] < 0 || bx[1] < 0 || bx[2] > sz.x || bx[3] > sz.y) return;
-      if (boxes.some(o => !(bx[2] + 4 < o[0] || bx[0] - 4 > o[2] || bx[3] + 2 < o[1] || bx[1] - 2 > o[3]))) return;
-      boxes.push(bx);
-      L.marker([it.lat, it.lng], { pane: "knPane", interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [w, h], iconAnchor: [w / 2, h / 2], html: `<div class="kn-lbl ${KN_STYLE[it.t][1]}">${esc(it.name)}</div>` }) }).addTo(lay);
-    });
+// 🗺 브이월드 최신 지도로 (공식 WMTS 1.0.0 · Base/white/midnight/Satellite/Hybrid)
+//  - 브이월드가 같은 주소의 지도 그림을 새로 바꿔도 브라우저에 저장된 옛 그림이 남지 않게, 지도 그림 주소에 주(週) 단위 버전을 붙여요
+//  - 회색·어두운 지도는 브이월드가 18단계까지만 그려서, 19단계부터는 18단계 그림을 키워 보여 줘요 (그동안 빈 화면이 되던 문제)
+//  - 바탕 지도를 다른 것으로 바꿔 두었던 분도 한 번은 브이월드 「🗺 정밀 지도」로 맞춰요 (그 뒤엔 고른 대로)
+const VW_LATEST = (() => { const d = new Date(), y = d.getFullYear(), s = new Date(y, 0, 1); return y + "w" + Math.ceil(((d - s) / 864e5 + s.getDay() + 1) / 7); })();
+function vwLatestFix(m) {
+  if (!m || !m._baseTiles || m.__vwLatest) return;
+  m.__vwLatest = true;
+  const fix = l => {
+    if (!l) return;
+    if (l.eachLayer && !(l instanceof L.TileLayer)) { l.eachLayer(fix); return; }
+    if (!(l instanceof L.TileLayer) || l instanceof L.TileLayer.WMS || !/api\.vworld\.kr\/req\/wmts/.test(l._url || "")) return;
+    if (/\/(white|midnight)\//.test(l._url)) { l.options.maxNativeZoom = 18; l.options.maxZoom = 21; }
+    else { l.options.maxNativeZoom = 19; l.options.maxZoom = 21; }
+    if (!/[?&]v=/.test(l._url)) l.setUrl(l._url + "?v=" + VW_LATEST, !m.hasLayer(l));
   };
-  let tmr = null; const later = () => { clearTimeout(tmr); tmr = setTimeout(run, 450); };
-  m.on("moveend zoomend baselayerchange", later);
-  m.on("zoomstart", () => lay.clearLayers());
-  S.run = later; later();
-}
-function knFallback(m) {
-  if (!m._baseTiles) return;
-  const B = m._baseTiles, to = B["🗺 정밀 지도"] || B["🗺 기본 지도"];
-  if (!to || !m.hasLayer(B[NL_NAME])) return;
-  m.removeLayer(B[NL_NAME]); to.addTo(m);
-  if (m.__kn) m.__kn.lay.clearLayers();
-  console.info("카카오 지역명을 받을 수 없어 브이월드 정밀 지도(글씨 포함)로 보여 줘요");
+  Object.values(m._baseTiles).forEach(fix);
 }
 (() => {
-  const st = document.createElement("style");
-  st.textContent = `.kn-lbl{white-space:nowrap;text-align:center;font-family:inherit;letter-spacing:-.4px;line-height:1.2;color:#374151;font-size:11.5px;font-weight:600;
-    text-shadow:-1.5px 0 #fff,1.5px 0 #fff,0 -1.5px #fff,0 1.5px #fff,-1px -1px #fff,1px 1px #fff,-1px 1px #fff,1px -1px #fff;}
-  .kn-lbl.kn-dong{font-size:13.5px;font-weight:800;color:#4b5563;letter-spacing:1px;}
-  .kn-lbl.kn-st{color:#1d4ed8;font-weight:800;} .kn-lbl.kn-st::before{content:"🚇 ";font-size:10px;}
-  .kn-lbl.kn-park{color:#15803d;} .kn-lbl.kn-sc{color:#92400e;} .kn-lbl.kn-po{color:#475569;} .kn-lbl.kn-at,.kn-lbl.kn-ct{color:#7c2d12;} .kn-lbl.kn-apt{color:#6b7280;font-weight:500;font-size:11px;}`;
-  document.head.appendChild(st);
-  const NLK = "gjbis_vw_nolabel2"; // "0" = 사용자가 다른 바탕을 골랐어요
-  const add = m => {
-    if (!m || m.__nl || !m._baseTiles || m.__kk) return;
-    m.__nl = true;
-    const nl = nlLayer();
-    m._baseTiles[NL_NAME] = nl;
-    try { if (m.__layersCtl) m.__layersCtl.addBaseLayer(nl, NL_NAME); } catch {}
-    let pref = "1"; try { pref = localStorage.getItem(NLK) || "1"; } catch {}
-    if (pref !== "0") { Object.values(m._baseTiles).forEach(l => { if (l !== nl && m.hasLayer(l)) m.removeLayer(l); }); nl.addTo(m); }
-    // 사용자가 ▤ 목록에서 직접 고른 경우만 기억해요 (코드가 바탕을 바꿀 때는 기억하지 않아요)
-    try { const box = m.__layersCtl && m.__layersCtl.getContainer(); if (box) box.addEventListener("change", () => setTimeout(() => { try { localStorage.setItem(NLK, m.hasLayer(nl) ? "1" : "0"); } catch {} }, 0)); } catch {}
-    knAttach(m);
+  // 한 번만: 바탕 지도를 브이월드 정밀 지도로
+  try {
+    if (localStorage.getItem("gjbis_vw_latest") !== "1") {
+      if (typeof vworldKey === "function" && vworldKey()) localStorage.setItem("gjbis_basemap2", "🗺 정밀 지도");
+      localStorage.setItem("gjbis_vw_latest", "1");
+    }
+  } catch {}
+  const ab = addBaseLayers;
+  addBaseLayers = function (m) {
+    const out = ab.apply(this, arguments);
+    try { vwLatestFix(m); } catch {}
+    return out;
   };
-  const sweep = () => {
-    if (kkMode() && window.GJ_KAKAO) return;
-    (window.__gjMaps || []).forEach(m => {
-      try {
-        if (m.__kk) return;
-        if (!m.__nl) { if (!window.__nlReady) { nlLoad(); return; } add(m); m.__nlUntil = Date.now() + 15000; return; }
-        // 처음 15초 안에 다른 코드가 예전 바탕을 다시 켜면 글씨 없는 지도로 다시 맞춰요 (사용자가 직접 고른 경우 제외)
-        let pref = "1"; try { pref = localStorage.getItem(NLK) || "1"; } catch {}
-        const nl = m._baseTiles && m._baseTiles[NL_NAME];
-        if (nl && pref !== "0" && Date.now() < (m.__nlUntil || 0) && !m.hasLayer(nl)) {
-          Object.values(m._baseTiles).forEach(l => { if (l !== nl && m.hasLayer(l)) m.removeLayer(l); }); nl.addTo(m);
-        }
-      } catch (e) { console.warn(e); }
-    });
-  };
-  setInterval(sweep, 1500); setTimeout(sweep, 2600);
-  // 글씨를 줄이는 김에 지도 위 자동 가게 이름표(브이월드·OSM 자료)도 브이월드 모드에서 숨겨요
-  const st2 = document.createElement("style"); st2.textContent = `.nv-lbl{display:none !important;}`; document.head.appendChild(st2);
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { vwLatestFix(m); } catch {} });
+  sweep(); setTimeout(sweep, 1500); setTimeout(sweep, 5000);
+})();
+
+(() => {
+  // 카카오 장소 검색은 카카오 지도일 때만 (브이월드 모드면 빈 결과 → 브이월드 검색만 보여요)
+  const kp0 = kakaoPlaces;
+  kakaoPlaces = async function () { if (!window.GJ_KAKAO) return []; return kp0.apply(this, arguments); };
+  // 예전 「글씨 없는 지도」 설정 정리
+  try { if (localStorage.getItem("gjbis_basemap2") === "🗺 글씨 없는 지도") localStorage.setItem("gjbis_basemap2", "🗺 정밀 지도"); localStorage.removeItem("gjbis_vw_nolabel2"); } catch {}
+  // 브이월드 모드에선 지도 위 자동 가게 이름표(nv-lbl)를 숨겨요 — 지도 그림 글씨와 겹쳐 엉뚱해 보였어요
+  const st = document.createElement("style"); st.textContent = `.nv-lbl{display:none !important;}`; document.head.appendChild(st);
 })();
