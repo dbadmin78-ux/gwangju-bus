@@ -15462,7 +15462,7 @@ const vwnCenter = g => { // 가장 큰 고리의 가운데
   } catch { return null; }
 };
 async function vwnLandmarks(key) {
-  return vwnCache("vwn:lm2:" + key, 3 * 864e5, async () => {
+  return vwnCache("vwn:lm3:" + key, 3 * 864e5, async () => {
     const [y, x] = key.split(":").map(Number);
     const bb = `${(x * POI_CELL).toFixed(4)},${(y * POI_CELL).toFixed(4)},${((x + 1) * POI_CELL).toFixed(4)},${((y + 1) * POI_CELL).toFixed(4)}`;
     const parts = await Promise.all(VWN_Q.map(q => vwJsonp({ query: q, type: "place", size: 100, bbox: bb }, 12000)));
@@ -15475,6 +15475,8 @@ async function vwnLandmarks(key) {
       const c = VWN_CLS.find(([re]) => re.test(v.cat) || re.test(v.name)); if (!c) return;
       if (c[1] === "st" && !/역$|터미널/.test(v.name)) return;
       if (c[1] === "sc" && !/(초등학교|중학교|고등학교|대학교|학교|대학|캠퍼스)$/.test(v.name)) return;
+      if (/동물병원|애견|반려|펫/.test(v.name + v.cat)) return;
+      if (c[2] === "🏨" && !/호텔/.test(v.cat)) return;
       if (c[1] === "apt" && !/아파트|APT|빌|타운|캐슬|자이|푸르지오|힐스테이트|아이파크|더샵|e편한|센트럴|팰리스|파크/.test(v.name)) return;
       seen.add(v.id);
       out.push({ t: c[1], ic: c[2], name: v.name.replace(/\s*(정문|후문|본관)$/, ""), lat: v.lat, lng: v.lng });
@@ -15538,6 +15540,8 @@ function vwnAttach(m) {
     const dong = new Map(); items = items.filter(it => { if (it.t !== "dong") return true; if (!dong.has(it.name)) dong.set(it.name, it); return false; });
     items.push(...dong.values());
     try { items = vwTypoFix(items); } catch {}
+    // 같은 자리(약 80m)의 같은 종류 둘 중 하나만 바른 이름꼴(…공원/…학교/…센터 등)이면 그쪽만 (예: 「염주」 ✕ 「농성어린이공원」 ○)
+    items = items.filter(a => a.t === "dong" || VW_OK_SUFFIX.test(a.name.replace(/\s+/g, "")) || !items.some(c => c !== a && c.t === a.t && VW_OK_SUFFIX.test(c.name.replace(/\s+/g, "")) && Math.abs(c.lat - a.lat) < 0.0008 && Math.abs(c.lng - a.lng) < 0.0009));
     // 잘린 이름(「농성」/「농성어린이공원」)은 온전한 이름만
     items = items.filter(a => a.t === "dong" || !items.some(c => c !== a && c.t !== "dong" && c.name.length > a.name.length && c.name.startsWith(a.name) && Math.abs(c.lat - a.lat) < 0.002 && Math.abs(c.lng - a.lng) < 0.0024));
     const seen = [];
