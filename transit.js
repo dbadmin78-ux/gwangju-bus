@@ -15462,7 +15462,7 @@ const vwnCenter = g => { // 가장 큰 고리의 가운데
   } catch { return null; }
 };
 async function vwnLandmarks(key) {
-  return vwnCache("vwn:lm:" + key, 3 * 864e5, async () => {
+  return vwnCache("vwn:lm2:" + key, 3 * 864e5, async () => {
     const [y, x] = key.split(":").map(Number);
     const bb = `${(x * POI_CELL).toFixed(4)},${(y * POI_CELL).toFixed(4)},${((x + 1) * POI_CELL).toFixed(4)},${((y + 1) * POI_CELL).toFixed(4)}`;
     const parts = await Promise.all(VWN_Q.map(q => vwJsonp({ query: q, type: "place", size: 100, bbox: bb }, 12000)));
