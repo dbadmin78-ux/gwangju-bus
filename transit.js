@@ -15299,3 +15299,53 @@ function favStationStar() {
   };
   setTimeout(paint, 500);
 })();
+
+// 🏪 카카오 지도일 때 지도 위쪽 편의시설을 카카오맵 앱처럼 '분류 버튼 줄'로 (blk173)
+//  - 「상세 보기」 버튼 없이 음식점·카페·편의점·주유소… 버튼이 가로로 늘 보이고, 누르면 바로 표시 · 한 번 더 누르면 끄기
+//  - 브이월드 지도일 때는 지금처럼 「주변 편의시설 상세 보기」
+const KKP_ROW = ["food", "cafe", "conv", "gas", "park", "khosp", "kpharm", "bank", "mart", "motel", "subway", "culture", "tour", "school", "academy", "kids", "public", "realty", "er"];
+function kkpRowPaint(bar) {
+  const m = (window.__gjMaps || []).find(x => x.getContainer() === bar.parentElement);
+  const ctl = [...KKP_CTLS].find(c => c && m && c.layer && m.hasLayer(c.layer)) || (typeof planState !== "undefined" && planState.map === m ? planState.poi : null);
+  if (!ctl) return;
+  bar.style.cssText = "position:absolute;top:8px;left:62px;right:54px;z-index:800;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px 2px 4px;-webkit-overflow-scrolling:touch;";
+  bar.innerHTML = `<div class="kkp-row">` + KKP_ROW.filter(g => POI_GROUPS[g]).map(g => {
+    const n = POI_GROUPS[g], sp = n.indexOf(" "), ic = n.slice(0, sp), tx = n.slice(sp + 1).replace(/·.*$/, "");
+    const on = ctl.on && ctl.grp === g, col = POI_COLOR[g] || "#1e3a8a";
+    return `<button type="button" data-barg="${g}" class="kkp-pill${on ? " on" : ""}" style="${on ? `background:${col};border-color:${col};color:#fff;` : ""}"><span class="i">${ic}</span>${esc(tx)}</button>`;
+  }).join("") + `</div>`;
+}
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.kkp-row{display:flex;gap:6px;flex:none;}
+  .kkp-pill{flex:none;display:inline-flex;align-items:center;gap:4px;height:34px;padding:0 12px;border-radius:17px;border:1px solid rgba(0,0,0,.08);background:#fff;color:#222;font-size:13px;font-weight:700;letter-spacing:-.3px;box-shadow:0 1px 4px rgba(0,0,0,.18);cursor:pointer;white-space:nowrap;}
+  .kkp-pill .i{font-size:15px;line-height:1;}
+  .kkp-pill:active{transform:scale(.97);}
+  .poi-bar::-webkit-scrollbar{display:none;}`;
+  document.head.appendChild(st);
+  const watch = bar => {
+    if (bar.__kkpObs) return;
+    const fix = () => {
+      if (!kkMode()) return;
+      const m = (window.__gjMaps || []).find(x => x.getContainer() === bar.parentElement);
+      if (!m || !m.__kk) return;
+      const fresh = bar.firstElementChild && bar.firstElementChild.classList.contains("kkp-row");
+      // 원래 그림이 다시 그려졌거나(분류를 누른 뒤 등) 선택이 바뀌었으면 분류 줄로 다시 그려요
+      if (fresh && !bar.__kkpDirty) return;
+      bar.__kkpDirty = false;
+      kkpRowPaint(bar);
+    };
+    bar.__kkpObs = new MutationObserver(() => fix());
+    bar.__kkpObs.observe(bar, { childList: true });
+    bar.addEventListener("click", () => { bar.__kkpDirty = true; setTimeout(fix, 0); });
+    fix();
+  };
+  let was = null;
+  const sweep = () => {
+    const now = kkMode();
+    document.querySelectorAll(".poi-bar").forEach(b => { watch(b); if (now && (!b.firstElementChild || !b.firstElementChild.classList.contains("kkp-row"))) { const m = (window.__gjMaps || []).find(x => x.getContainer() === b.parentElement); if (m && m.__kk) kkpRowPaint(b); } });
+    if (was !== null && was !== now && !now) [...KKP_CTLS].forEach(c => { try { c.open = false; c.paintBar && c.paintBar(); } catch {} });
+    was = now;
+  };
+  setInterval(sweep, 1200); setTimeout(sweep, 400);
+})();
