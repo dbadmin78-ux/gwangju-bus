@@ -15385,6 +15385,29 @@ async function knCell(key, z) {
   (res[res.length - 1] || []).forEach(([p, n]) => out.push({ t: "dong", name: n, lat: p[0], lng: p[1], id: "d" + n + key }));
   return out;
 }
+
+// 글씨 없는 지도: OpenFreeMap(키 없이 무료, OpenStreetMap) 벡터 지도에서 글씨 층만 빼고 그려요
+let __nlStyle = null, __nlLoading = null;
+function nlLoad() {
+  if (__nlLoading) return __nlLoading;
+  const js = src => new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
+  const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css"; document.head.appendChild(css);
+  __nlLoading = (async () => {
+    try {
+      const st = await fetch("https://tiles.openfreemap.org/styles/liberty").then(r => r.json());
+      st.layers = st.layers.filter(l => l.type !== "symbol" && l.type !== "fill-extrusion");
+      __nlStyle = st;
+      if (!window.maplibregl) await js("https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js");
+      if (!L.maplibreGL) await js("https://cdn.jsdelivr.net/npm/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js");
+      window.__nlReady = !!(window.maplibregl && L.maplibreGL);
+    } catch (e) { console.warn("글씨 없는 지도를 불러오지 못했어요", e); window.__nlReady = false; }
+  })();
+  return __nlLoading;
+}
+function nlLayer() {
+  const lay = L.maplibreGL({ style: JSON.parse(JSON.stringify(__nlStyle)), attribution: '&copy; <a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> 기여자 · 장소 이름 &copy; Kakao', interactive: false });
+  return lay;
+}
 function knAttach(m) {
   if (!m || m.__kn) return;
   if (!m.getPane("knPane")) { m.createPane("knPane"); m.getPane("knPane").style.zIndex = 450; m.getPane("knPane").style.pointerEvents = "none"; }
@@ -15449,7 +15472,7 @@ function knFallback(m) {
   const add = m => {
     if (!m || m.__nl || !m._baseTiles || m.__kk) return;
     m.__nl = true;
-    const nl = L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png", { subdomains: "abcd", maxZoom: 21, maxNativeZoom: 20, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> 기여자 &copy; <a href="https://carto.com/attributions" target="_blank">CARTO</a> · 장소 이름 &copy; Kakao' });
+    const nl = nlLayer();
     m._baseTiles[NL_NAME] = nl;
     try { if (m.__layersCtl) m.__layersCtl.addBaseLayer(nl, NL_NAME); } catch {}
     let pref = "1"; try { pref = localStorage.getItem(NLK) || "1"; } catch {}
@@ -15463,7 +15486,7 @@ function knFallback(m) {
     (window.__gjMaps || []).forEach(m => {
       try {
         if (m.__kk) return;
-        if (!m.__nl) { add(m); m.__nlUntil = Date.now() + 15000; return; }
+        if (!m.__nl) { if (!window.__nlReady) { nlLoad(); return; } add(m); m.__nlUntil = Date.now() + 15000; return; }
         // 처음 15초 안에 다른 코드가 예전 바탕을 다시 켜면 글씨 없는 지도로 다시 맞춰요 (사용자가 직접 고른 경우 제외)
         let pref = "1"; try { pref = localStorage.getItem(NLK) || "1"; } catch {}
         const nl = m._baseTiles && m._baseTiles[NL_NAME];
