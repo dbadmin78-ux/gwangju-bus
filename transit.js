@@ -15528,7 +15528,7 @@ function vwnAttach(m) {
     big.forEach(k => jobs.push(vwnDongs(k)));
     if (z >= 15) big.slice(0, 16).forEach(k => jobs.push(vwnLandmarks(k)));
     small.forEach(k => jobs.push(vwnBuildings(k)));
-    if (z >= 18) big.slice(0, 6).forEach(k => jobs.push(Promise.resolve(poiCache.get(k) instanceof Array ? poiCache.get(k) : poiFetchCell(k)).then(v => (v || []).filter(p => p && p.name && p.src !== "kakao").map(p => ({ t: "shop", ic: p.ic || "•", name: p.name, lat: p.lat, lng: p.lng }))).catch(() => [])));
+    if (z >= VWN_MINZ.shop) big.slice(0, 6).forEach(k => jobs.push(Promise.resolve(poiCache.get(k) instanceof Array ? poiCache.get(k) : poiFetchCell(k)).then(v => (v || []).filter(p => p && p.name && p.src !== "kakao").map(p => ({ t: "shop", ic: p.ic || "•", name: p.name, lat: p.lat, lng: p.lng }))).catch(() => [])));
     const parts = await Promise.all(jobs.map(j => Promise.resolve(j).catch(() => null)));
     if (my !== S.seq) return;
     if (jobs.length && parts.every(p => p === null) && typeof NL_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[NL_NAME])) {
@@ -15660,4 +15660,51 @@ function nlLayer() {
   };
   setInterval(sweep, 1500); setTimeout(sweep, 2600);
   try { if (/글씨 없는 지도/.test(localStorage.getItem("gjbis_basemap2") || "")) localStorage.setItem("gjbis_basemap2", "🗺 정밀 지도"); } catch {}
+})();
+// 🏠 글씨 없는 지도에 브이월드 건물 모양 채우기 (blk179) — OpenStreetMap에 빠진 건물까지 카카오맵처럼 회색 블록으로
+//  - 확대 16부터 · 브이월드 건물 정보(LT_C_SPBD) · 이 기기에 7일 보관
+async function vwbCell(key) {
+  return vwnCache("vwb:" + key, 7 * 864e5, async () => {
+    const [y, x] = key.split(":").map(Number), S = 0.0025;
+    const r = await areaJsonp({ data: "LT_C_SPBD", geomFilter: `BOX(${x * S},${y * S},${(x + 1) * S},${(y + 1) * S})`, geometry: "true", attribute: "false", size: "1000" });
+    const f = r && r.response && r.response.result && r.response.result.featureCollection;
+    if (!f) return r && r.response && r.response.status === "NOT_FOUND" ? [] : null;
+    const out = [];
+    f.features.forEach(ft => { const g = ft.geometry; const polys = g.type === "MultiPolygon" ? g.coordinates : g.type === "Polygon" ? [g.coordinates] : []; polys.forEach(p => out.push(p[0].map(c => [+c[1].toFixed(6), +c[0].toFixed(6)]))); });
+    return out;
+  });
+}
+function vwbAttach(m) {
+  if (!m || m.__vwb) return;
+  if (!m.getPane("vwbPane")) { const p = m.createPane("vwbPane"); p.style.zIndex = 250; p.style.pointerEvents = "none"; }
+  const rend = L.canvas({ pane: "vwbPane", padding: 0.3 });
+  const lay = L.layerGroup(); const S = m.__vwb = { lay, seq: 0, drawn: new Map() };
+  const run = async () => {
+    const my = ++S.seq;
+    const on = typeof NL_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[NL_NAME]) && !m.__kk;
+    if (!on || m.getZoom() < 16) { lay.clearLayers(); S.drawn.clear(); if (m.hasLayer(lay)) m.removeLayer(lay); return; }
+    if (!m.hasLayer(lay)) lay.addTo(m);
+    const b = m.getBounds().pad(0.2), Sz = 0.0025, keys = [];
+    for (let y = Math.floor(b.getSouth() / Sz); y <= Math.floor(b.getNorth() / Sz); y++) for (let x = Math.floor(b.getWest() / Sz); x <= Math.floor(b.getEast() / Sz); x++) keys.push(`${y}:${x}`);
+    if (keys.length > 48) return;
+    // 화면 밖 칸은 지워요
+    [...S.drawn.keys()].forEach(k => { if (!keys.includes(k)) { lay.removeLayer(S.drawn.get(k)); S.drawn.delete(k); } });
+    for (const k of keys) {
+      if (S.drawn.has(k)) continue;
+      const polys = await vwbCell(k).catch(() => null);
+      if (my !== S.seq) return;
+      if (!polys || !polys.length) continue;
+      const g = L.polygon(polys, { renderer: rend, pane: "vwbPane", interactive: false, color: "#d0ccc3", weight: 0.7, fillColor: "#e6e3dc", fillOpacity: 1, smoothFactor: 0.5 });
+      g.addTo(lay); S.drawn.set(k, g);
+    }
+  };
+  let tmr = null; const later = () => { clearTimeout(tmr); tmr = setTimeout(run, 300); };
+  m.on("moveend zoomend baselayerchange", later);
+  S.run = later; later();
+}
+(() => {
+  const sweep = () => (window.__gjMaps || []).forEach(m => { try { if (!m.__kk && m._baseTiles) vwbAttach(m); else if (m.__vwb) m.__vwb.run(); } catch (e) { console.warn(e); } });
+  setInterval(sweep, 2000); setTimeout(sweep, 2000);
+  // 글씨 없는 지도에선 가게 이름을 확대 17부터
+  try { VWN_MINZ.shop = 17; } catch {}
 })();
