@@ -14805,3 +14805,38 @@ function kkAttach(m) {
   const sweep = () => (window.__gjMaps || []).forEach(m => { try { add(m); } catch {} });
   setTimeout(sweep, 800); setInterval(sweep, 3000);
 })();
+
+// 🗺 카카오맵 ↔ 브이월드 자동 전환 보강 (blk164)
+//  - 카카오맵이 떠 있는 동안에는 브이월드 바탕 지도 설정(정밀 지도 등)을 바꾸지 않아요 → 브이월드로 넘어갈 때 원래 고른 지도로
+//  - 무료 사용량 초과 등으로 브이월드로 넘어간 뒤에도 30분마다 카카오맵을 다시 확인해서, 사용량이 초기화되면 새로 고침 없이 카카오맵으로 돌아와요
+(() => {
+  try {
+    const set0 = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+      if (k === "gjbis_basemap2" && window.GJ_KAKAO && (window.__gjMaps || []).some(m => m.__kk)) return;
+      return set0.apply(this, arguments);
+    };
+  } catch {}
+  let pref0 = "🗺 정밀 지도";
+  try { pref0 = localStorage.getItem("gjbis_basemap2") || pref0; if (pref0 === "🗺 기본 지도") { pref0 = "🗺 정밀 지도"; localStorage.setItem("gjbis_basemap2", pref0); } } catch {}
+  const useVwBase = () => (window.__gjMaps || []).forEach(m => {
+    const B = m._baseTiles; if (!B || !B[pref0] || m.hasLayer(B[pref0])) return;
+    Object.values(B).forEach(l => { if (m.hasLayer(l)) m.removeLayer(l); });
+    B[pref0].addTo(m);
+  });
+  let userVw = false; try { userVw = localStorage.getItem("gjbis_map_engine") === "vw"; } catch {}
+  setTimeout(() => { if (!window.GJ_KAKAO) useVwBase(); }, 2500);
+  if (userVw) return; // 직접 브이월드를 고른 경우엔 다시 시도하지 않아요
+  const retry = async () => {
+    if (window.GJ_KAKAO || document.hidden) return;
+    const ok = await kakaoReady().catch(() => false);
+    if (!ok) return;
+    window.GJ_KAKAO = true;
+    L.Map.mergeOptions({ crs: L.CRS.KAKAO, zoomAnimation: false, fadeAnimation: false, zoomSnap: 1, zoomDelta: 1, minZoom: 6, maxZoom: 19 });
+    (window.__gjMaps || []).forEach(m => { try { kkAttach(m); } catch (e) { console.warn("카카오맵", e); } });
+    console.info("카카오맵 무료 사용량이 다시 생겨 카카오 지도로 돌아왔어요");
+  };
+  setInterval(retry, 30 * 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !window.GJ_KAKAO && Date.now() - (window.__kkLastTry || 0) > 30 * 60000) { window.__kkLastTry = Date.now(); retry(); } });
+  window.__kkLastTry = Date.now();
+})();
