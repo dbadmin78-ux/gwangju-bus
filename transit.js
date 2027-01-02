@@ -16328,8 +16328,8 @@ async function vecTile(z, x, y) {
         const g = f.loadGeometry(); if (!g || !g[0] || !g[0][0]) continue;
         const px = g[0][0], ext = L.extent || 4096, n = 2 ** z;
         const lng = (x + px.x / ext) / n * 360 - 180, yy = (y + px.y / ext) / n, lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * yy))) * 180 / Math.PI;
-        const [t, ic, g] = vecCls(pr), disp = String(pr.poi_eprss_nm || pr.poi_nm || "").trim(); if (!disp) continue;
-        out.push({ t, ic, g, name: String(pr.poi_nm || disp.replace(/\//g, "")), lines: disp.split("/").map(s => s.trim()).filter(Boolean), lat: +lat.toFixed(6), lng: +lng.toFixed(6), vec: 1, addr: pr.rn_adres || "" });
+        const [t, ic, vg] = vecCls(pr), disp = String(pr.poi_eprss_nm || pr.poi_nm || "").trim(); if (!disp) continue;
+        out.push({ t, ic, g: vg, name: String(pr.poi_nm || disp.replace(/\//g, "")), lines: disp.split("/").map(s => s.trim()).filter(Boolean), lat: +lat.toFixed(6), lng: +lng.toFixed(6), vec: 1, addr: pr.rn_adres || "" });
       }
     });
     gjStore.set("vec2:" + k, out);
