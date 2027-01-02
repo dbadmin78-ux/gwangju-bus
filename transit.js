@@ -15452,7 +15452,7 @@ const VWN_CLS = [
   [/공원|녹지/, "park", "🌳"], [/시장/, "mall", "🛍"], [/백화점|쇼핑/, "mall", "🏬"], [/종합병원|병원/, "hosp", "🏥"],
   [/교회|성당|사찰|절/, "rel", "⛪"], [/아파트|공동주택/, "apt", "🏢"], [/호텔/, "mall", "🏨"], [/체육|문화|복지관|공연|전시|박물관|미술관/, "cul", "🎭"], [/빌딩|업무시설/, "bld", "🏢"]
 ];
-const VWN_PRI = { dong: 0, st: 1, gov: 2, sc: 2, lib: 2, park: 3, hosp: 4, mall: 4, cul: 5, rel: 6, apt: 6, bld: 7, shop: 8 };
+const VWN_PRI = { dong: 0, st: 1, gov: 2, sc: 2, lib: 2, park: 3, hosp: 4, mall: 4, cul: 5, rel: 6, apt: 6, x: 7, etc: 7, bld: 7, shop: 8 };
 const VWN_MINZ = { dong: 13, st: 15, gov: 15, sc: 15, lib: 15, park: 15, hosp: 16, mall: 16, cul: 16, rel: 17, apt: 16, bld: 18, shop: 18 };
 const vwnMem = new Map();
 async function vwnCache(k, age, fn) {
@@ -15533,9 +15533,13 @@ function vwnAttach(m) {
     const cells = (size, max) => { const k = []; for (let y = Math.floor(b.getSouth() / size); y <= Math.floor(b.getNorth() / size); y++) for (let x = Math.floor(b.getWest() / size); x <= Math.floor(b.getEast() / size); x++) k.push(`${y}:${x}`); return k.length > max ? [] : k; };
     const big = cells(POI_CELL, 30), small = z >= 18 ? cells(0.0025, 12) : [];
     const jobs = [];
-    big.forEach(k => jobs.push(vwnDongs(k)));
-    if (z >= 15) big.slice(0, 16).forEach(k => jobs.push(vwnLandmarks(k)));
-    small.forEach(k => jobs.push(vwnBuildings(k)));
+    const vec = typeof VEC_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[VEC_NAME]);
+    if (vec) jobs.push(vecPoiItems(m).catch(() => null)); // 브이월드 2D 벡터: 브이월드 벡터 장소 이름(행정동·역·학교·관공서·공원·병원·아파트 등)
+    else {
+      big.forEach(k => jobs.push(vwnDongs(k)));
+      if (z >= 15) big.slice(0, 16).forEach(k => jobs.push(vwnLandmarks(k)));
+      small.forEach(k => jobs.push(vwnBuildings(k)));
+    }
     if (z >= VWN_MINZ.shop) big.slice(0, 6).forEach(k => jobs.push(Promise.resolve(poiCache.get(k) instanceof Array ? poiCache.get(k) : poiFetchCell(k)).then(v => (v || []).filter(p => p && p.name && p.src !== "kakao" && p.grp !== "park").map(p => ({ t: "shop", g: p.grp, ic: p.ic || "•", name: p.name, lat: p.lat, lng: p.lng }))).catch(() => [])));
     const parts = await Promise.all(jobs.map(j => Promise.resolve(j).catch(() => null)));
     if (my !== S.seq) return;
@@ -15575,19 +15579,21 @@ function vwnAttach(m) {
     const seen = [];
     const sz = m.getSize(), boxes = S.boxes = [];
     lay.clearLayers();
-    items.filter(it => z >= VWN_MINZ[it.t] && !(it.t === "dong" && z > 16) && b.contains([it.lat, it.lng]))
+    items.filter(it => (it.vec || z >= VWN_MINZ[it.t]) && !(it.t === "dong" && z > 16 && !it.vec) && b.contains([it.lat, it.lng]))
       .sort((a, c) => VWN_PRI[a.t] - VWN_PRI[c.t] || (c.fl || 0) - (a.fl || 0))
       .forEach(it => {
         const nk = it.name.replace(/\s+/g, "");
         if (seen.some(s => ((s.nk === nk && Math.abs(s.lat - it.lat) < 0.004 && Math.abs(s.lng - it.lng) < 0.005) || (s.nk.includes(nk) && nk.length >= 4 && Math.abs(s.lat - it.lat) < 0.0012 && Math.abs(s.lng - it.lng) < 0.0014)))) return;
         const pt = m.latLngToContainerPoint([it.lat, it.lng]);
         const dongL = it.t === "dong", fs = dongL ? 14 : it.t === "shop" || it.t === "bld" ? 11 : 12;
-        const w = Math.round(it.name.length * fs * 0.98 + (dongL ? 12 : 26)), h = dongL ? 22 : 20;
+        const lines = it.lines && it.lines.length > 1 ? it.lines : [it.name];
+        const w = Math.round(Math.max(...lines.map(s => s.length)) * fs * 0.98 + (dongL ? 12 : 26)), h = (dongL ? 22 : 20) + (lines.length - 1) * (fs + 2);
         const bx = [pt.x - (dongL ? w / 2 : 10), pt.y - h / 2, pt.x + (dongL ? w / 2 : w - 10), pt.y + h / 2];
         if (bx[0] < 2 || bx[1] < 2 || bx[2] > sz.x - 2 || bx[3] > sz.y - 2) return;
         if (boxes.some(o => !(bx[2] + 3 < o[0] || bx[0] - 3 > o[2] || bx[3] + 1 < o[1] || bx[1] - 1 > o[3]))) return;
         boxes.push(bx); seen.push({ nk, lat: it.lat, lng: it.lng });
-        const html = dongL ? `<div class="vwn vwn-dong">${esc(it.name)}</div>` : `<div class="vwn vwn-${it.t}${it.g ? " g-" + it.g : ""}"><span class="vi">${it.ic}</span><span class="vt">${esc(it.name)}</span></div>`;
+        const txt = lines.map(esc).join("<br>");
+        const html = dongL ? `<div class="vwn vwn-dong">${txt}</div>` : `<div class="vwn vwn-${it.t}${it.g ? " g-" + it.g : ""}${lines.length > 1 ? " ml" : ""}"><span class="vi">${it.ic}</span><span class="vt">${txt}</span></div>`;
         L.marker([it.lat, it.lng], { pane: "vwnPane", interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [w, h], iconAnchor: dongL ? [w / 2, h / 2] : [10, h / 2], html }) }).addTo(lay);
       });
   };
@@ -16253,7 +16259,7 @@ async function vwsEnrich(bb, base) {
   .vwn-clean .vwn.g-gas{--vc:#f08c00;color:#92400e;} .vwn-clean .vwn.g-hotel,.vwn-clean .vwn.g-motel{--vc:#7048e8;color:#4c1d95;}
   .vwn-clean .vwn-shop .vt{font-weight:600;}`;
   document.head.appendChild(st);
-  setInterval(() => (window.__gjMaps || []).forEach(m => { try { const on = typeof NL_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[NL_NAME]) && !m.__kk; m.getContainer().classList.toggle("vwn-clean", !!on); } catch {} }), 1000);
+  setInterval(() => (window.__gjMaps || []).forEach(m => { try { const on = m._baseTiles && !m.__kk && ((typeof NL_NAME !== "undefined" && m.hasLayer(m._baseTiles[NL_NAME])) || (typeof VEC_NAME !== "undefined" && m.hasLayer(m._baseTiles[VEC_NAME]))); m.getContainer().classList.toggle("vwn-clean", !!on); } catch {} }), 1000);
 })();
 
 // 🗺 브이월드 모드 기본 = 브이월드 2D 기본지도(정밀 지도) (blk184)
@@ -16269,4 +16275,99 @@ async function vwsEnrich(bb, base) {
       if (pref !== "1" && nl && base && m.hasLayer(nl)) { m.removeLayer(nl); base.addTo(m); }
     } catch {}
   }), 3000);
+})();
+
+// 🗺 브이월드 2D 벡터 지도 (blk185) — 브이월드 벡터지도 API 1.0
+//  - 바탕: 브이월드 벡터지도용 배경 지도(글씨 없는 공식 그림: 건물·공원·도로, 최신판)
+//  - 이름: 브이월드 벡터 장소(POI) 타일 — 브이월드가 자기 지도에 쓰는 최신 장소 이름(행정동·역·학교·관공서·공원·병원·아파트·빌라·교차로 등)을
+//    확대 단계마다 브이월드가 정한 만큼 그대로 · 「농성/어린이공원」처럼 두 줄 표기도 그대로 · 가게 이름(확대 17부터)도 함께
+//  - 브이월드 모드의 기본 바탕 · 🗂 지도 설정에서 다른 바탕을 고르면 기억해요
+const VEC_NAME = "🗺 브이월드 2D 벡터";
+let __vtLib = null;
+const vtLib = () => __vtLib || (__vtLib = Promise.all([import("https://cdn.jsdelivr.net/npm/@mapbox/vector-tile@2.0.3/+esm"), import("https://cdn.jsdelivr.net/npm/pbf@4.0.1/+esm")]).then(([a, b]) => ({ VectorTile: a.VectorTile, Pbf: b.default })));
+const VEC_MEM = new Map();
+function vecCls(p) {
+  const l = p.lclas_nm || "", m = p.mlsfc_nm || "", s = p.sclas_nm || "", all = l + "|" + m + "|" + s;
+  if (/행정경계|행정동|법정동/.test(all)) return ["dong", ""];
+  if (/지하철|철도|역사|기차/.test(all)) return ["st", "🚇"];
+  if (/터미널|버스/.test(all)) return ["st", "🚌"];
+  if (/교차로|나들목|분기점|교량|터널|IC/.test(all)) return ["x", "⬥"];
+  if (/초등학교|중학교|고등학교|대학|학교|유치원/.test(all)) return ["sc", "🏫"];
+  if (/도서관/.test(all)) return ["lib", "📚"];
+  if (/병원|의원|보건|의료/.test(all)) return ["hosp", "🏥"];
+  if (/공원|녹지|놀이터/.test(all)) return ["park", "🌳"];
+  if (/경찰|파출소|지구대/.test(all)) return ["gov", "🚓"];
+  if (/소방|119/.test(all)) return ["gov", "🚒"];
+  if (/우체국|우편/.test(all)) return ["gov", "📮"];
+  if (/행정|정부|관공서|공공|구청|시청|법원|세무|주민센터|행정복지/.test(all)) return ["gov", "🏛"];
+  if (/복지|경로|노인|아동/.test(all)) return ["gov", "🤝"];
+  if (/아파트|빌라|주거|주택|오피스텔/.test(all)) return ["apt", "🏢"];
+  if (/종교|교회|성당|사찰/.test(all)) return ["rel", "⛪"];
+  if (/시장|백화점|쇼핑|상가|마트/.test(all)) return ["mall", "🛍"];
+  if (/문화|예술|체육|공연|전시|박물관|미술관|관광/.test(all)) return ["cul", "🎭"];
+  if (/산|봉|하천|강|저수지|호수|지명/.test(all)) return ["park", "⛰"];
+  return ["etc", "•"];
+}
+async function vecTile(z, x, y) {
+  const k = `${z}/${x}/${y}`; if (VEC_MEM.has(k)) return VEC_MEM.get(k);
+  const p = (async () => {
+    const h = await gjStore.get("vec:" + k, 3 * 864e5); if (h) return h;
+    const { VectorTile, Pbf } = await vtLib();
+    const r = await fetch(`https://api.vworld.kr/req/wmts/vector/getTile/${vworldKey()}/poi/${z}/${x}/${y}.pbf`);
+    if (!r.ok) return null;
+    const buf = await r.arrayBuffer();
+    if (buf.byteLength < 8 && buf.byteLength !== 0) return null;
+    const vt = new VectorTile(new Pbf(buf)), out = [];
+    Object.values(vt.layers).forEach(L => {
+      for (let i = 0; i < L.length; i++) {
+        const f = L.feature(i), pr = f.properties; if (pr.poi_eprss_at === "N") continue;
+        const g = f.loadGeometry(); if (!g || !g[0] || !g[0][0]) continue;
+        const px = g[0][0], ext = L.extent || 4096, n = 2 ** z;
+        const lng = (x + px.x / ext) / n * 360 - 180, yy = (y + px.y / ext) / n, lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * yy))) * 180 / Math.PI;
+        const [t, ic] = vecCls(pr), disp = String(pr.poi_eprss_nm || pr.poi_nm || "").trim(); if (!disp) continue;
+        out.push({ t, ic, name: String(pr.poi_nm || disp.replace(/\//g, "")), lines: disp.split("/").map(s => s.trim()).filter(Boolean), lat: +lat.toFixed(6), lng: +lng.toFixed(6), vec: 1, addr: pr.rn_adres || "" });
+      }
+    });
+    gjStore.set("vec:" + k, out);
+    return out;
+  })().catch(() => null);
+  VEC_MEM.set(k, p); if (VEC_MEM.size > 600) VEC_MEM.delete(VEC_MEM.keys().next().value);
+  return p;
+}
+async function vecPoiItems(m) {
+  const z = Math.max(6, Math.min(19, Math.round(m.getZoom()))), b = m.getBounds().pad(0.15), n = 2 ** z;
+  const tx = lng => Math.floor((lng + 180) / 360 * n), ty = lat => { const r = lat * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n); };
+  const x1 = tx(b.getWest()), x2 = tx(b.getEast()), y1 = ty(b.getNorth()), y2 = ty(b.getSouth());
+  if ((x2 - x1 + 1) * (y2 - y1 + 1) > 40) return [];
+  const jobs = []; for (let x = x1; x <= x2; x++) for (let y = y1; y <= y2; y++) jobs.push(vecTile(z, x, y));
+  const r = await Promise.all(jobs);
+  if (r.every(v => v === null)) return null;
+  return r.flat().filter(Boolean).map(it => ({ ...it, lines: it.lines ? it.lines.slice() : null }));
+}
+(() => {
+  const VK = "gjbis_vw_base5"; // "vec"(기본) · "no"(사용자가 다른 바탕을 고름)
+  const add = m => {
+    if (!m || m.__vec || !m._baseTiles || m.__kk) return;
+    m.__vec = true; m.__vecUntil = Date.now() + 15000;
+    const lay = L.tileLayer(`https://api.vworld.kr/req/wmts/vector/${vworldKey()}/Base/{z}/{x}/{y}.png?v=${typeof VW_LATEST !== "undefined" ? VW_LATEST : ""}`, { maxZoom: 21, maxNativeZoom: 19, minZoom: 6, attribution: '&copy; <a href="https://www.vworld.kr" target="_blank">브이월드(국토교통부)</a> 2D 벡터지도' });
+    m._baseTiles[VEC_NAME] = lay;
+    try { if (m.__layersCtl) m.__layersCtl.addBaseLayer(lay, VEC_NAME); } catch {}
+    // 사용자가 직접 고른 바탕만 기억 (▤ 목록·🗂 지도 설정)
+    const remember = () => setTimeout(() => { try { localStorage.setItem(VK, m.hasLayer(lay) ? "vec" : "no"); } catch {} }, 60);
+    try { const box = m.__layersCtl && m.__layersCtl.getContainer(); if (box) box.addEventListener("change", remember); } catch {}
+    m.getContainer().addEventListener("click", e => { if (e.target.closest && e.target.closest(".vwl-base")) remember(); }, true);
+  };
+  const useVec = m => {
+    let pref = "vec"; try { pref = localStorage.getItem(VK) || "vec"; } catch {}
+    const lay = m._baseTiles && m._baseTiles[VEC_NAME];
+    if (!lay || pref !== "vec" || Date.now() > (m.__vecUntil || 0) || m.hasLayer(lay)) return;
+    Object.values(m._baseTiles).forEach(l => { if (l !== lay && m.hasLayer(l)) m.removeLayer(l); }); lay.addTo(m);
+    if (m.__vwn) m.__vwn.run();
+  };
+  const sweep = () => {
+    if (window.GJ_KAKAO) return;
+    (window.__gjMaps || []).forEach(m => { try { if (m.__kk) return; add(m); useVec(m); } catch (e) { console.warn(e); } });
+  };
+  setInterval(sweep, 1200); setTimeout(sweep, 1500);
+  vtLib().catch(() => {});
 })();
