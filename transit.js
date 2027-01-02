@@ -16053,3 +16053,118 @@ function vwlAttach(m) {
     };
   }
 })();
+
+// 🏪 브이월드 모드 「주변 편의시설」 보강·위치 검증 (blk182) — 브이월드 자료만
+//  1) 가게 출입구 자료(「○○식당입구」 등, 진출입시설)에서 가게를 되살려요 → 문 앞 좌표라 위치가 가장 정확
+//  2) 건물 정보(LT_C_SPBD)의 건물 이름에 붙은 가게(「이한의원」 등)도 더해요
+//  3) 기존 가게 위치 검증: 같은 이름의 출입구가 80m 안에 있으면 그 자리로, 없으면 같은 이름 건물 가운데로,
+//     건물 밖(길 위)에 떠 있으면 25m 안의 가장 가까운 건물로 옮겨요
+//  4) 같은 가게가 여러 자료에 나오면 하나로 합쳐요
+const VWS_RULES = [
+  [/GS25|지에스25|\bCU\b|씨유|세븐일레븐|7-?eleven|이마트24|미니스톱|편의점/i, "conv", "🏪", "편의점"],
+  [/동물병원|애견|펫샵|반려/, null],
+  [/약국/, "pharm", "💊", "약국"],
+  [/치과/, "hosp", "🦷", "치과"], [/한의원|한방병원/, "hosp", "🌿", "한의원"],
+  [/의원|병원|내과|소아과|소아청소년과|정형외과|외과|안과|이비인후과|피부과|산부인과|비뇨기과|신경과|정신과|재활의학과|가정의학과|영상의학과|클리닉/, "hosp", "🏥", "병원"],
+  [/은행|새마을금고|신협|농협|수협|저축은행|우체국/, "bank", "🏦", "은행"],
+  [/카페|커피|다방|찻집|디저트|티하우스|coffee|cafe/i, "cafe", "☕", "카페"], [/제과|베이커리|빵|도넛|bakery/i, "cafe", "🥐", "빵집"],
+  [/헤어|미용|이용원|이발|네일|뷰티|살롱|hair/i, "hair", "💇", "미용실"],
+  [/주유소|충전소/, "gas", "⛽", "주유소"],
+  [/호텔/, "hotel", "🏨", "호텔"], [/모텔|여관|여인숙|게스트하우스|펜션/, "motel", "🛏", "모텔·숙박"],
+  [/목욕|사우나|찜질|세탁|빨래|수선|부동산|공인중개|설비|유리|인테리어|건축|기업|\(주\)|주식회사|사무소|학원|교습|어린이집|유치원|교회|성당|빌라|아파트|맨션|주택|빌리지|타운|오피스텔|창고|공장|정비|카센터|세차|타이어|보험|세무|법무|노무|회계|안경|휴대폰|핸드폰|통신|컴퓨터|전자|가구|철물|페인트|조명|꽃|화원|사진|스튜디오|문구|서점|노래|PC방|피씨방|당구|헬스|요가|필라테스|태권도|체육관|경로당|노인|센터$/i, null],
+  [/마트|슈퍼|식자재|정육|축산|반찬|과일|청과|농산물|수산|야채|채소|식품/, "mart", "🛒", "마트"],
+  [/치킨|통닭|닭강정/, "food", "🍗", "치킨"], [/호프|포차|주점|술집|이자카야|맥주|비어|와인바/, "food", "🍺", "술집"],
+  [/피자|버거|햄버거/, "food", "🍕", "음식점"],
+  [/식당|반점|짜장|중화|분식|김밥|떡볶이|국밥|해장국|설렁탕|곰탕|냉면|칼국수|국수|횟집|회관|고기|갈비|삼겹|족발|보쌈|찜닭|아구|돈까스|돈가스|초밥|스시|우동|쌈밥|한정식|뷔페|순대|감자탕|닭갈비|오리|장어|곱창|막창|추어탕|매운탕|한식|중식|일식|양식|레스토랑|키친|밥집|백반|가든$|정식|면옥|국시/, "food", "🍽", "음식점"]
+];
+function vwsClass(name) {
+  const n = String(name || "");
+  for (const r of VWS_RULES) if (r[0].test(n)) return r[1] ? { grp: r[1], ic: r[2], cat: r[3] } : null;
+  return null;
+}
+const vwsKey = n => String(n || "").replace(/\s+/g, "").replace(/(정문|후문|입구|출입구|\(주\)|주식회사)$/g, "").replace(/\(주\)|주식회사/g, "").toLowerCase();
+// 작은 동시 요청 줄 (브이월드가 한꺼번에 많이 받으면 잠깐 막아서)
+const vwsQueue = (() => { let run = 0; const q = []; const next = () => { if (run >= 4 || !q.length) return; run++; const [f, ok] = q.shift(); f().then(ok, () => ok(null)).finally(() => { run--; next(); }); }; return f => new Promise(ok => { q.push([f, ok]); next(); }); })();
+async function vwsEntrances(bb) {
+  return vwnCache("vws:ent:" + bb, 3 * 864e5, async () => {
+    const out = []; let pages = 1;
+    for (let p = 1; p <= Math.min(pages, 6); p++) {
+      const r = await vwsQueue(() => vwJsonp({ query: "입구", type: "place", size: 100, page: p, bbox: bb }, 12000));
+      if (!r) { if (p === 1) return null; break; }
+      pages = +(r.page && r.page.total) || 1;
+      vwItems(r).forEach(i => {
+        if (!/진출입/.test(i.category || "")) return;
+        const name = String(i.title || "").replace(/\s*(입구|출입구)$/, "").trim(); if (!name || name.length < 2) return;
+        const c = vwsClass(name); if (!c) return;
+        out.push({ id: "vwe" + i.id, lat: +i.point.y, lng: +i.point.x, name, ic: c.ic, cat: c.cat, grp: c.grp, src: "vw-ent", t: { "addr:full": (i.address && (i.address.road || i.address.parcel)) || "" } });
+      });
+    }
+    return out;
+  });
+}
+// 건물: 모양 + 이름 (건물 모양 층과 같이 써요)
+async function vwbCell2(key) {
+  return vwnCache("vwb2:" + key, 7 * 864e5, async () => {
+    const [y, x] = key.split(":").map(Number), S = 0.0025;
+    const r = await vwsQueue(() => areaJsonp({ data: "LT_C_SPBD", geomFilter: `BOX(${x * S},${y * S},${(x + 1) * S},${(y + 1) * S})`, geometry: "true", size: "1000" }));
+    const f = r && r.response && r.response.result && r.response.result.featureCollection;
+    if (!f) return r && r.response && r.response.status === "NOT_FOUND" ? [] : null;
+    const out = [];
+    f.features.forEach(ft => { const g = ft.geometry, n = String(ft.properties.buld_nm || "").trim(); (g.type === "MultiPolygon" ? g.coordinates : g.type === "Polygon" ? [g.coordinates] : []).forEach(p => out.push({ p: p[0].map(c => [+c[1].toFixed(6), +c[0].toFixed(6)]), n })); });
+    return out;
+  });
+}
+vwbCell = async function (key) { const v = await vwbCell2(key); return v && v.map(b => b.p); };
+const vwsInPoly = (pt, ring) => { let ins = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const a = ring[i], b = ring[j]; if (((a[0] > pt[0]) !== (b[0] > pt[0])) && (pt[1] < (b[1] - a[1]) * (pt[0] - a[0]) / (b[0] - a[0]) + a[1])) ins = !ins; } return ins; };
+const vwsCent = ring => { let la = 0, ln = 0; ring.forEach(c => { la += c[0]; ln += c[1]; }); return [la / ring.length, ln / ring.length]; };
+const vwsDist = (a, b) => Math.hypot((a[0] - b[0]) * 111000, (a[1] - b[1]) * 91000);
+async function vwsEnrich(bb, base) {
+  const [x1, y1, x2, y2] = bb.split(",").map(Number), S = 0.0025;
+  const subs = []; for (let y = Math.floor(y1 / S); y < Math.ceil(y2 / S); y++) for (let x = Math.floor(x1 / S); x < Math.ceil(x2 / S); x++) subs.push(`${y}:${x}`);
+  const [ents, blds] = await Promise.all([vwsEntrances(bb).catch(() => null), Promise.all(subs.map(k => vwbCell2(k).catch(() => null)))]);
+  const B = blds.flat().filter(Boolean).map(b => ({ ...b, c: vwsCent(b.p) }));
+  const E = ents || [];
+  const out = (base || []).filter(Boolean).map(p => ({ ...p }));
+  const fixed = p => p.grp === "cinema" || p.grp === "er" || /^cine|^nmc/.test(String(p.id || ""));
+  // 3) 기존 가게 위치 검증
+  out.forEach(p => {
+    if (fixed(p) || !p.lat) return;
+    const k = vwsKey(p.name), pt = [p.lat, p.lng];
+    const e = E.filter(x => vwsKey(x.name) === k && vwsDist(pt, [x.lat, x.lng]) < 80).sort((a, b) => vwsDist(pt, [a.lat, a.lng]) - vwsDist(pt, [b.lat, b.lng]))[0];
+    if (e) { p.lat = e.lat; p.lng = e.lng; p.vchk = "출입구"; e.used = true; return; }
+    const nb = B.filter(b => b.n && vwsKey(b.n) === k && vwsDist(pt, b.c) < 80).sort((a, b) => vwsDist(pt, a.c) - vwsDist(pt, b.c))[0];
+    if (nb) { [p.lat, p.lng] = nb.c; p.vchk = "건물"; nb.used = true; return; }
+    if (B.length && !B.some(b => Math.abs(b.c[0] - p.lat) < 0.0006 && Math.abs(b.c[1] - p.lng) < 0.0008 && vwsInPoly(pt, b.p))) {
+      const near = B.map(b => [b, vwsDist(pt, b.c)]).filter(x => x[1] < 25).sort((a, b) => a[1] - b[1])[0];
+      if (near) { [p.lat, p.lng] = near[0].c; p.vchk = "가까운 건물"; }
+    }
+  });
+  const have = out.map(p => [vwsKey(p.name), p.lat, p.lng]);
+  const dup = (n, lat, lng) => { const k = vwsKey(n); return have.some(h => h[0] === k && Math.abs(h[1] - lat) < 0.0008 && Math.abs(h[2] - lng) < 0.0009); };
+  // 1) 출입구 자료의 가게
+  E.forEach(e => { if (e.used || e.lng < x1 || e.lng >= x2 || e.lat < y1 || e.lat >= y2 || dup(e.name, e.lat, e.lng)) return; out.push({ ...e, vchk: "출입구" }); have.push([vwsKey(e.name), e.lat, e.lng]); });
+  // 2) 건물 이름의 가게
+  B.forEach(b => {
+    if (!b.n || b.used || b.c[1] < x1 || b.c[1] >= x2 || b.c[0] < y1 || b.c[0] >= y2 || dup(b.n, b.c[0], b.c[1])) return;
+    const c = vwsClass(b.n); if (!c) return;
+    out.push({ id: "vwb" + b.c.join(","), lat: b.c[0], lng: b.c[1], name: b.n, ic: c.ic, cat: c.cat, grp: c.grp, src: "vw-bld", vchk: "건물", t: {} });
+    have.push([vwsKey(b.n), b.c[0], b.c[1]]);
+  });
+  try { return vwTypoFix(vwDedupeNames(out)); } catch { return out; }
+}
+(() => {
+  const p0 = vwPoiCell;
+  vwPoiCell = async function (bb) {
+    const r = await p0.apply(this, arguments);
+    if (window.GJ_KAKAO || typeof bb !== "string") return r;
+    try { const v = await vwsEnrich(bb, Array.isArray(r) ? r : []); return v && v.length ? v : r; } catch (e) { console.warn("편의시설 보강", e); return r; }
+  };
+  // 예전에 저장해 둔 편의시설 목록(보강 전)은 한 번 지워요
+  try {
+    if (localStorage.getItem("gjbis_poi_v2") !== "1") {
+      const rq = indexedDB.open("gjbis-cache", 1);
+      rq.onsuccess = () => { try { const db = rq.result, tx = db.transaction("kv", "readwrite"), st = tx.objectStore("kv"); const c = st.openCursor(); c.onsuccess = () => { const cur = c.result; if (!cur) return; if (/^poi:/.test(String(cur.key))) cur.delete(); cur.continue(); }; } catch {} };
+      localStorage.setItem("gjbis_poi_v2", "1");
+    }
+  } catch {}
+})();
