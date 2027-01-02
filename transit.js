@@ -15524,7 +15524,8 @@ function vwnAttach(m) {
   const lay = L.layerGroup(); const S = m.__vwn = { lay, seq: 0 };
   const run = async () => {
     const my = ++S.seq;
-    const onVw = !m.__kk && !window.GJ_KAKAO && m._baseTiles && Object.entries(m._baseTiles).some(([n, l]) => m.hasLayer(l) && /정밀|회색|어두운|기본|위성|글씨 없는/.test(n));
+    // 브이월드 2D 기본지도 등 글씨가 인쇄된 바탕에서는 따로 얹지 않아요(공식 지도 그대로) — 글씨 없는 지도를 골랐을 때만
+    const onVw = !m.__kk && !window.GJ_KAKAO && typeof NL_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[NL_NAME]);
     if (!onVw) { lay.clearLayers(); if (m.hasLayer(lay)) m.removeLayer(lay); return; }
     if (!m.hasLayer(lay)) lay.addTo(m);
     const z = m.getZoom(); if (z < 13) { lay.clearLayers(); return; }
@@ -15665,7 +15666,7 @@ function nlLayer() {
 }
 
 (() => {
-  const NLK = "gjbis_vw_nl3";
+  const NLK = "gjbis_vw_nl4"; // 기본은 브이월드 2D 기본지도(정밀 지도) · 🗂에서 글씨 없는 지도를 고르면 "1"
   const add = m => {
     if (!m || m.__nl || !m._baseTiles || m.__kk) return;
     m.__nl = true; m.__nlUntil = Date.now() + 15000;
@@ -15675,9 +15676,9 @@ function nlLayer() {
     try { const box = m.__layersCtl && m.__layersCtl.getContainer(); if (box) box.addEventListener("change", () => setTimeout(() => { try { localStorage.setItem(NLK, m.hasLayer(nl) ? "1" : "0"); } catch {} }, 0)); } catch {}
   };
   const useNl = m => {
-    let pref = "1"; try { pref = localStorage.getItem(NLK) || "1"; } catch {}
+    let pref = "0"; try { pref = localStorage.getItem(NLK) || "0"; } catch {}
     const nl = m._baseTiles && m._baseTiles[NL_NAME];
-    if (!nl || pref === "0" || m.__nlFail || Date.now() > (m.__nlUntil || 0) || m.hasLayer(nl)) return;
+    if (!nl || pref !== "1" || m.__nlFail || Date.now() > (m.__nlUntil || 0) || m.hasLayer(nl)) return;
     Object.values(m._baseTiles).forEach(l => { if (l !== nl && m.hasLayer(l)) m.removeLayer(l); }); nl.addTo(m);
   };
   const sweep = () => {
@@ -15949,7 +15950,7 @@ function vwlAttach(m) {
     const t = m._baseTiles; if (!t[nm]) return;
     Object.entries(t).forEach(([k, l]) => { if (k !== nm && m.hasLayer(l)) m.removeLayer(l); });
     if (!m.hasLayer(t[nm])) t[nm].addTo(m);
-    try { localStorage.setItem("gjbis_basemap2", nm); localStorage.setItem("gjbis_vw_nl3", /글씨 없는/.test(nm) ? "1" : "0"); } catch {}
+    try { localStorage.setItem("gjbis_basemap2", nm); localStorage.setItem("gjbis_vw_nl4", /글씨 없는/.test(nm) ? "1" : "0"); } catch {}
     m.fire("baselayerchange", { name: nm, layer: t[nm] });
     render();
   };
@@ -16210,4 +16211,19 @@ async function vwsEnrich(bb, base) {
   .vwn-clean .vwn-shop .vt{font-weight:600;}`;
   document.head.appendChild(st);
   setInterval(() => (window.__gjMaps || []).forEach(m => { try { const on = typeof NL_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[NL_NAME]) && !m.__kk; m.getContainer().classList.toggle("vwn-clean", !!on); } catch {} }), 1000);
+})();
+
+// 🗺 브이월드 모드 기본 = 브이월드 2D 기본지도(정밀 지도) (blk184)
+//  - 따로 얹던 이름표·건물·도로명·지번은 끄고 공식 지도 그대로 · 🗂 지도 설정에서 「글씨 없는 지도 + 브이월드 이름」을 고르면 다시 켜져요
+(() => {
+  try { localStorage.removeItem("gjbis_vw_nl3"); if (/글씨 없는/.test(localStorage.getItem("gjbis_basemap2") || "")) localStorage.setItem("gjbis_basemap2", "🗺 정밀 지도"); } catch {}
+  // 이미 열려 있는 지도가 글씨 없는 지도면 2D 기본지도로
+  setTimeout(() => (window.__gjMaps || []).forEach(m => {
+    try {
+      if (m.__kk || window.GJ_KAKAO || !m._baseTiles || typeof NL_NAME === "undefined") return;
+      let pref = "0"; try { pref = localStorage.getItem("gjbis_vw_nl4") || "0"; } catch {}
+      const nl = m._baseTiles[NL_NAME], base = m._baseTiles["🗺 정밀 지도"];
+      if (pref !== "1" && nl && base && m.hasLayer(nl)) { m.removeLayer(nl); base.addTo(m); }
+    } catch {}
+  }), 3000);
 })();
