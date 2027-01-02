@@ -16294,7 +16294,8 @@ function vecCls(p) {
   if (/교차로|나들목|분기점|교량|터널|IC/.test(all)) return ["x", "⬥"];
   if (/초등학교|중학교|고등학교|대학|학교|유치원/.test(all)) return ["sc", "🏫"];
   if (/도서관/.test(all)) return ["lib", "📚"];
-  if (/병원|의원|보건|의료/.test(all)) return ["hosp", "🏥"];
+  if (/약국/.test(all + p.poi_nm)) return ["shop", "💊", "pharm"];
+  if (/병원|의원|보건|의료/.test(all)) return ["hosp", /치과/.test(p.poi_nm) ? "🦷" : /한의원/.test(p.poi_nm) ? "🌿" : "🏥"];
   if (/공원|녹지|놀이터/.test(all)) return ["park", "🌳"];
   if (/경찰|파출소|지구대/.test(all)) return ["gov", "🚓"];
   if (/소방|119/.test(all)) return ["gov", "🚒"];
@@ -16306,12 +16307,15 @@ function vecCls(p) {
   if (/시장|백화점|쇼핑|상가|마트/.test(all)) return ["mall", "🛍"];
   if (/문화|예술|체육|공연|전시|박물관|미술관|관광/.test(all)) return ["cul", "🎭"];
   if (/산|봉|하천|강|저수지|호수|지명/.test(all)) return ["park", "⛰"];
+  if (/국도|고속도로|도로|로$/.test(String(p.poi_nm || ""))) return ["x", "⬥"];
+  const c = typeof vwsClass === "function" ? vwsClass(p.poi_nm) : null;
+  if (c) return ["shop", c.ic, c.grp];
   return ["etc", "•"];
 }
 async function vecTile(z, x, y) {
   const k = `${z}/${x}/${y}`; if (VEC_MEM.has(k)) return VEC_MEM.get(k);
   const p = (async () => {
-    const h = await gjStore.get("vec:" + k, 3 * 864e5); if (h) return h;
+    const h = await gjStore.get("vec2:" + k, 3 * 864e5); if (h) return h;
     const { VectorTile, Pbf } = await vtLib();
     const r = await fetch(`https://api.vworld.kr/req/wmts/vector/getTile/${vworldKey()}/poi/${z}/${x}/${y}.pbf`);
     if (!r.ok) return null;
@@ -16324,11 +16328,11 @@ async function vecTile(z, x, y) {
         const g = f.loadGeometry(); if (!g || !g[0] || !g[0][0]) continue;
         const px = g[0][0], ext = L.extent || 4096, n = 2 ** z;
         const lng = (x + px.x / ext) / n * 360 - 180, yy = (y + px.y / ext) / n, lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * yy))) * 180 / Math.PI;
-        const [t, ic] = vecCls(pr), disp = String(pr.poi_eprss_nm || pr.poi_nm || "").trim(); if (!disp) continue;
-        out.push({ t, ic, name: String(pr.poi_nm || disp.replace(/\//g, "")), lines: disp.split("/").map(s => s.trim()).filter(Boolean), lat: +lat.toFixed(6), lng: +lng.toFixed(6), vec: 1, addr: pr.rn_adres || "" });
+        const [t, ic, g] = vecCls(pr), disp = String(pr.poi_eprss_nm || pr.poi_nm || "").trim(); if (!disp) continue;
+        out.push({ t, ic, g, name: String(pr.poi_nm || disp.replace(/\//g, "")), lines: disp.split("/").map(s => s.trim()).filter(Boolean), lat: +lat.toFixed(6), lng: +lng.toFixed(6), vec: 1, addr: pr.rn_adres || "" });
       }
     });
-    gjStore.set("vec:" + k, out);
+    gjStore.set("vec2:" + k, out);
     return out;
   })().catch(() => null);
   VEC_MEM.set(k, p); if (VEC_MEM.size > 600) VEC_MEM.delete(VEC_MEM.keys().next().value);
