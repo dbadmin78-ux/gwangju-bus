@@ -16146,37 +16146,75 @@ vwbCell = async function (key) { const v = await vwbCell2(key); return v && v.ma
 const vwsInPoly = (pt, ring) => { let ins = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const a = ring[i], b = ring[j]; if (((a[0] > pt[0]) !== (b[0] > pt[0])) && (pt[1] < (b[1] - a[1]) * (pt[0] - a[0]) / (b[0] - a[0]) + a[1])) ins = !ins; } return ins; };
 const vwsCent = ring => { let la = 0, ln = 0; ring.forEach(c => { la += c[0]; ln += c[1]; }); return [la / ring.length, ln / ring.length]; };
 const vwsDist = (a, b) => Math.hypot((a[0] - b[0]) * 111000, (a[1] - b[1]) * 91000);
+// 건물: 모양 + 이름 + 도로명·건물번호 (주소로 가게 건물을 찾는 데 써요)
+async function vwbCell3(key) {
+  return vwnCache("vwb3:" + key, 7 * 864e5, async () => {
+    const [y, x] = key.split(":").map(Number), S = 0.0025;
+    const r = await vwsQueue(() => areaJsonp({ data: "LT_C_SPBD", geomFilter: `BOX(${x * S},${y * S},${(x + 1) * S},${(y + 1) * S})`, geometry: "true", size: "1000" }));
+    const f = r && r.response && r.response.result && r.response.result.featureCollection;
+    if (!f) return r && r.response && r.response.status === "NOT_FOUND" ? [] : null;
+    const out = [];
+    f.features.forEach(ft => { const g = ft.geometry, pr = ft.properties; (g.type === "MultiPolygon" ? g.coordinates : g.type === "Polygon" ? [g.coordinates] : []).forEach(pp => out.push({ p: pp[0].map(c => [+c[1].toFixed(6), +c[0].toFixed(6)]), n: String(pr.buld_nm || "").trim(), rd: String(pr.rd_nm || "").trim(), no: String(pr.buld_no || "").trim() })); });
+    return out;
+  });
+}
+vwbCell2 = vwbCell3;
+const vwsAddrKey = a => { const m = String(a || "").match(/([가-힣0-9.]+(?:로|길))\s+(\d+(?:-\d+)?)/); return m ? m[1] + "|" + m[2] : ""; };
+// 건물 안쪽에 확실히 들어가는 점 (가운데가 건물 밖이면 꼭짓점 쪽으로 당겨요)
+const vwsInside = ring => { const c = vwsCent(ring); if (vwsInPoly(c, ring)) return c; for (const v of ring) { const q = [(v[0] * 0.2 + c[0] * 0.8), (v[1] * 0.2 + c[1] * 0.8)]; if (vwsInPoly(q, ring)) return q; } return c; };
 async function vwsEnrich(bb, base) {
   const [x1, y1, x2, y2] = bb.split(",").map(Number), S = 0.0025;
-  const subs = []; for (let y = Math.floor(y1 / S); y < Math.ceil(y2 / S); y++) for (let x = Math.floor(x1 / S); x < Math.ceil(x2 / S); x++) subs.push(`${y}:${x}`);
-  const [ents, blds] = await Promise.all([vwsEntrances(bb).catch(() => null), Promise.all(subs.map(k => vwbCell2(k).catch(() => null)))]);
+  const subs = []; for (let y = Math.floor(y1 / S) - 1; y < Math.ceil(y2 / S) + 1; y++) for (let x = Math.floor(x1 / S) - 1; x < Math.ceil(x2 / S) + 1; x++) subs.push(`${y}:${x}`);
+  const [ents, blds] = await Promise.all([vwsEntrances(bb).catch(() => null), Promise.all(subs.map(k => vwbCell3(k).catch(() => null)))]);
   const B = blds.flat().filter(Boolean).map(b => ({ ...b, c: vwsCent(b.p) }));
+  const byAddr = new Map(); B.forEach(b => { if (!b.rd || !b.no) return; const k = b.rd + "|" + b.no; if (!byAddr.has(k)) byAddr.set(k, []); byAddr.get(k).push(b); });
   const E = ents || [];
   const out = (base || []).filter(Boolean).map(p => ({ ...p }));
   const fixed = p => p.grp === "cinema" || p.grp === "er" || /^cine|^nmc/.test(String(p.id || ""));
-  // 3) 기존 가게 위치 검증
+  const addrOf = p => String(p.addr || (p.t && (p.t["addr:full"] || p.t["addr:street"])) || "");
+  const inB = (pt, b) => Math.abs(b.c[0] - pt[0]) < 0.0015 && Math.abs(b.c[1] - pt[1]) < 0.0018 && vwsInPoly(pt, b.p);
   out.forEach(p => {
     if (fixed(p) || !p.lat) return;
-    const k = vwsKey(p.name), pt = [p.lat, p.lng];
-    const e = E.filter(x => vwsKey(x.name) === k && vwsDist(pt, [x.lat, x.lng]) < 80).sort((a, b) => vwsDist(pt, [a.lat, a.lng]) - vwsDist(pt, [b.lat, b.lng]))[0];
-    if (e) { p.lat = e.lat; p.lng = e.lng; p.vchk = "출입구"; e.used = true; return; }
-    const nb = B.filter(b => b.n && vwsKey(b.n) === k && vwsDist(pt, b.c) < 80).sort((a, b) => vwsDist(pt, a.c) - vwsDist(pt, b.c))[0];
-    if (nb) { [p.lat, p.lng] = nb.c; p.vchk = "건물"; nb.used = true; return; }
-    if (B.length && !B.some(b => Math.abs(b.c[0] - p.lat) < 0.0006 && Math.abs(b.c[1] - p.lng) < 0.0008 && vwsInPoly(pt, b.p))) {
-      const near = B.map(b => [b, vwsDist(pt, b.c)]).filter(x => x[1] < 25).sort((a, b) => a[1] - b[1])[0];
-      if (near) { [p.lat, p.lng] = near[0].c; p.vchk = "가까운 건물"; }
+    const pt = [p.lat, p.lng];
+    // ① 도로명주소 → 그 주소의 건물: 안에 있으면 그대로(검증됨), 밖에 있으면 그 건물 안으로
+    const ak = vwsAddrKey(addrOf(p)), own = ak && byAddr.get(ak);
+    if (own && own.length) {
+      if (own.some(b => inB(pt, b))) { p.vchk = "주소 건물 일치"; return; }
+      const nb = own.map(b => [b, vwsDist(pt, b.c)]).sort((q, r) => q[1] - r[1])[0];
+      if (nb[1] < 300) { [p.lat, p.lng] = vwsInside(nb[0].p); p.vchk = "주소 건물로 옮김"; return; }
+    }
+    if (ak && !own) { /* 주소는 있는데 건물 자료에 없으면 원래 자리 */ }
+    // ② 주소가 없을 때만: 같은 이름(4글자 이상) 출입구 40m 안 → 같은 이름 건물 80m 안 → 길 위면 25m 안 건물
+    if (ak && own) return;
+    const k = vwsKey(p.name);
+    if (k.length >= 4) {
+      const e = E.filter(x => vwsKey(x.name) === k && vwsDist(pt, [x.lat, x.lng]) < 40).sort((q, r) => vwsDist(pt, [q.lat, q.lng]) - vwsDist(pt, [r.lat, r.lng]))[0];
+      if (e) { p.lat = e.lat; p.lng = e.lng; p.vchk = "출입구"; e.used = true; return; }
+      const nb = B.filter(b => b.n && vwsKey(b.n) === k && vwsDist(pt, b.c) < 80).sort((q, r) => vwsDist(pt, q.c) - vwsDist(pt, r.c))[0];
+      if (nb) { [p.lat, p.lng] = vwsInside(nb.p); p.vchk = "같은 이름 건물"; nb.used = true; return; }
+    }
+    if (!ak && B.length && !B.some(b => inB(pt, b))) {
+      const near = B.map(b => [b, vwsDist(pt, b.c)]).filter(x => x[1] < 25).sort((q, r) => q[1] - r[1])[0];
+      if (near) { [p.lat, p.lng] = vwsInside(near[0].p); p.vchk = "가까운 건물"; }
     }
   });
   const have = out.map(p => [vwsKey(p.name), p.lat, p.lng]);
   const dup = (n, lat, lng) => { const k = vwsKey(n); return have.some(h => h[0] === k && Math.abs(h[1] - lat) < 0.0008 && Math.abs(h[2] - lng) < 0.0009); };
-  // 1) 출입구 자료의 가게
-  E.forEach(e => { if (e.used || e.lng < x1 || e.lng >= x2 || e.lat < y1 || e.lat >= y2 || dup(e.name, e.lat, e.lng)) return; out.push({ ...e, vchk: "출입구" }); have.push([vwsKey(e.name), e.lat, e.lng]); });
-  // 2) 건물 이름의 가게
+  // 출입구 자료의 가게 (문 앞 좌표, 주소 건물과도 맞춰 봐요)
+  E.forEach(e => {
+    if (e.used || e.lng < x1 || e.lng >= x2 || e.lat < y1 || e.lat >= y2 || dup(e.name, e.lat, e.lng)) return;
+    const ak = vwsAddrKey(e.t && e.t["addr:full"]), own = ak && byAddr.get(ak);
+    const q = { ...e, vchk: "출입구" };
+    if (own && own.length && !own.some(b => vwsDist([e.lat, e.lng], b.c) < 60)) return; // 주소 건물과 동떨어진 출입구는 믿지 않아요
+    out.push(q); have.push([vwsKey(e.name), e.lat, e.lng]);
+  });
+  // 건물 이름의 가게
   B.forEach(b => {
     if (!b.n || b.used || b.c[1] < x1 || b.c[1] >= x2 || b.c[0] < y1 || b.c[0] >= y2 || dup(b.n, b.c[0], b.c[1])) return;
     const c = vwsClass(b.n); if (!c) return;
-    out.push({ id: "vwb" + b.c.join(","), lat: b.c[0], lng: b.c[1], name: b.n, ic: c.ic, cat: c.cat, grp: c.grp, src: "vw-bld", vchk: "건물", t: {} });
-    have.push([vwsKey(b.n), b.c[0], b.c[1]]);
+    const pt = vwsInside(b.p);
+    out.push({ id: "vwb" + b.c.join(","), lat: pt[0], lng: pt[1], name: b.n, ic: c.ic, cat: c.cat, grp: c.grp, src: "vw-bld", vchk: "건물", t: { "addr:full": b.rd && b.no ? `${b.rd} ${b.no}` : "" } });
+    have.push([vwsKey(b.n), pt[0], pt[1]]);
   });
   try { return vwTypoFix(vwDedupeNames(out)); } catch { return out; }
 }
@@ -16189,10 +16227,10 @@ async function vwsEnrich(bb, base) {
   };
   // 예전에 저장해 둔 편의시설 목록(보강 전)은 한 번 지워요
   try {
-    if (localStorage.getItem("gjbis_poi_v2") !== "1") {
+    if (localStorage.getItem("gjbis_poi_v3") !== "1") {
       const rq = indexedDB.open("gjbis-cache", 1);
       rq.onsuccess = () => { try { const db = rq.result, tx = db.transaction("kv", "readwrite"), st = tx.objectStore("kv"); const c = st.openCursor(); c.onsuccess = () => { const cur = c.result; if (!cur) return; if (/^poi:/.test(String(cur.key))) cur.delete(); cur.continue(); }; } catch {} };
-      localStorage.setItem("gjbis_poi_v2", "1");
+      localStorage.setItem("gjbis_poi_v3", "1");
     }
   } catch {}
 })();
