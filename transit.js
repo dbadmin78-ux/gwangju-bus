@@ -15525,7 +15525,7 @@ function vwnAttach(m) {
   const run = async () => {
     const my = ++S.seq;
     // 브이월드 2D 기본지도 위에도 브이월드 이름표를 얹어요 (인쇄된 글씨와 겹치면 흰 바탕으로 또렷하게)
-    const onVw = !m.__kk && !window.GJ_KAKAO && m._baseTiles && Object.entries(m._baseTiles).some(([n, l]) => m.hasLayer(l) && /정밀|회색|어두운|기본|위성|글씨 없는/.test(n));
+    const onVw = !m.__kk && !window.GJ_KAKAO && m._baseTiles && Object.entries(m._baseTiles).some(([n, l]) => m.hasLayer(l) && /정밀|회색|어두운|기본|위성|글씨 없는|벡터/.test(n));
     if (!onVw) { lay.clearLayers(); if (m.hasLayer(lay)) m.removeLayer(lay); return; }
     if (!m.hasLayer(lay)) lay.addTo(m);
     const z = m.getZoom(); if (z < 13) { lay.clearLayers(); return; }
