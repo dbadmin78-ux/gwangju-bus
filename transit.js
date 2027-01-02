@@ -14862,16 +14862,23 @@ function kkAttach(m) {
 //  - 지도가 움직이는 그 즉시 카카오 지도를 같은 단계·같은 가운데로 맞추고, 남는 1px 미만 차이도 카카오 지도 쪽을 살짝 밀어 맞춰요
 function kkSyncNow(m) {
   const S = m && m.__kk; if (!S || !S.map) return;
-  const km = S.map, z = m.getZoom(), lv = Math.min(14, Math.max(1, 20 - Math.round(z))), ct = m.getCenter();
+  const km = S.map, z = m.getZoom(), zi = Math.round(z), lv = Math.min(14, Math.max(1, 20 - zi)), ct = m.getCenter();
   if (km.getLevel() !== lv) km.setLevel(lv, { animate: false });
   km.setCenter(new kakao.maps.LatLng(ct.lat, ct.lng));
   const div = S.div || (S.div = m.getContainer().querySelector(".kk-under"));
   if (!div) return;
   try {
+    // 손가락 확대·축소 도중(17.5단계처럼 정수가 아닐 때)에는 카카오 지도를 그만큼 키우거나 줄여 맞춰요
+    const sc = Math.pow(2, z - (20 - lv));
+    div.style.transformOrigin = "50% 50%";
     div.style.transform = "";
     const a = m.latLngToContainerPoint(ct), b = km.getProjection().containerPointFromCoords(new kakao.maps.LatLng(ct.lat, ct.lng));
-    const dx = a.x - b.x, dy = a.y - b.y;
-    if (Math.abs(dx) < 40 && Math.abs(dy) < 40 && (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05)) div.style.transform = `translate(${dx.toFixed(2)}px,${dy.toFixed(2)}px)`;
+    let dx = a.x - b.x, dy = a.y - b.y;
+    if (!(Math.abs(dx) < 40 && Math.abs(dy) < 40)) { dx = 0; dy = 0; }
+    const parts = [];
+    if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) parts.push(`translate(${dx.toFixed(2)}px,${dy.toFixed(2)}px)`);
+    if (Math.abs(sc - 1) > 0.001) parts.push(`scale(${sc.toFixed(4)})`);
+    div.style.transform = parts.join(" ");
   } catch {}
 }
 (() => {
