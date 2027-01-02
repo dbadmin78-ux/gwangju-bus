@@ -16090,7 +16090,7 @@ function vwlAttach(m) {
 //  4) 같은 가게가 여러 자료에 나오면 하나로 합쳐요
 const VWS_RULES = [
   [/GS25|지에스25|\bCU\b|씨유|세븐일레븐|7-?eleven|이마트24|미니스톱|편의점/i, "conv", "🏪", "편의점"],
-  [/동물병원|애견|펫샵|반려/, null],
+  [/동물병원|애견|펫샵|반려|카클리닉|자동차|오토|모터스|카센터|덴트|광택|카워시|타이어/, null],
   [/약국/, "pharm", "💊", "약국"],
   [/치과/, "hosp", "🦷", "치과"], [/한의원|한방병원/, "hosp", "🌿", "한의원"],
   [/의원|병원|내과|소아과|소아청소년과|정형외과|외과|안과|이비인후과|피부과|산부인과|비뇨기과|신경과|정신과|재활의학과|가정의학과|영상의학과|클리닉/, "hosp", "🏥", "병원"],
@@ -16114,7 +16114,7 @@ const vwsKey = n => String(n || "").replace(/\s+/g, "").replace(/(정문|후문|
 // 작은 동시 요청 줄 (브이월드가 한꺼번에 많이 받으면 잠깐 막아서)
 const vwsQueue = (() => { let run = 0; const q = []; const next = () => { if (run >= 4 || !q.length) return; run++; const [f, ok] = q.shift(); f().then(ok, () => ok(null)).finally(() => { run--; next(); }); }; return f => new Promise(ok => { q.push([f, ok]); next(); }); })();
 async function vwsEntrances(bb) {
-  return vwnCache("vws:ent:" + bb, 3 * 864e5, async () => {
+  return vwnCache("vws:ent2:" + bb, 3 * 864e5, async () => {
     const out = []; let pages = 1;
     for (let p = 1; p <= Math.min(pages, 6); p++) {
       const r = await vwsQueue(() => vwJsonp({ query: "입구", type: "place", size: 100, page: p, bbox: bb }, 12000));
@@ -16206,6 +16206,11 @@ async function vwsEnrich(bb, base) {
     const ak = vwsAddrKey(e.t && e.t["addr:full"]), own = ak && byAddr.get(ak);
     const q = { ...e, vchk: "출입구" };
     if (own && own.length && !own.some(b => vwsDist([e.lat, e.lng], b.c) < 60)) return; // 주소 건물과 동떨어진 출입구는 믿지 않아요
+    // 문 앞 점을 그 주소 건물 안쪽으로 살짝 당겨요 (건물 위에 찍히게)
+    if (own && own.length && !own.some(b => vwsInPoly([e.lat, e.lng], b.p))) {
+      const b0 = own.map(b => [b, vwsDist([e.lat, e.lng], b.c)]).sort((m1, m2) => m1[1] - m2[1])[0][0];
+      for (let f = 0.15; f <= 1.001; f += 0.15) { const pt = [e.lat + (b0.c[0] - e.lat) * f, e.lng + (b0.c[1] - e.lng) * f]; if (vwsInPoly(pt, b0.p)) { q.lat = pt[0]; q.lng = pt[1]; break; } }
+    }
     out.push(q); have.push([vwsKey(e.name), e.lat, e.lng]);
   });
   // 건물 이름의 가게
@@ -16227,10 +16232,10 @@ async function vwsEnrich(bb, base) {
   };
   // 예전에 저장해 둔 편의시설 목록(보강 전)은 한 번 지워요
   try {
-    if (localStorage.getItem("gjbis_poi_v3") !== "1") {
+    if (localStorage.getItem("gjbis_poi_v4") !== "1") {
       const rq = indexedDB.open("gjbis-cache", 1);
       rq.onsuccess = () => { try { const db = rq.result, tx = db.transaction("kv", "readwrite"), st = tx.objectStore("kv"); const c = st.openCursor(); c.onsuccess = () => { const cur = c.result; if (!cur) return; if (/^poi:/.test(String(cur.key))) cur.delete(); cur.continue(); }; } catch {} };
-      localStorage.setItem("gjbis_poi_v3", "1");
+      localStorage.setItem("gjbis_poi_v4", "1");
     }
   } catch {}
 })();
