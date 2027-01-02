@@ -15524,8 +15524,8 @@ function vwnAttach(m) {
   const lay = L.layerGroup(); const S = m.__vwn = { lay, seq: 0 };
   const run = async () => {
     const my = ++S.seq;
-    // 브이월드 2D 기본지도 등 글씨가 인쇄된 바탕에서는 따로 얹지 않아요(공식 지도 그대로) — 글씨 없는 지도를 골랐을 때만
-    const onVw = !m.__kk && !window.GJ_KAKAO && typeof NL_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[NL_NAME]);
+    // 브이월드 2D 기본지도 위에도 브이월드 이름표를 얹어요 (인쇄된 글씨와 겹치면 흰 바탕으로 또렷하게)
+    const onVw = !m.__kk && !window.GJ_KAKAO && m._baseTiles && Object.entries(m._baseTiles).some(([n, l]) => m.hasLayer(l) && /정밀|회색|어두운|기본|위성|글씨 없는/.test(n));
     if (!onVw) { lay.clearLayers(); if (m.hasLayer(lay)) m.removeLayer(lay); return; }
     if (!m.hasLayer(lay)) lay.addTo(m);
     const z = m.getZoom(); if (z < 13) { lay.clearLayers(); return; }
@@ -16214,7 +16214,7 @@ async function vwsEnrich(bb, base) {
 })();
 
 // 🗺 브이월드 모드 기본 = 브이월드 2D 기본지도(정밀 지도) (blk184)
-//  - 따로 얹던 이름표·건물·도로명·지번은 끄고 공식 지도 그대로 · 🗂 지도 설정에서 「글씨 없는 지도 + 브이월드 이름」을 고르면 다시 켜져요
+//  - 브이월드 이름표(동·학교·관공서·가게 등)는 그대로 얹어요 · 건물 모양·도로명·지번은 2D 기본지도에 이미 있어 글씨 없는 지도일 때만
 (() => {
   try { localStorage.removeItem("gjbis_vw_nl3"); if (/글씨 없는/.test(localStorage.getItem("gjbis_basemap2") || "")) localStorage.setItem("gjbis_basemap2", "🗺 정밀 지도"); } catch {}
   // 이미 열려 있는 지도가 글씨 없는 지도면 2D 기본지도로
