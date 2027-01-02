@@ -15535,7 +15535,7 @@ function vwnAttach(m) {
     big.forEach(k => jobs.push(vwnDongs(k)));
     if (z >= 15) big.slice(0, 16).forEach(k => jobs.push(vwnLandmarks(k)));
     small.forEach(k => jobs.push(vwnBuildings(k)));
-    if (z >= VWN_MINZ.shop) big.slice(0, 6).forEach(k => jobs.push(Promise.resolve(poiCache.get(k) instanceof Array ? poiCache.get(k) : poiFetchCell(k)).then(v => (v || []).filter(p => p && p.name && p.src !== "kakao").map(p => ({ t: "shop", ic: p.ic || "•", name: p.name, lat: p.lat, lng: p.lng }))).catch(() => [])));
+    if (z >= VWN_MINZ.shop) big.slice(0, 6).forEach(k => jobs.push(Promise.resolve(poiCache.get(k) instanceof Array ? poiCache.get(k) : poiFetchCell(k)).then(v => (v || []).filter(p => p && p.name && p.src !== "kakao" && p.grp !== "park").map(p => ({ t: "shop", g: p.grp, ic: p.ic || "•", name: p.name, lat: p.lat, lng: p.lng }))).catch(() => [])));
     const parts = await Promise.all(jobs.map(j => Promise.resolve(j).catch(() => null)));
     if (my !== S.seq) return;
     if (jobs.length && parts.every(p => p === null) && typeof NL_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[NL_NAME])) {
@@ -15547,6 +15547,26 @@ function vwnAttach(m) {
     const dong = new Map(); items = items.filter(it => { if (it.t !== "dong") return true; if (!dong.has(it.name)) dong.set(it.name, it); return false; });
     items.push(...dong.values());
     try { items = vwTypoFix(items); } catch {}
+    // 위치 검증: 같은 이름 건물이 가까이 있으면 그 건물 가운데로, 관공서·병원 등이 길 위에 떠 있으면 가까운 건물로
+    if (z >= 16 && typeof vwbCell2 === "function") {
+      const Sz = 0.0025, ks = []; for (let y = Math.floor(b.getSouth() / Sz); y <= Math.floor(b.getNorth() / Sz); y++) for (let x = Math.floor(b.getWest() / Sz); x <= Math.floor(b.getEast() / Sz); x++) ks.push(`${y}:${x}`);
+      if (ks.length <= 48) {
+        const Bs = (await Promise.all(ks.map(k => vwbCell2(k).catch(() => null)))).flat().filter(Boolean).map(x => ({ ...x, c: vwsCent(x.p) }));
+        if (my !== S.seq) return;
+        items.forEach(it => {
+          if (it.t === "dong" || it.t === "shop" || it.t === "bld" || it.t === "apt" && it.fl) return;
+          const pt = [it.lat, it.lng], k = vwsKey(it.name);
+          const same = Bs.filter(x => x.n && (vwsKey(x.n) === k || vwsKey(x.n).startsWith(k) && k.length >= 3) && vwsDist(pt, x.c) < 120).sort((a2, b2) => vwsDist(pt, a2.c) - vwsDist(pt, b2.c))[0];
+          if (same) { [it.lat, it.lng] = same.c; return; }
+          if (/gov|lib|hosp|mall|cul|rel/.test(it.t) && !Bs.some(x => Math.abs(x.c[0] - it.lat) < 0.0008 && Math.abs(x.c[1] - it.lng) < 0.001 && vwsInPoly(pt, x.p))) {
+            const nr = Bs.map(x => [x, vwsDist(pt, x.c)]).filter(q => q[1] < 30).sort((a2, b2) => a2[1] - b2[1])[0];
+            if (nr) [it.lat, it.lng] = nr[0].c;
+          }
+        });
+      }
+    }
+    // 「주변 편의시설 상세 보기」를 켜 두면 가게 이름표는 겹치지 않게 빼요
+    if ([...(typeof KKP_CTLS !== "undefined" ? KKP_CTLS : [])].some(c => c && c.on && c.layer && m.hasLayer(c.layer)) || (typeof planState !== "undefined" && planState.map === m && planState.poi && planState.poi.on)) items = items.filter(it => it.t !== "shop");
     // 같은 자리(약 80m)의 같은 종류 둘 중 하나만 바른 이름꼴(…공원/…학교/…센터 등)이면 그쪽만 (예: 「염주」 ✕ 「농성어린이공원」 ○)
     items = items.filter(a => a.t === "dong" || VW_OK_SUFFIX.test(a.name.replace(/\s+/g, "")) || !items.some(c => c !== a && c.t === a.t && VW_OK_SUFFIX.test(c.name.replace(/\s+/g, "")) && Math.abs(c.lat - a.lat) < 0.0008 && Math.abs(c.lng - a.lng) < 0.0009));
     // 잘린 이름(「농성」/「농성어린이공원」)은 온전한 이름만
@@ -15566,7 +15586,7 @@ function vwnAttach(m) {
         if (bx[0] < 2 || bx[1] < 2 || bx[2] > sz.x - 2 || bx[3] > sz.y - 2) return;
         if (boxes.some(o => !(bx[2] + 3 < o[0] || bx[0] - 3 > o[2] || bx[3] + 1 < o[1] || bx[1] - 1 > o[3]))) return;
         boxes.push(bx); seen.push({ nk, lat: it.lat, lng: it.lng });
-        const html = dongL ? `<div class="vwn vwn-dong">${esc(it.name)}</div>` : `<div class="vwn vwn-${it.t}"><span class="vi">${it.ic}</span><span class="vt">${esc(it.name)}</span></div>`;
+        const html = dongL ? `<div class="vwn vwn-dong">${esc(it.name)}</div>` : `<div class="vwn vwn-${it.t}${it.g ? " g-" + it.g : ""}"><span class="vi">${it.ic}</span><span class="vt">${esc(it.name)}</span></div>`;
         L.marker([it.lat, it.lng], { pane: "vwnPane", interactive: false, keyboard: false, icon: L.divIcon({ className: "", iconSize: [w, h], iconAnchor: dongL ? [w / 2, h / 2] : [10, h / 2], html }) }).addTo(lay);
       });
   };
@@ -16174,4 +16194,20 @@ async function vwsEnrich(bb, base) {
       localStorage.setItem("gjbis_poi_v2", "1");
     }
   } catch {}
+})();
+
+// 🎨 글씨 없는 지도 위 이름표를 카카오맵처럼 (blk183): 흰 상자 없이 또렷한 글씨 + 분류별 색 동그라미 아이콘
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `.vwn-clean .vwn .vt{background:none;padding:0 0 0 2px;text-shadow:-1.5px 0 #fff,1.5px 0 #fff,0 -1.5px #fff,0 1.5px #fff,-1px -1px #fff,1px 1px #fff,-1px 1px #fff,1px -1px #fff;}
+  .vwn-clean .vwn-dong{background:none;}
+  .vwn-clean .vwn .vi{width:19px;height:19px;font-size:10.5px;box-shadow:0 1px 2px rgba(0,0,0,.3);background:var(--vc,#6b7280);border:1.5px solid #fff;filter:saturate(1.05);}
+  .vwn-clean .vwn-st{--vc:#2563eb;} .vwn-clean .vwn-sc{--vc:#b45309;} .vwn-clean .vwn-lib{--vc:#7c3aed;} .vwn-clean .vwn-gov{--vc:#475569;} .vwn-clean .vwn-park{--vc:#16a34a;}
+  .vwn-clean .vwn-hosp{--vc:#e03131;} .vwn-clean .vwn-mall{--vc:#ea580c;} .vwn-clean .vwn-cul{--vc:#9333ea;} .vwn-clean .vwn-rel{--vc:#94a3b8;} .vwn-clean .vwn-apt,.vwn-clean .vwn-bld{--vc:#64748b;}
+  .vwn-clean .vwn.g-food{--vc:#f76707;color:#9a3412;} .vwn-clean .vwn.g-cafe{--vc:#8d5a2b;color:#6b3f1d;} .vwn-clean .vwn.g-conv{--vc:#1c7ed6;color:#1e40af;} .vwn-clean .vwn.g-mart{--vc:#2f9e44;color:#166534;}
+  .vwn-clean .vwn.g-pharm{--vc:#d6336c;color:#9d174d;} .vwn-clean .vwn.g-hosp{--vc:#e03131;color:#991b1b;} .vwn-clean .vwn.g-bank{--vc:#1971c2;color:#1e3a8a;} .vwn-clean .vwn.g-hair{--vc:#ae3ec9;color:#6b21a8;}
+  .vwn-clean .vwn.g-gas{--vc:#f08c00;color:#92400e;} .vwn-clean .vwn.g-hotel,.vwn-clean .vwn.g-motel{--vc:#7048e8;color:#4c1d95;}
+  .vwn-clean .vwn-shop .vt{font-weight:600;}`;
+  document.head.appendChild(st);
+  setInterval(() => (window.__gjMaps || []).forEach(m => { try { const on = typeof NL_NAME !== "undefined" && m._baseTiles && m.hasLayer(m._baseTiles[NL_NAME]) && !m.__kk; m.getContainer().classList.toggle("vwn-clean", !!on); } catch {} }), 1000);
 })();
