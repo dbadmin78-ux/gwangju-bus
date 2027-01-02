@@ -11737,7 +11737,7 @@ const gjStore = (() => {
   try { L.TileLayer.mergeOptions({ updateWhenIdle: false, keepBuffer: 4, updateWhenZooming: false }); } catch {}
 
   // 3) 주변 가게·편의시설 (약 1km 칸): 3일 보관
-  const POI_AGE = 3 * 864e5;
+  const POI_AGE = 864e5; // 브이월드 장소 자료는 하루마다 새로
   const pf0 = poiFetchCell;
   poiFetchCell = async function (key) {
     const args = arguments;
@@ -15366,7 +15366,8 @@ function kkpRowPaint(bar) {
 //  - 브이월드가 같은 주소의 지도 그림을 새로 바꿔도 브라우저에 저장된 옛 그림이 남지 않게, 지도 그림 주소에 주(週) 단위 버전을 붙여요
 //  - 회색·어두운 지도는 브이월드가 18단계까지만 그려서, 19단계부터는 18단계 그림을 키워 보여 줘요 (그동안 빈 화면이 되던 문제)
 //  - 바탕 지도를 다른 것으로 바꿔 두었던 분도 한 번은 브이월드 「🗺 정밀 지도」로 맞춰요 (그 뒤엔 고른 대로)
-const VW_LATEST = (() => { const d = new Date(), y = d.getFullYear(), s = new Date(y, 0, 1); return y + "w" + Math.ceil(((d - s) / 864e5 + s.getDay() + 1) / 7); })();
+// 브이월드 최신판: 날마다 새로 받아요 (브이월드가 고친 지도·이름이 다음 날 바로 보이게)
+const VW_LATEST = (() => { const d = new Date(); return "d" + d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0"); })();
 function vwLatestFix(m) {
   if (!m || !m._baseTiles || m.__vwLatest) return;
   m.__vwLatest = true;
@@ -15469,7 +15470,7 @@ const vwnCenter = g => { // 가장 큰 고리의 가운데
   } catch { return null; }
 };
 async function vwnLandmarks(key) {
-  return vwnCache("vwn:lm3:" + key, 3 * 864e5, async () => {
+  return vwnCache("vwn:lm3:" + key, 864e5, async () => {
     const [y, x] = key.split(":").map(Number);
     const bb = `${(x * POI_CELL).toFixed(4)},${(y * POI_CELL).toFixed(4)},${((x + 1) * POI_CELL).toFixed(4)},${((y + 1) * POI_CELL).toFixed(4)}`;
     const parts = await Promise.all(VWN_Q.map(q => vwJsonp({ query: q, type: "place", size: 100, bbox: bb }, 12000)));
@@ -15501,7 +15502,7 @@ async function vwnDongs(key) {
   });
 }
 async function vwnBuildings(key) { // 0.0025° 작은 칸
-  return vwnCache("vwn:bd:" + key, 3 * 864e5, async () => {
+  return vwnCache("vwn:bd:" + key, 864e5, async () => {
     const [y, x] = key.split(":").map(Number), S = 0.0025;
     const r = await areaJsonp({ data: "LT_C_SPBD", geomFilter: `BOX(${x * S},${y * S},${(x + 1) * S},${(y + 1) * S})`, geometry: "true", size: "1000" });
     const f = r && r.response && r.response.result && r.response.result.featureCollection;
@@ -15698,7 +15699,7 @@ function nlLayer() {
 // 🏠 글씨 없는 지도에 브이월드 건물 모양 채우기 (blk179) — OpenStreetMap에 빠진 건물까지 카카오맵처럼 회색 블록으로
 //  - 확대 16부터 · 브이월드 건물 정보(LT_C_SPBD) · 이 기기에 7일 보관
 async function vwbCell(key) {
-  return vwnCache("vwb:" + key, 7 * 864e5, async () => {
+  return vwnCache("vwb:" + key, 864e5, async () => {
     const [y, x] = key.split(":").map(Number), S = 0.0025;
     const r = await areaJsonp({ data: "LT_C_SPBD", geomFilter: `BOX(${x * S},${y * S},${(x + 1) * S},${(y + 1) * S})`, geometry: "true", attribute: "false", size: "1000" });
     const f = r && r.response && r.response.result && r.response.result.featureCollection;
@@ -15746,7 +15747,7 @@ function vwbAttach(m) {
 //  - 큰길 이름 15부터, 「○○번길」 17부터 길 방향을 따라 · 지번(예: 920-28)은 가장 크게 확대(19)했을 때 띄엄띄엄 작은 회색 글씨
 //  - 장소 이름표와 겹치면 지번·도로명을 빼서 깔끔하게 · 이 기기에 7일 보관
 async function vwrCell(key, data) {
-  return vwnCache(`vwr:${data}:${key}`, 7 * 864e5, async () => {
+  return vwnCache(`vwr:${data}:${key}`, 864e5, async () => {
     const [y, x] = key.split(":").map(Number), S = 0.0025;
     const r = await areaJsonp({ data, geomFilter: `BOX(${x * S},${y * S},${(x + 1) * S},${(y + 1) * S})`, geometry: "true", size: "1000" });
     const f = r && r.response && r.response.result && r.response.result.featureCollection;
@@ -16120,7 +16121,7 @@ const vwsKey = n => String(n || "").replace(/\s+/g, "").replace(/(정문|후문|
 // 작은 동시 요청 줄 (브이월드가 한꺼번에 많이 받으면 잠깐 막아서)
 const vwsQueue = (() => { let run = 0; const q = []; const next = () => { if (run >= 4 || !q.length) return; run++; const [f, ok] = q.shift(); f().then(ok, () => ok(null)).finally(() => { run--; next(); }); }; return f => new Promise(ok => { q.push([f, ok]); next(); }); })();
 async function vwsEntrances(bb) {
-  return vwnCache("vws:ent2:" + bb, 3 * 864e5, async () => {
+  return vwnCache("vws:ent2:" + bb, 864e5, async () => {
     const out = []; let pages = 1;
     for (let p = 1; p <= Math.min(pages, 6); p++) {
       const r = await vwsQueue(() => vwJsonp({ query: "입구", type: "place", size: 100, page: p, bbox: bb }, 12000));
@@ -16138,7 +16139,7 @@ async function vwsEntrances(bb) {
 }
 // 건물: 모양 + 이름 (건물 모양 층과 같이 써요)
 async function vwbCell2(key) {
-  return vwnCache("vwb2:" + key, 7 * 864e5, async () => {
+  return vwnCache("vwb2:" + key, 864e5, async () => {
     const [y, x] = key.split(":").map(Number), S = 0.0025;
     const r = await vwsQueue(() => areaJsonp({ data: "LT_C_SPBD", geomFilter: `BOX(${x * S},${y * S},${(x + 1) * S},${(y + 1) * S})`, geometry: "true", size: "1000" }));
     const f = r && r.response && r.response.result && r.response.result.featureCollection;
@@ -16154,7 +16155,7 @@ const vwsCent = ring => { let la = 0, ln = 0; ring.forEach(c => { la += c[0]; ln
 const vwsDist = (a, b) => Math.hypot((a[0] - b[0]) * 111000, (a[1] - b[1]) * 91000);
 // 건물: 모양 + 이름 + 도로명·건물번호 (주소로 가게 건물을 찾는 데 써요)
 async function vwbCell3(key) {
-  return vwnCache("vwb3:" + key, 7 * 864e5, async () => {
+  return vwnCache("vwb3:" + key, 864e5, async () => {
     const [y, x] = key.split(":").map(Number), S = 0.0025;
     const r = await vwsQueue(() => areaJsonp({ data: "LT_C_SPBD", geomFilter: `BOX(${x * S},${y * S},${(x + 1) * S},${(y + 1) * S})`, geometry: "true", size: "1000" }));
     const f = r && r.response && r.response.result && r.response.result.featureCollection;
@@ -16315,9 +16316,9 @@ function vecCls(p) {
 async function vecTile(z, x, y) {
   const k = `${z}/${x}/${y}`; if (VEC_MEM.has(k)) return VEC_MEM.get(k);
   const p = (async () => {
-    const h = await gjStore.get("vec2:" + k, 3 * 864e5); if (h) return h;
+    const h = await gjStore.get("vec2:" + VW_LATEST + ":" + k, 864e5); if (h) return h;
     const { VectorTile, Pbf } = await vtLib();
-    const r = await fetch(`https://api.vworld.kr/req/wmts/vector/getTile/${vworldKey()}/poi/${z}/${x}/${y}.pbf`);
+    const r = await fetch(`https://api.vworld.kr/req/wmts/vector/getTile/${vworldKey()}/poi/${z}/${x}/${y}.pbf?v=${VW_LATEST}`);
     if (!r.ok) return null;
     const buf = await r.arrayBuffer();
     if (buf.byteLength < 8 && buf.byteLength !== 0) return null;
@@ -16332,7 +16333,7 @@ async function vecTile(z, x, y) {
         out.push({ t, ic, g: vg, name: String(pr.poi_nm || disp.replace(/\//g, "")), lines: disp.split("/").map(s => s.trim()).filter(Boolean), lat: +lat.toFixed(6), lng: +lng.toFixed(6), vec: 1, addr: pr.rn_adres || "" });
       }
     });
-    gjStore.set("vec2:" + k, out);
+    gjStore.set("vec2:" + VW_LATEST + ":" + k, out);
     return out;
   })().catch(() => null);
   VEC_MEM.set(k, p); if (VEC_MEM.size > 600) VEC_MEM.delete(VEC_MEM.keys().next().value);
